@@ -228,6 +228,8 @@ func (m *Manager) Resume(ctx context.Context, adopt Adopter, note ResumeNote) {
 			reason = fmt.Sprintf("its session record is about session %d", rec.SessionID)
 		case rec.Dispatch != nil && rec.Dispatch.Purpose == bindings.CoordinatorPurpose:
 			reason = "coordinator sessions are not resumed; collie runs the coordinator again"
+		case rec.Dispatch != nil && rec.Dispatch.Purpose == bindings.LoopPurpose:
+			reason = "loop sessions are not resumed; the loop runs again on its next trigger"
 		case !rec.resumable():
 			reason = "the agent had not started yet"
 		}
@@ -533,8 +535,8 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		}
 		if repoless(s) {
 			// No repo: the agent runs in an empty scratch dir inside the session dir, which cleanup removes with it. The
-			// record has no repo, worktree or branch, so the session is never resumed: a coordinator run that a restart
-			// cut short is collie's to run again.
+			// record has no repo, worktree or branch, so the session is never resumed: a coordinator or loop run that a
+			// restart cut short is collie's to run again or to fail.
 			if err := os.MkdirAll(worktree, 0o700); err != nil {
 				return fail(fmt.Errorf("creating the scratch dir: %w", err))
 			}
@@ -1077,9 +1079,10 @@ func (m *Manager) report(ctx context.Context, sessionID int64, event string, sen
 	}
 }
 
-// repoless reports whether the session works without a repo: a coordinator session, which only uses collie's MCP.
+// repoless reports whether the session works without a repo: a coordinator or loop session, which only uses collie's
+// MCP.
 func repoless(s dispatch.Session) bool {
-	return s.Dispatch.Purpose == bindings.CoordinatorPurpose
+	return bindings.RepolessPurpose(s.Dispatch.Purpose)
 }
 
 // ScratchPath is the working directory of a session without a repo: <session dir>/work.

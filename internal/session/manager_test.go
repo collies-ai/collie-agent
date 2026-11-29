@@ -651,6 +651,7 @@ func TestPromptsPerPurpose(t *testing.T) {
 		"qa-browser":  "You are collie's QA agent",
 		"reviewer":    "You are collie's code reviewer",
 		"coordinator": "You are collie's coordinator for this project",
+		"loop":        "You are running one run of a collie loop",
 	}
 	for purpose, start := range cases {
 		p := PromptFor(purpose, "collie review #230")
@@ -1914,6 +1915,109 @@ func TestACoordinatorLeftByACrashIsNotResumed(t *testing.T) {
 	})
 	_, ad, _ := restart(t, m, api)
 	if len(ad.adopted) != 0 || len(api.resumeFailed) != 1 || !strings.Contains(api.resumeFailed[0], "coordinator sessions are not resumed") {
+		t.Errorf("adopted %v, resume_failed %q", ad.adopted, api.resumeFailed)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Error("its session dir was left")
+	}
+}
+
+// loopSession is a loop run (collie's goal #182) on a codebase's code binding: it still runs outside the repo.
+func loopSession(id int64, agent, repo string) dispatch.Session {
+	return dispatch.Session{
+		ID:    id,
+		Agent: agent,
+		Dispatch: machine.Dispatch{Type: "dispatch", DispatchID: id, SessionID: id, RunnerID: 9, Kind: "loop", Purpose: "loop",
+			Reference: "88", Payload: json.RawMessage(`"collie loop #88"`), Project: "collies", Codebase: "collie"},
+		Binding: bindings.Binding{Binding: machine.Binding{RunnerID: 9, Project: "collies", Codebase: "collie", Purpose: "code", Folder: repo,
+			PermissionMode: "full", MaxConcurrency: 1, Agents: map[string]string{"code": agent}}},
+		Accepted: machine.Accepted{SessionID: id, SessionToken: "cms_secret", MCPURL: "https://collie.test/p/collies/mcp", ExpiresAt: time.Now().Add(time.Hour)},
+	}
+}
+
+func TestALoopSessionRunsHeadlessInAScratchDirWithTheLoopPrompt(t *testing.T) {
+	m, api, repo, out := env(t)
+	m.Setup = map[string]string{"loop": "pwd -P > " + shellQuote(filepath.Join(out, "setup_pwd"))}
+	run(t, m, loopSession(80, "claude", repo))
+
+	scratch := ScratchPath(filepath.Join(m.Dir, "80"))
+	if got := read(t, filepath.Join(out, "claude", "pwd")); got != scratch {
+		t.Errorf("ran in %s, want the scratch dir %s", got, scratch)
+	}
+	if got := read(t, filepath.Join(out, "setup_pwd")); got != scratch {
+		t.Errorf("session_setup ran in %s, want the scratch dir", got)
+	}
+	args := strings.Split(read(t, filepath.Join(out, "claude", "args")), "\n")
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"-p --output-format stream-json --verbose", "--strict-mcp-config", "--disallowedTools", "--setting-sources"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("claude args lack %q: %q", want, args)
+		}
+	}
+	if got := argAfter(args, "--tools"); got != "Read" {
+		t.Errorf("--tools %q, want Read only", got)
+	}
+	for _, unwanted := range []string{"--remote-control", "bypassPermissions", "cms_secret"} {
+		if strings.Contains(joined, unwanted) {
+			t.Errorf("claude args carry %q: %q", unwanted, args)
+		}
+	}
+	if !strings.Contains(joined, "-- You are running one run of a collie loop") ||
+		!strings.HasSuffix(joined, "<routine-fire-payload> collie loop #88 </routine-fire-payload>") {
+		t.Errorf("the loop prompt with its job reference is not the last argument: %q", joined)
+	}
+	if _, finished := api.snapshot(); len(finished) != 1 || finished[0] != 0 {
+		t.Errorf("finished = %v", finished)
+	}
+	if strings.Count(worktrees(t, repo), "\n") != 1 {
+		t.Errorf("the repo got a worktree:\n%s", worktrees(t, repo))
+	}
+}
+
+func TestACodexLoopIsIsolatedAndReadOnly(t *testing.T) {
+	m, _, repo, out := env(t)
+	run(t, m, loopSession(81, "codex", repo))
+	args := strings.Split(read(t, filepath.Join(out, "codex", "args")), "\n")
+	if got := argAfter(args, "--sandbox"); got != "read-only" {
+		t.Errorf("--sandbox %q, want read-only whatever the binding says", got)
+	}
+	if got := argAfter(args, "--cd"); got != ScratchPath(filepath.Join(m.Dir, "81")) {
+		t.Errorf("--cd %q, want the scratch dir", got)
+	}
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"--skip-git-repo-check", "--ignore-user-config", "--disable shell_tool", "You are running one run of a collie loop"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("codex args lack %q: %q", want, args)
+		}
+	}
+}
+
+// Unlike the coordinator, a loop takes a slot of the machine.
+func TestLoopsAreCappedAtMaxConcurrency(t *testing.T) {
+	m, api, repo, _ := env(t)
+	m.MaxConcurrency = 1
+	t.Setenv("FAKE_SLEEP", "30")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() { cancel(); m.Wait() }()
+	if err := m.Start(ctx, session(1, "claude", repo, "auto"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Start(ctx, loopSession(2, "claude", repo), nil); err == nil || !strings.Contains(err.Error(), "at capacity") {
+		t.Errorf("loop with the machine full: %v, want at capacity", err)
+	}
+	waitUntil(t, "the refused loop to be reported finished", func() bool { _, f := api.snapshot(); return slices.Contains(f, -1) })
+}
+
+func TestALoopLeftByACrashIsNotResumed(t *testing.T) {
+	m, api, repo, _ := env(t)
+	dir := filepath.Join(m.Dir, "83")
+	_ = os.MkdirAll(ScratchPath(dir), 0o700)
+	s := loopSession(83, "claude", repo)
+	_ = updateMeta(dir, func(r *worktreeMeta) {
+		r.SessionID, r.Dispatch, r.Agent, r.AgentSession = 83, &s.Dispatch, "claude", "u-1"
+	})
+	_, ad, _ := restart(t, m, api)
+	if len(ad.adopted) != 0 || len(api.resumeFailed) != 1 || !strings.Contains(api.resumeFailed[0], "loop sessions are not resumed") {
 		t.Errorf("adopted %v, resume_failed %q", ad.adopted, api.resumeFailed)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {

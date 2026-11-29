@@ -44,8 +44,21 @@ func (a Allowed) empty() bool { return len(a.Roots) == 0 && len(a.Exact) == 0 }
 // project-level binding with no codebase and no folder, whose sessions plan goals over collie's MCP and touch no repo.
 const CoordinatorPurpose = "coordinator"
 
-// IsCoordinator reports whether the binding runs the project's coordinator.
-func IsCoordinator(b machine.Binding) bool { return b.Purpose == CoordinatorPurpose }
+// LoopPurpose is the purpose of a dispatch that runs one run of a collie loop (collie's goal #182), and of a binding
+// that runs the project's loops targeted at this machine. Like the coordinator, its sessions only use collie's MCP:
+// no codebase, no folder, no repo. A loop targeted at a codebase is dispatched to that codebase's code bindings
+// instead, and still runs without a repo.
+const LoopPurpose = "loop"
+
+// RepolessPurpose reports whether sessions of this purpose run outside any repo, in a scratch dir of their own, with
+// collie's MCP only: the coordinator and loops (collie's Runner::REPOLESS_PURPOSES).
+func RepolessPurpose(purpose string) bool {
+	return purpose == CoordinatorPurpose || purpose == LoopPurpose
+}
+
+// IsRepoless reports whether the binding is project-level, with no codebase and no folder: a coordinator or a loop
+// binding.
+func IsRepoless(b machine.Binding) bool { return RepolessPurpose(b.Purpose) }
 
 // Resolve applies the local settings to collie's bindings: the machine's permission mode overrides collie's, pinned
 // fields override both, and every folder is checked against the allowed folders. Pins that match no binding from
@@ -71,9 +84,9 @@ func Resolve(server []machine.Binding, s *config.Settings, allowed Allowed) []Bi
 		}
 		switch {
 		case b.Refused != "":
-		case IsCoordinator(b.Binding):
-			// A coordinator binding is project-level: no codebase and no folder. Its sessions run in a scratch dir of
-			// their own with collie's MCP only, so there is no folder to check, and a pinned folder is ignored.
+		case IsRepoless(b.Binding):
+			// A coordinator or loop binding is project-level: no codebase and no folder. Its sessions run in a scratch
+			// dir of their own with collie's MCP only, so there is no folder to check, and a pinned folder is ignored.
 			b.Folder = ""
 		default:
 			if folder, err := Within(b.Folder, allowed); err != nil {

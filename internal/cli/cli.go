@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/collies-ai/collie-agent/internal/agent"
+	"github.com/collies-ai/collie-agent/internal/bindings"
 	"github.com/collies-ai/collie-agent/internal/browser"
 	"github.com/collies-ai/collie-agent/internal/cable"
 	"github.com/collies-ai/collie-agent/internal/config"
@@ -474,7 +475,7 @@ func (a *App) status(p config.Profile, args []string) int {
 			}
 			if b.Folder != "" {
 				line += " in " + b.Folder
-			} else if b.Purpose == "coordinator" {
+			} else if bindings.RepolessPurpose(b.Purpose) {
 				line += " (no folder: MCP only)"
 			}
 			if b.Pinned {

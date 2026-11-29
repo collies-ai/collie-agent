@@ -25,7 +25,7 @@ type Launch struct {
 	Prompt         string
 	MCPURL         string
 	PermissionMode string // the binding's mode: auto, full or plan
-	Purpose        string // the dispatch's purpose: code, research, reviewer, qa-browser or coordinator
+	Purpose        string // the dispatch's purpose: code, research, reviewer, qa-browser, coordinator or loop
 	Binary         string // the agent CLI's resolved path
 	// TokenEnv is the environment variable that holds the session token: adapters reference it and never write the
 	// token itself to a file or a command line, where other users could read it.
@@ -260,7 +260,7 @@ func (Claude) Command(l Launch) (Command, error) {
 	}
 	settingsPath := filepath.Join(l.SessionDir, "settings.json")
 	settings := claudeSettings(l.SessionDir)
-	if l.Purpose == bindings.CoordinatorPurpose {
+	if isolated(l.Purpose) {
 		settings = claudeCoordinatorSettings
 	}
 	if err := writeJSON(settingsPath, settings); err != nil {
@@ -275,7 +275,7 @@ func (Claude) Command(l Launch) (Command, error) {
 		}
 		env = append(env, "CLAUDE_CLIENT_PRESENCE_FILE="+presence)
 	}
-	if l.Purpose == bindings.CoordinatorPurpose {
+	if isolated(l.Purpose) {
 		return claudeCoordinator(l, mcpPath, settingsPath, env), nil
 	}
 	var session []string
@@ -301,6 +301,11 @@ func (Claude) Command(l Launch) (Command, error) {
 		ExitInput: "/exit\r",
 	}, nil
 }
+
+// isolated reports whether sessions of this purpose run headless and cut off from everything but collie's MCP: the
+// coordinator and loops, which have no repo (bindings.RepolessPurpose). Loops run exactly like the coordinator:
+// claudeCoordinator and codexCoordinatorIsolation.
+func isolated(purpose string) bool { return bindings.RepolessPurpose(purpose) }
 
 // claudeCoordinatorDenied are the built-in tools a coordinator session must never use: it has no repo, and it works
 // only through collie's MCP. --tools keeps only Read, and only for the session's own saved tool results
@@ -505,9 +510,9 @@ func (Codex) Command(l Launch) (Command, error) {
 	if !ok {
 		sandbox = codexSandbox["auto"]
 	}
-	coordinator := l.Purpose == bindings.CoordinatorPurpose
+	coordinator := isolated(l.Purpose)
 	if coordinator {
-		// The coordinator only uses collie's MCP: whatever the binding says, nothing can be written and nothing asks.
+		// The coordinator (and a loop) only uses collie's MCP: whatever the binding says, nothing can be written and nothing asks.
 		sandbox = "read-only"
 	}
 	var network []string
