@@ -303,10 +303,12 @@ func (Claude) Command(l Launch) (Command, error) {
 }
 
 // claudeCoordinatorDenied are the built-in tools a coordinator session must never use: it has no repo, and it works
-// only through collie's MCP. --tools "" already removes every built-in tool; the deny rules stay as a second fence.
+// only through collie's MCP. --tools keeps only Read, and only for the session's own saved tool results
+// (claudeToolResultsRule); the deny rules stay as a second fence. Read is not in it: a deny rule would win over the
+// path rule that allows it.
 var claudeCoordinatorDenied = []string{
 	"Bash", "BashOutput", "KillShell", "KillBash", "PowerShell",
-	"Read", "Edit", "MultiEdit", "Write", "NotebookEdit", "NotebookRead", "Glob", "Grep", "LS",
+	"Edit", "MultiEdit", "Write", "NotebookEdit", "NotebookRead", "Glob", "Grep", "LS",
 	"WebFetch", "WebSearch", "Task", "Agent",
 }
 
@@ -323,10 +325,13 @@ var claudeCoordinatorSettings = map[string]any{"disableAllHooks": true}
 //   - --setting-sources "" loads none of their settings files (user, project, local), so none of their hooks, plugins,
 //     permission rules or environment; --settings adds disableAllHooks on top. Sign-in is not a setting: the
 //     subscription's login still works;
-//   - --tools "" removes every built-in tool (shell, files, web, subagents), and the deny list repeats them;
+//   - --tools "Read" removes every other built-in tool (shell, writes, web, subagents), and the deny list repeats them.
+//     Read is there because Claude Code saves a tool result too long to show (a big get_goal or get_coordinator_run)
+//     to a file under the session's tool-results dir and hands the agent only its path: without Read the coordinator
+//     could not see what it had to act on (collie goal #182). It is allowed only there (claudeToolResultsRule);
 //   - --strict-mcp-config with an MCP config holding only collie's server, the only tools it can call, allowed with
-//     the server rule mcp__collie; anything else that would ask is refused (dontAsk where the CLI has it, -p's own
-//     refusal otherwise).
+//     the server rule mcp__collie; anything else that would ask, a Read anywhere else included, is refused (dontAsk
+//     where the CLI has it, -p's own refusal otherwise).
 //
 // A claude too old for these flags refuses to start, and the session ends with that exit code: it never runs with less
 // isolation.
@@ -335,18 +340,43 @@ func claudeCoordinator(l Launch, mcpPath, settingsPath string, env []string) Com
 	if l.AgentSession != "" {
 		args = append(args, "--session-id", l.AgentSession)
 	}
+	// Without a session id the tool-results dir cannot be named: no Read at all.
+	tools, allowed := "", "mcp__collie"
+	if rule := claudeToolResultsRule(l.AgentSession); rule != "" {
+		tools, allowed = "Read", allowed+","+rule
+	}
 	args = append(args, "-p", "--output-format", "stream-json", "--verbose",
-		"--setting-sources", "", "--settings", settingsPath, "--tools", "")
+		"--setting-sources", "", "--settings", settingsPath, "--tools", tools)
 	if slices.Contains(claudeModes(l.Binary), "dontAsk") {
 		args = append(args, "--permission-mode", "dontAsk")
 	}
 	args = append(args,
 		"--mcp-config", mcpPath, "--strict-mcp-config",
-		"--allowedTools", "mcp__collie",
+		"--allowedTools", allowed,
 		"--disallowedTools", strings.Join(claudeCoordinatorDenied, ","),
 		"--", l.Prompt,
 	)
 	return Command{Binary: "claude", Env: env, Args: args}
+}
+
+// claudeToolResultsRule is the permission rule that lets a coordinator session Read the tool results Claude Code saved
+// for it, and nothing else: <claude config dir>/projects/<project>/<session id>/tool-results/**. The project part is
+// the slug Claude Code makes of the working dir, so it is a wildcard; the session id pins it to this session. "//" makes
+// the path absolute in a rule. Empty without a usable session id.
+func claudeToolResultsRule(sessionID string) string {
+	if sessionID == "" || strings.ContainsAny(sessionID, `/\*?[](){},`) {
+		return ""
+	}
+	return "Read(/" + filepath.ToSlash(filepath.Join(claudeConfigDir(), "projects", "*", sessionID, "tool-results")) + "/**)"
+}
+
+// claudeConfigDir is where Claude Code keeps its projects and transcripts: $CLAUDE_CONFIG_DIR, or ~/.claude.
+func claudeConfigDir() string {
+	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
+		return dir
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".claude")
 }
 
 // claudeSettings are hooks that touch the activity file whenever the session works (a prompt, a tool) and the idle
@@ -430,12 +460,7 @@ func (Claude) HasTranscript(id string) bool {
 	if id == "" || strings.ContainsAny(id, `/\*?[`) {
 		return false
 	}
-	dir := os.Getenv("CLAUDE_CONFIG_DIR")
-	if dir == "" {
-		home, _ := os.UserHomeDir()
-		dir = filepath.Join(home, ".claude")
-	}
-	m, _ := filepath.Glob(filepath.Join(dir, "projects", "*", id+".jsonl"))
+	m, _ := filepath.Glob(filepath.Join(claudeConfigDir(), "projects", "*", id+".jsonl"))
 	return len(m) > 0
 }
 
