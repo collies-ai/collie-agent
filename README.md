@@ -140,9 +140,11 @@ instead.
     (the session's environment holds its token, so nothing of yours runs inside it):
     - **Claude Code** runs headless (`claude -p --output-format stream-json --verbose`, no Remote Control) with
       `--setting-sources ""` (none of your settings files: no hooks, plugins, permission rules or env of yours),
-      `--settings` turning every hook off (`disableAllHooks`), `--tools ""` (no built-in tool: shell, files, web,
-      subagents; they are also in `--disallowedTools`), `--strict-mcp-config` with only collie's server,
-      `--allowedTools mcp__collie` and `--permission-mode dontAsk` when the CLI has it. Your claude.ai login still
+      `--settings` turning every hook off (`disableAllHooks`), `--tools "Read"` (no other built-in tool: shell,
+      writes, web, subagents; they are also in `--disallowedTools`), `--strict-mcp-config` with only collie's server,
+      `--allowedTools` with `mcp__collie` and one Read rule, and `--permission-mode dontAsk` when the CLI has it. That
+      rule lets it read only `<claude config dir>/projects/*/<session id>/tool-results/**`: where Claude Code saves a
+      collie tool result too long to show and hands the agent only its path. A Read anywhere else is refused. Your claude.ai login still
       works (it is not a setting; an `apiKeyHelper` in your settings is not used). It exits as soon as the run is
       done, and the usage of its final `result` event goes to collie with the session's end;
     - **Codex** runs `codex exec --json --sandbox read-only --skip-git-repo-check` with approvals off,

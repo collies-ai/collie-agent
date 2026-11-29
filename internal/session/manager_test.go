@@ -1767,23 +1767,38 @@ func TestACoordinatorSessionRunsHeadlessInAScratchDirWithOnlyCollieMCP(t *testin
 	}
 	args := strings.Split(read(t, filepath.Join(out, "claude", "args")), "\n")
 	joined := strings.Join(args, " ")
-	for _, want := range []string{"-p --output-format stream-json --verbose", "--strict-mcp-config", "--allowedTools mcp__collie --disallowedTools"} {
+	for _, want := range []string{"-p --output-format stream-json --verbose", "--strict-mcp-config", "--disallowedTools"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("claude args lack %q: %q", want, args)
 		}
 	}
 	denied := strings.Split(argAfter(args, "--disallowedTools"), ",")
-	for _, tool := range []string{"Bash", "Edit", "Write", "Read", "WebFetch"} {
+	for _, tool := range []string{"Bash", "Edit", "Write", "WebFetch", "Glob", "Grep"} {
 		if !slices.Contains(denied, tool) {
 			t.Errorf("%s is not denied: %q", tool, denied)
 		}
 	}
+	// Read is the one built-in tool, allowed only on the session's own saved tool results (collie goal #182): a deny
+	// rule for it would win over that.
+	if slices.Contains(denied, "Read") {
+		t.Errorf("Read is denied, so the session cannot open its saved tool results: %q", denied)
+	}
+	sid := argAfter(args, "--session-id")
+	if sid == "" {
+		t.Fatalf("no --session-id: %q", args)
+	}
+	if got := argAfter(args, "--tools"); got != "Read" {
+		t.Errorf("--tools %q, want Read only", got)
+	}
+	allowed := strings.Split(argAfter(args, "--allowedTools"), ",")
+	wantRule := "Read(/" + filepath.Join(claudeConfigDir(), "projects", "*", sid, "tool-results") + "/**)"
+	if !slices.Equal(allowed, []string{"mcp__collie", wantRule}) {
+		t.Errorf("--allowedTools %q, want mcp__collie and %s", allowed, wantRule)
+	}
 	// Isolated from the person's Claude Code setup: no settings files (no hooks, plugins or permission rules of theirs),
-	// every hook off, no built-in tool.
-	for _, flag := range []string{"--setting-sources", "--tools"} {
-		if i := slices.Index(args, flag); i < 0 || i+1 >= len(args) || args[i+1] != "" {
-			t.Errorf("claude args lack %s \"\": %q", flag, args)
-		}
+	// every hook off.
+	if i := slices.Index(args, "--setting-sources"); i < 0 || i+1 >= len(args) || args[i+1] != "" {
+		t.Errorf("claude args lack --setting-sources \"\": %q", args)
 	}
 	if got := argAfter(args, "--settings"); got != filepath.Join(m.Dir, "70", "settings.json") {
 		t.Errorf("--settings %q", got)
