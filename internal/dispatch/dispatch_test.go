@@ -540,3 +540,109 @@ func TestCoordinatorDispatchesAndBindingsGoTogether(t *testing.T) {
 		t.Errorf("code on a coordinator binding: %q", r)
 	}
 }
+
+func loopBinding(runner int64) bindings.Binding {
+	return bindings.Binding{Binding: machine.Binding{RunnerID: runner, Project: "collies", Purpose: "loop",
+		Agents: map[string]string{"loop": "codex"}, MaxConcurrency: 2}}
+}
+
+func loopRun(id, runner int64) machine.Dispatch {
+	return machine.Dispatch{Type: "dispatch", DispatchID: id, SessionID: id + 1000, RunnerID: runner, Kind: "loop",
+		Purpose: "loop", Reference: "7", Payload: []byte(`"collie loop #7"`)}
+}
+
+// A loop (collie's goal #182) runs on a loop binding, with no folder and no root folders needed. Unlike the
+// coordinator it counts against the machine-wide limit.
+func TestALoopRunsWithoutAFolderAndIsCapped(t *testing.T) {
+	api := &fakeAPI{}
+	sess := &fakeSessions{}
+	d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 2}
+	d.SetBindings(bindings.Resolve([]machine.Binding{loopBinding(2).Binding}, nil, bindings.Allowed{}), bindings.Allowed{})
+	ctx := context.Background()
+
+	_ = d.Handle(ctx, loopRun(1, 2))
+	_ = d.Handle(ctx, loopRun(2, 2))
+	_ = d.Handle(ctx, loopRun(3, 2)) // the machine is full: a loop is not uncapped
+
+	if len(api.acks) != 3 || !api.acks[0].Accept || !api.acks[1].Accept || api.acks[2].Accept {
+		t.Fatalf("acks = %+v", api.acks)
+	}
+	if r := api.acks[2].Reason; !strings.Contains(r, "machine at capacity (2 of 2") {
+		t.Errorf("the third loop run was declined with %q", r)
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if len(sess.started) != 2 || sess.started[0].Agent != "codex" || sess.started[0].Binding.Folder != "" {
+		t.Errorf("started = %+v", sess.started)
+	}
+	if Uncapped("loop") {
+		t.Error("loop sessions are uncapped")
+	}
+}
+
+// A loop targeted at a codebase comes to that codebase's code binding: it runs there on the binding's loop agent, or
+// on its code agent when it names none, and still without a folder.
+func TestACodeBindingTakesLoopsWithoutItsFolder(t *testing.T) {
+	api := &fakeAPI{}
+	sess := &fakeSessions{}
+	d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 4}
+	withLoopAgent := binding(2, "/code/other", 2)
+	withLoopAgent.Agents["loop"] = "codex"
+	setBindings(t, d, []bindings.Binding{binding(1, "/code/collie", 2), withLoopAgent})
+	ctx := context.Background()
+
+	_ = d.Handle(ctx, loopRun(1, 1))
+	_ = d.Handle(ctx, loopRun(2, 2))
+
+	if len(api.acks) != 2 || !api.acks[0].Accept || !api.acks[1].Accept {
+		t.Fatalf("acks = %+v", api.acks)
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if len(sess.started) != 2 {
+		t.Fatalf("started = %+v", sess.started)
+	}
+	if s := sess.started[0]; s.Agent != "claude" || s.Binding.Folder != "" {
+		t.Errorf("loop on a code binding without a loop agent: agent %q, folder %q", s.Agent, s.Binding.Folder)
+	}
+	if s := sess.started[1]; s.Agent != "codex" || s.Binding.Folder != "" {
+		t.Errorf("loop on a code binding with a loop agent: agent %q, folder %q", s.Agent, s.Binding.Folder)
+	}
+}
+
+// A loop binding takes loops only; loops go to loop and code bindings only, never to a coordinator, reviewer or other
+// binding.
+func TestLoopDispatchesGoToLoopAndCodeBindingsOnly(t *testing.T) {
+	api := &fakeAPI{}
+	d := &Dispatcher{API: api, Sessions: &fakeSessions{}, MaxConcurrency: 8}
+	coord := coordinatorBinding(2)
+	coord.Agents["loop"] = "claude"
+	reviewer := binding(4, "/code/review", 2)
+	reviewer.Purpose = "reviewer"
+	setBindings(t, d, []bindings.Binding{loopBinding(1), coord, reviewer})
+	ctx := context.Background()
+
+	_ = d.Handle(ctx, offer(1, 1))      // code on a loop binding
+	_ = d.Handle(ctx, coordinate(2, 1)) // coordinator on a loop binding
+	_ = d.Handle(ctx, loopRun(3, 2))    // loop on a coordinator binding
+	_ = d.Handle(ctx, loopRun(4, 4))    // loop on a reviewer binding
+	_ = d.Handle(ctx, loopRun(5, 1))    // loop on a loop binding
+
+	if len(api.acks) != 5 {
+		t.Fatalf("acks = %+v", api.acks)
+	}
+	want := []string{
+		`runner 1 is a loop binding and does not take "code" dispatches`,
+		`runner 1 is a loop binding and does not take "coordinator" dispatches`,
+		`runner 2 is a coordinator binding and does not take "loop" dispatches`,
+		`runner 4 is a reviewer binding and does not take "loop" dispatches`,
+	}
+	for i, w := range want {
+		if api.acks[i].Accept || api.acks[i].Reason != w {
+			t.Errorf("ack %d = %+v, want declined with %q", i, api.acks[i], w)
+		}
+	}
+	if !api.acks[4].Accept {
+		t.Errorf("loop on a loop binding: %+v", api.acks[4])
+	}
+}

@@ -25,3 +25,27 @@ func TestACoordinatorWithoutSessionIDGetsNoReadTool(t *testing.T) {
 		t.Errorf("--allowedTools %q, want mcp__collie", got)
 	}
 }
+
+// A loop launches exactly like the coordinator: headless, isolated, no Remote Control, every hook off.
+func TestALoopLaunchesHeadlessWithoutRemoteControl(t *testing.T) {
+	dir := t.TempDir()
+	c, err := Claude{}.Command(Launch{Prompt: "p", MCPURL: "https://x/mcp", PermissionMode: "full", Purpose: "loop", TokenEnv: TokenEnv,
+		SessionDir: dir, Name: "collie loop", AgentSession: "f0c15113-e42f-4e40-bd4f-396fa5f3124e"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.TTY || c.IdleFiles || argAfter(c.Args, "--permission-mode") == "bypassPermissions" {
+		t.Errorf("loop launch is interactive: tty %v, idle files %v, args %q", c.TTY, c.IdleFiles, c.Args)
+	}
+	for _, a := range c.Args {
+		if a == "--remote-control" {
+			t.Errorf("loop launch has --remote-control: %q", c.Args)
+		}
+	}
+	if argAfter(c.Args, "-p") == "" || argAfter(c.Args, "--strict-mcp-config") == "" || argAfter(c.Args, "--tools") != "Read" {
+		t.Errorf("loop launch is not headless and isolated: %q", c.Args)
+	}
+	if !isolated("loop") || !isolated("coordinator") || isolated("code") || isolated("reviewer") {
+		t.Error("isolated purposes are not exactly coordinator and loop")
+	}
+}

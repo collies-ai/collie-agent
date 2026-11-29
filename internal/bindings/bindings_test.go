@@ -292,3 +292,26 @@ func TestACoordinatorPinCanStillDisableIt(t *testing.T) {
 		t.Errorf("a disabled coordinator binding is usable: %+v", got[0])
 	}
 }
+
+// A loop binding (collie's goal #182) is project-level like the coordinator's: no codebase, no folder, served with no
+// root folders, and a folder from collie or a pin is dropped.
+func TestALoopBindingNeedsNoFolder(t *testing.T) {
+	server := []machine.Binding{
+		{RunnerID: 1, Project: "collies", Purpose: "loop", Agents: map[string]string{"loop": "claude"}},
+		{RunnerID: 2, Project: "collies", Purpose: "loop", Folder: "/etc"},
+	}
+	s := &config.Settings{Bindings: []config.PinnedBinding{{RunnerID: 1, Folder: "/etc"}}}
+	for _, b := range Resolve(server, s, Allowed{}) {
+		if !b.Usable() || b.Folder != "" || b.MaxConcurrency != 1 {
+			t.Errorf("loop binding %d: %+v", b.RunnerID, b)
+		}
+	}
+}
+
+func TestRepolessPurposes(t *testing.T) {
+	for purpose, want := range map[string]bool{"coordinator": true, "loop": true, "code": false, "": false, "research": false, "reviewer": false, "qa-browser": false} {
+		if got := RepolessPurpose(purpose); got != want {
+			t.Errorf("RepolessPurpose(%q) = %v, want %v", purpose, got, want)
+		}
+	}
+}

@@ -162,9 +162,11 @@ func (d *Dispatcher) Handle(ctx context.Context, m machine.Dispatch) error {
 
 	// The folder was checked when the bindings synced; check it again now, so a folder (or an ancestor) swapped for
 	// a symlink since then cannot send the session outside the root folders. The roots are pinned to where they
-	// resolved at sync: a redirected root no longer counts. The session gets the fresh path. A coordinator binding has
-	// no folder: its session runs in a scratch dir and touches no repo.
-	if !bindings.IsCoordinator(b.Binding) {
+	// resolved at sync: a redirected root no longer counts. The session gets the fresh path. A coordinator or loop
+	// session has no folder, even on a code binding: it runs in a scratch dir and touches no repo.
+	if bindings.RepolessPurpose(m.Purpose) {
+		b.Folder = ""
+	} else {
 		folder, err := bindings.WithinPinned(b.Folder, d.allowedFolders())
 		if err != nil {
 			d.release(key)
@@ -248,9 +250,7 @@ func (d *Dispatcher) reserve(key int64, m machine.Dispatch) (string, bindings.Bi
 	if !b.Usable() {
 		return "binding refused by the machine: " + b.Refused, b, ""
 	}
-	// A coordinator binding takes coordinator dispatches only, and only a coordinator binding takes them: it has no
-	// folder, and the other purposes need one.
-	if bindings.IsCoordinator(b.Binding) != (m.Purpose == bindings.CoordinatorPurpose) {
+	if !takes(b.Purpose, m.Purpose) {
 		return fmt.Sprintf("runner %d is a %s binding and does not take %q dispatches", m.RunnerID, purposeName(b.Purpose), m.Purpose), b, ""
 	}
 	agent := agentFor(b, m.Purpose)
@@ -291,21 +291,38 @@ type slot struct {
 // uncappedPurposes are the purposes whose sessions neither count against the machine-wide MaxConcurrency nor wait for
 // it: only their binding's limit applies. A review is short, and the builds holding the machine's slots are often the
 // ones waiting for it; so is the coordinator, which the builds wait on to be planned and unblocked. collie counts the
-// same way (MachineDelivery::UNCAPPED_PURPOSES).
+// same way (MachineDelivery::UNCAPPED_PURPOSES). A loop is not uncapped: nothing waits on it, so it takes a slot.
 var uncappedPurposes = map[string]bool{"reviewer": true, bindings.CoordinatorPurpose: true}
 
 // Uncapped says whether sessions of this purpose are left out of the machine-wide MaxConcurrency. The session manager
 // asks it too, so the limit is counted the same way when the offer is acked and when the session starts.
 func Uncapped(purpose string) bool { return uncappedPurposes[purpose] }
 
+// takes says whether a binding of one purpose takes dispatches of another. A coordinator binding takes coordinator
+// dispatches only, and only a coordinator binding takes them. A loop binding takes loop dispatches only; loops are
+// also taken by code bindings, where collie sends a loop targeted at a codebase (RunnerPool). The other bindings have
+// a folder and take the other purposes.
+func takes(binding, dispatch string) bool {
+	switch {
+	case binding == bindings.CoordinatorPurpose || dispatch == bindings.CoordinatorPurpose:
+		return binding == dispatch
+	case binding == bindings.LoopPurpose:
+		return dispatch == bindings.LoopPurpose
+	case dispatch == bindings.LoopPurpose:
+		return purposeName(binding) == "code"
+	}
+	return true
+}
+
 // agentFor is the binding's agent for the dispatch's purpose. Research with no research agent of its own runs on the
 // code agent: collie offers research to a codebase's code bindings when it has no research binding (RunnerPool), and
-// the worker prompt takes "collie research #N".
+// the worker prompt takes "collie research #N". A loop on a code binding runs on its code agent the same way, unless
+// the binding names a loop agent.
 func agentFor(b bindings.Binding, purpose string) string {
 	if purpose == "" {
 		purpose = "code"
 	}
-	if agent := b.Agents[purpose]; agent != "" || purpose != "research" {
+	if agent := b.Agents[purpose]; agent != "" || (purpose != "research" && purpose != bindings.LoopPurpose) {
 		return agent
 	}
 	return b.Agents["code"]
