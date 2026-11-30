@@ -193,12 +193,14 @@ instead.
     | `full` | `bypassPermissions` | `danger-full-access` |
     | `plan` | `plan` | `read-only` |
 
-  - **Claude Code** runs as an interactive session with Remote Control (`claude --remote-control <name> <prompt>`) in
-    a pseudo-terminal, so it shows in claude.ai/code and the Claude app, where you can watch it, answer its
-    permission prompts or step in. Inside a repo you already trust in Claude Code the worktree asks nothing (trust
+  - **Claude Code** runs as an interactive session (`claude <prompt>`) in a pseudo-terminal. With
+    `"remote_control": true` in `config.json` (off by default, see [Local config](#local-config)) it runs with Remote
+    Control (`claude --remote-control <name> <prompt>`), so it shows in claude.ai/code and the Claude app, where you
+    can watch it, answer its permission prompts or step in. Inside a repo you already trust in Claude Code the worktree asks nothing (trust
     covers the folders below); otherwise collie-agent answers the workspace trust dialog "Yes, I trust this folder",
     moving to that option rather than pressing Enter on the default (in Claude Code 2.1 it is "No, exit"), and leaves
-    a dialog it does not recognize to you. It reports the session's claude.ai link to collie. Remote Control needs a claude.ai login (`claude auth login`), not an API
+    a dialog it does not recognize to you. With Remote Control it reports the session's claude.ai link to collie;
+    without it collie gets no session link. Remote Control needs a claude.ai login (`claude auth login`), not an API
     key; if `claude --remote-control` asks you to enable Remote Control, run it once yourself and accept. An
     interactive session does not exit on its own: hooks mark when it works and when it waits, and once it has waited
     15 minutes with nothing to do collie-agent types `/exit`. Claude reports its own usage to collie;
@@ -220,9 +222,10 @@ instead.
     (after a graceful stop or a crash): it lists them in its first heartbeat so collie keeps them, stops whatever still
     runs in their worktrees, asks collie for a new session token (`POST sessions/:id/token/reissue`), checks that the
     worktree, its branch and the agent's transcript are still there, and runs the agent again in the same worktree
-    with the same flags: `claude --resume <uuid> --remote-control …` or `codex exec resume <thread> --json …`. The
-    prompt is "continue", with the instruction to first check with collie (`claim_task`, `get_goal`) that the task is
-    still its own and to stop if it is not. collie hears *resumed* (with the new claude.ai link). A session that
+    with the same flags: `claude --resume <uuid> …` (plus `--remote-control <name>` when `remote_control` is on) or
+    `codex exec resume <thread> --json …`. The prompt is "continue", with the instruction to first check with collie
+    (`claim_task`, `get_goal`) that the task is still its own and to stop if it is not. collie hears *resumed* (with
+    Remote Control, with the new claude.ai link once it shows, waiting up to 30 seconds for it). A session that
     cannot be resumed is reported as *resume_failed* with the reason and cleaned up; one collie no longer holds is only
     cleaned up. Resumed sessions count against `max_concurrency`. `collie-agent status` lists them (`Restored:`).
   - The agent runs as your OS user, with your access: bind only repos you trust collie's work in.
@@ -259,6 +262,11 @@ knows nothing about what the command does.
 Claude Code sessions don't push to your phone: collie-agent points `CLAUDE_CLIENT_PRESENCE_FILE` at a file in the
 session's folder, so Claude Code acts as if you were at the terminal. Set `"phone_notifications": true` to get them.
 
+Claude Code sessions run without Remote Control. Set `"remote_control": true` to start them with
+`--remote-control <name>`: they then show in claude.ai/code and the Claude app, and collie gets each session's link.
+Since this setting was added it is off by default, so a machine upgraded from an earlier version stops sending
+session links until you turn it on. It applies after `collie-agent service restart`.
+
 `permission_mode` (`auto`, `full` or `plan`) is the mode of every binding on this machine: when it is set, the mode
 chosen in collie is ignored. A pin matches a binding from collie by `runner_id`, or by `project` + `codebase`
 (+ `purpose`), and replaces the fields it sets, its `permission_mode` included (it wins over the machine's);
@@ -268,7 +276,7 @@ folders or be a discovered repo. `discover` lists the discovery sources (`claude
 
 The running agent rereads `config.json` at every heartbeat (30 seconds): new root folders or discovery sources make it
 look for repos again right away, and pins and `permission_mode` apply to the bindings. `max_concurrency`,
-`session_setup` and `phone_notifications` apply after `collie-agent service restart`. A `config.json` that does not
+`session_setup`, `phone_notifications` and `remote_control` apply after `collie-agent service restart`. A `config.json` that does not
 load is logged and the settings in use are kept.
 
 ## Develop

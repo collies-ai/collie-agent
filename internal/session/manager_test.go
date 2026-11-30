@@ -309,6 +309,7 @@ func worktrees(t *testing.T, repo string) string {
 
 func TestClaudeSessionRunsInItsWorktreeAndCleansUp(t *testing.T) {
 	m, api, repo, out := env(t)
+	m.RemoteControl = true
 	run(t, m, session(42, "claude", repo, "auto"))
 
 	wt := WorktreePath(repo, 42)
@@ -1476,7 +1477,7 @@ func suspend(t *testing.T, m *Manager, s dispatch.Session, ready func() bool) {
 // restart is a new collie-agent run on the same sessions directory: it resumes what the last one left and waits for it.
 func restart(t *testing.T, old *Manager, api *fakeAPI) (*Manager, *adopter, map[int64][]string) {
 	t.Helper()
-	m := &Manager{API: api, Dir: old.Dir, MaxConcurrency: 2, KillGrace: 200 * time.Millisecond, RetryWait: time.Millisecond,
+	m := &Manager{API: api, Dir: old.Dir, MaxConcurrency: 2, RemoteControl: old.RemoteControl, KillGrace: 200 * time.Millisecond, RetryWait: time.Millisecond,
 		AnswerSettle: 10 * time.Millisecond, AnswerKeyGap: 10 * time.Millisecond, ResumeURLWait: 5 * time.Second}
 	ad := &adopter{}
 	var mu sync.Mutex
@@ -1554,6 +1555,7 @@ func TestAGracefulShutdownSuspendsTheSession(t *testing.T) {
 
 func TestARestartResumesAClaudeSession(t *testing.T) {
 	m, api, repo, out := env(t)
+	m.RemoteControl = true
 	suspend(t, m, session(52, "claude", repo, "full"), func() bool { s, _ := api.snapshot(); return len(s) >= 2 })
 	uuid := func() string { r, _ := readMeta(filepath.Join(m.Dir, "52")); return r.AgentSession }()
 
@@ -1591,6 +1593,28 @@ func TestARestartResumesAClaudeSession(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(m2.Dir, "52")); !os.IsNotExist(err) {
 		t.Error("the finished session was not cleaned up")
+	}
+}
+
+// Without remote_control (the default) Claude Code runs without Remote Control, new or resumed, and a resumed session
+// reports resumed right away instead of waiting for a link it will not show.
+func TestAClaudeSessionRunsWithoutRemoteControlByDefault(t *testing.T) {
+	m, api, repo, out := env(t)
+	suspend(t, m, session(54, "claude", repo, "auto"), func() bool { s, _ := api.snapshot(); return len(s) >= 2 })
+	if args := strings.Split(read(t, filepath.Join(out, "claude", "args")), "\n"); slices.Contains(args, "--remote-control") {
+		t.Errorf("new session args = %q, want no --remote-control", args)
+	}
+	start := time.Now()
+	restart(t, m, api)
+	args := strings.Split(read(t, filepath.Join(out, "claude", "args")), "\n")
+	if argAfter(args, "--resume") == "" || slices.Contains(args, "--remote-control") {
+		t.Errorf("resumed session args = %q, want --resume and no --remote-control", args)
+	}
+	if len(api.resumed) != 1 || api.resumed[0] != "" {
+		t.Errorf("resumed events = %q, want one without a link", api.resumed)
+	}
+	if took := time.Since(start); took >= 5*time.Second {
+		t.Errorf("the resume took %v: it waited for a session link", took)
 	}
 }
 

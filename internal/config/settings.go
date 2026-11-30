@@ -33,6 +33,9 @@ type Settings struct {
 	// PhoneNotifications lets Claude Code sessions push to the person's phone (Remote Control). Off by default: every
 	// session collie starts would otherwise notify, and the person follows them in collie.
 	PhoneNotifications bool `json:"phone_notifications,omitempty"`
+	// RemoteControl starts Claude Code sessions with Remote Control (--remote-control), so they show in
+	// claude.ai/code and the mobile app and collie gets each session's link. Off by default.
+	RemoteControl bool `json:"remote_control,omitempty"`
 	// Bindings pins or overrides collie's bindings, matched by runner_id or by project + codebase (+ purpose).
 	Bindings []PinnedBinding `json:"bindings,omitempty"`
 }

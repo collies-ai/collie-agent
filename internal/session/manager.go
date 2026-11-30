@@ -83,6 +83,8 @@ type Manager struct {
 	Setup map[string]string
 	// PhoneNotifications lets Claude Code sessions push to the person's phone (settings phone_notifications).
 	PhoneNotifications bool
+	// RemoteControl starts Claude Code sessions with Remote Control (settings remote_control).
+	RemoteControl bool
 	// AnswerSettle is how long the answer to a startup dialog waits once the dialog showed (default 500ms), and
 	// AnswerKeyGap the pause between its keys (default 150ms).
 	AnswerSettle time.Duration
@@ -566,7 +568,7 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 	spec, err := a.Command(Launch{
 		Name: name, Worktree: worktree, Prompt: prompt, MCPURL: mcpURL(s),
 		PermissionMode: s.Binding.PermissionMode, Purpose: s.Dispatch.Purpose, Binary: binary, TokenEnv: TokenEnv, SessionDir: dir,
-		PhoneNotifications: m.PhoneNotifications, AgentSession: agentSession, Resume: resume != nil,
+		PhoneNotifications: m.PhoneNotifications, RemoteControl: m.RemoteControl, AgentSession: agentSession, Resume: resume != nil,
 	})
 	if err != nil {
 		return fail(err)
@@ -628,7 +630,7 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 	var resumeWait <-chan time.Time
 	if resume != nil {
 		m.logf("session %d: resumed %s in %s (%s)", s.ID, a.Binary(), worktree, payload)
-		if spec.TTY {
+		if spec.ShowsLink {
 			wait := m.ResumeURLWait
 			if wait <= 0 {
 				wait = 30 * time.Second

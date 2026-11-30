@@ -34,6 +34,9 @@ type Launch struct {
 	// PhoneNotifications lets the agent push to the person's phone; off, Claude Code is told someone is at the
 	// terminal (CLAUDE_CLIENT_PRESENCE_FILE), which keeps its pushes quiet.
 	PhoneNotifications bool
+	// RemoteControl starts Claude Code with Remote Control (--remote-control Name), so the session shows in
+	// claude.ai/code and its link is reported to collie. Off, the session runs the same way without it.
+	RemoteControl bool
 	// AgentSession is the agent's own id for the session: the Claude Code session uuid collie-agent picks at launch
 	// (--session-id), or the Codex thread to resume. Resume relaunches that session instead of starting a new one, on
 	// Prompt (the resume prompt).
@@ -55,6 +58,9 @@ type Command struct {
 	// ends it once it has been idle for the idle timeout, typing ExitInput first (TTY only).
 	IdleFiles bool
 	ExitInput string
+	// ShowsLink says the agent shows a session link (Claude Code with Remote Control): a resumed session waits a
+	// little for it before it reports resumed.
+	ShowsLink bool
 }
 
 // StartupWindow is how long after the start a startup dialog is still answered.
@@ -115,9 +121,9 @@ var Adapters = map[string]Adapter{
 	"codex":  Codex{},
 }
 
-// Claude runs an interactive Claude Code session with Remote Control (`claude --remote-control <name> <prompt>`), so
-// it shows in claude.ai/code and the mobile app and a person can watch or step in. Remote Control needs an
-// interactive session, so it runs in a pseudo-terminal, starting on the prompt. Only collie's MCP is loaded
+// Claude runs an interactive Claude Code session in a pseudo-terminal, starting on the prompt. With the machine's
+// remote_control setting it runs with Remote Control (`claude --remote-control <name> <prompt>`), so it shows in
+// claude.ai/code and the mobile app and a person can watch or step in; Remote Control needs an interactive session. Only collie's MCP is loaded
 // (--strict-mcp-config), with the session token.
 //
 // An interactive session does not exit when its work is done: hooks touch the activity and idle files, and the
@@ -285,11 +291,14 @@ func (Claude) Command(l Launch) (Command, error) {
 	case l.AgentSession != "":
 		session = []string{"--session-id", l.AgentSession}
 	}
+	args := session
+	if l.RemoteControl {
+		args = append(args, "--remote-control", l.Name)
+	}
 	return Command{
 		Binary: "claude",
 		Env:    env,
-		Args: append(session,
-			"--remote-control", l.Name,
+		Args: append(args,
 			"--permission-mode", mode,
 			"--mcp-config", mcpPath, "--strict-mcp-config",
 			"--settings", settingsPath,
@@ -299,6 +308,7 @@ func (Claude) Command(l Launch) (Command, error) {
 		Answers:   []Answer{{Match: claudeTrust, Respond: claudeTrustKeys}},
 		IdleFiles: true,
 		ExitInput: "/exit\r",
+		ShowsLink: l.RemoteControl,
 	}, nil
 }
 
