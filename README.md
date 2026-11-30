@@ -52,7 +52,7 @@ without retrying. To pair again, run `collie-agent pair --force`.
 | --- | --- |
 | `pair [--server URL] [--name NAME] [--no-browser] [--force] [--discover claude,codex\|none]` | Pairs this machine with collie and asks about discovery. |
 | `unpair` | Forgets the local pairing (revoke the machine in collie too). |
-| `service install` | Installs and starts the background service (re-run it after an upgrade or a new pairing). |
+| `service install` | Installs and starts the background service (re-run it after an upgrade or a new pairing). On Linux it also turns on lingering (`--no-linger` to skip). |
 | `service uninstall` | Stops and removes it. |
 | `service status` | What launchd or systemd says about it (exit 0 when running). |
 | `service start\|stop\|restart` (or `start`, `stop`, `restart`) | Starts, stops or restarts the installed service. A stopped service starts again at the next login. |
@@ -66,8 +66,10 @@ without retrying. To pair again, run `collie-agent pair --force`.
 - **macOS:** `~/Library/LaunchAgents/sh.collies.collie-agent.plist`, started at login, restarted if it crashes.
   Logs: `~/Library/Logs/collie-agent.log`.
 - **Linux:** `~/.config/systemd/user/collie-agent.service`, restarted on failure. Logs:
-  `journalctl --user -u collie-agent -f`. A user service stops when you log out unless lingering is on:
-  `loginctl enable-linger "$USER"`.
+  `journalctl --user -u collie-agent -f`. A user service stops when your last session ends (an SSH logout
+  included) unless lingering is on, so `service install` turns it on with `loginctl enable-linger`; it then runs
+  with no one logged in and starts at boot. Where polkit refuses, install warns and prints the `sudo` command to
+  run; pass `--no-linger` to leave lingering off. `status` and `service status` warn while it is off.
 
 The service gets the `PATH` of the shell that ran `service install`, so it finds the same agent CLIs you do.
 When collie-agent stops on purpose (the machine was revoked, or the profile is not paired) it exits cleanly and the

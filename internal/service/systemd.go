@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/collies-ai/collie-agent/internal/config"
@@ -14,6 +15,7 @@ import (
 // Systemd manages a systemd user unit in ~/.config/systemd/user.
 type Systemd struct {
 	ConfigHome string // $XDG_CONFIG_HOME or ~/.config
+	UID        int    // the user whose lingering Linger and EnableLinger read and set
 	Run        Commander
 	Profile    config.Profile
 }
@@ -171,5 +173,50 @@ func (d *Systemd) Status() (Status, error) {
 		st.Detail = "unknown"
 	}
 	st.Running = st.Detail == "active"
+	if st.Installed && d.Linger() == LingerOff {
+		st.Warning = "lingering is off: systemd stops the service when your last session ends " +
+			"(turn it on with `loginctl enable-linger " + d.uid() + "`)"
+	}
 	return st, nil
+}
+
+// Linger is whether systemd-logind keeps a user's services running while the user has no session open. Without it
+// a user unit starts at login and stops at logout, so an agent installed over SSH dies when the SSH session ends.
+type Linger int
+
+const (
+	LingerUnknown Linger = iota // loginctl is missing or said something else
+	LingerOff
+	LingerOn
+)
+
+func (d *Systemd) uid() string { return strconv.Itoa(d.UID) }
+
+// Linger asks loginctl whether lingering is on for the user.
+func (d *Systemd) Linger() Linger {
+	out, err := d.Run("loginctl", "show-user", d.uid(), "--property=Linger", "--value")
+	out = strings.TrimSpace(out)
+	switch {
+	case err == nil && out == "yes":
+		return LingerOn
+	case err == nil && out == "no":
+		return LingerOff
+	case err != nil && strings.Contains(out, "not logged in or lingering"):
+		// logind knows no user with neither a session nor lingering: lingering is off.
+		return LingerOff
+	}
+	return LingerUnknown
+}
+
+// EnableLinger turns lingering on for the user, so the unit keeps running with no session open and starts at boot.
+// It reports whether it had to: with lingering already on it runs nothing more. A user may turn on their own
+// lingering without root on most distributions; where polkit says no, the error carries loginctl's words.
+func (d *Systemd) EnableLinger() (changed bool, err error) {
+	if d.Linger() == LingerOn {
+		return false, nil
+	}
+	if out, err := d.Run("loginctl", "enable-linger", d.uid()); err != nil {
+		return false, fmt.Errorf("loginctl enable-linger %s: %v: %s", d.uid(), err, out)
+	}
+	return true, nil
 }

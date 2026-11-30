@@ -37,6 +37,7 @@ type Status struct {
 	Running   bool   // the OS reports it running
 	Detail    string // the OS's own words (launchd state, systemd ActiveState)
 	Path      string // the plist or unit file
+	Warning   string // something that keeps the service from running unattended, such as systemd lingering off
 }
 
 // Commander runs an OS command and returns its combined output. Tests replace it.
@@ -96,7 +97,7 @@ func New(opts Options) (Manager, error) {
 		if cfg == "" || !filepath.IsAbs(cfg) {
 			cfg = filepath.Join(opts.Home, ".config")
 		}
-		return &Systemd{ConfigHome: cfg, Run: opts.Run, Profile: opts.Profile}, nil
+		return &Systemd{ConfigHome: cfg, UID: opts.UID, Run: opts.Run, Profile: opts.Profile}, nil
 	default:
 		return nil, ErrUnsupported
 	}

@@ -610,3 +610,101 @@ func TestServiceStartStopRestart(t *testing.T) {
 		t.Errorf("service bogus = %d", code)
 	}
 }
+
+// lingerHarness is a paired linux harness whose loginctl reports lingering as linger and answers enable-linger with
+// enableOut, failing when enableFails.
+func lingerHarness(t *testing.T, linger, enableOut string, enableFails bool) *harness {
+	t.Helper()
+	h := newHarness(t, "linux")
+	srv := collieServer(t, nil)
+	if code := h.run("pair", "--server", srv.URL); code != 0 {
+		t.Fatalf("pair = %d: %s", code, h.err)
+	}
+	h.app.Commander = func(name string, args ...string) (string, error) {
+		line := strings.Join(append([]string{name}, args...), " ")
+		h.commands = append(h.commands, line)
+		switch line {
+		case "loginctl show-user 501 --property=Linger --value":
+			return linger, nil
+		case "loginctl enable-linger 501":
+			if enableFails {
+				return enableOut, errors.New("exit status 1")
+			}
+			return enableOut, nil
+		}
+		return "", nil
+	}
+	h.commands = nil
+	h.out.Reset()
+	h.err.Reset()
+	return h
+}
+
+func TestSystemdInstallTurnsOnLinger(t *testing.T) {
+	h := lingerHarness(t, "no", "", false)
+	if code := h.run("service", "install"); code != 0 {
+		t.Fatalf("service install = %d: %s", code, h.err)
+	}
+	if !strings.Contains(strings.Join(h.commands, "\n"), "loginctl enable-linger 501") {
+		t.Errorf("commands:\n%s", strings.Join(h.commands, "\n"))
+	}
+	if !strings.Contains(h.out.String(), "Turned on lingering") {
+		t.Errorf("out:\n%s", h.out)
+	}
+}
+
+func TestSystemdInstallLeavesLingerAloneWhenOn(t *testing.T) {
+	h := lingerHarness(t, "yes", "", false)
+	if code := h.run("service", "install"); code != 0 {
+		t.Fatalf("service install = %d: %s", code, h.err)
+	}
+	if strings.Contains(strings.Join(h.commands, "\n"), "enable-linger") {
+		t.Errorf("commands:\n%s", strings.Join(h.commands, "\n"))
+	}
+	if strings.Contains(h.out.String()+h.err.String(), "linger") {
+		t.Errorf("said something about lingering:\n%s%s", h.out, h.err)
+	}
+}
+
+func TestSystemdInstallWarnsWhenLingerCannotBeTurnedOn(t *testing.T) {
+	h := lingerHarness(t, "no", "Could not enable linger: Access denied", true)
+	t.Setenv("USER", "ana")
+	if code := h.run("service", "install"); code != 0 {
+		t.Fatalf("service install = %d (the install itself worked): %s", code, h.err)
+	}
+	for _, want := range []string{"could not turn on lingering", "Access denied", "sudo loginctl enable-linger ana"} {
+		if !strings.Contains(h.err.String(), want) {
+			t.Errorf("stderr lacks %q:\n%s", want, h.err)
+		}
+	}
+}
+
+func TestSystemdInstallNoLinger(t *testing.T) {
+	h := lingerHarness(t, "no", "", false)
+	if code := h.run("service", "install", "--no-linger"); code != 0 {
+		t.Fatalf("service install --no-linger = %d: %s", code, h.err)
+	}
+	if strings.Contains(strings.Join(h.commands, "\n"), "enable-linger") {
+		t.Errorf("commands:\n%s", strings.Join(h.commands, "\n"))
+	}
+	if !strings.Contains(h.out.String(), "Lingering left off") {
+		t.Errorf("out:\n%s", h.out)
+	}
+}
+
+func TestServiceStatusWarnsWhenLingerIsOff(t *testing.T) {
+	h := lingerHarness(t, "no", "", false)
+	if code := h.run("service", "install", "--no-linger"); code != 0 {
+		t.Fatalf("service install = %d: %s", code, h.err)
+	}
+	h.out.Reset()
+	h.run("service", "status")
+	if !strings.Contains(h.out.String(), "Warning: lingering is off") {
+		t.Errorf("service status:\n%s", h.out)
+	}
+	h.out.Reset()
+	h.run("status")
+	if !strings.Contains(h.out.String(), "warning: lingering is off") {
+		t.Errorf("status:\n%s", h.out)
+	}
+}

@@ -865,3 +865,90 @@ func TestSystemdStartStopRestart(t *testing.T) {
 		t.Errorf("restart failure = %v", err)
 	}
 }
+
+const (
+	showLinger   = "loginctl show-user 1000 --property=Linger --value"
+	enableLinger = "loginctl enable-linger 1000"
+)
+
+func TestSystemdLingerReadsLoginctl(t *testing.T) {
+	cases := []struct {
+		name string
+		out  string
+		code int
+		want Linger
+	}{
+		{"on", "yes", 0, LingerOn},
+		{"off", "no", 0, LingerOff},
+		{"no session and no lingering", "Failed to get user: User ID 1000 is not logged in or lingering", 1, LingerOff},
+		{"no logind", "System has not been booted with systemd as init system (PID 1). Can't operate.", 1, LingerUnknown},
+		{"odd answer", "", 0, LingerUnknown},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := &fakeRun{seq: map[string][]step{showLinger: {{c.out, c.code}}}}
+			d := &Systemd{ConfigHome: t.TempDir(), UID: 1000, Run: f.run, Profile: profile(t, "")}
+			if got := d.Linger(); got != c.want {
+				t.Errorf("Linger() = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestSystemdEnableLinger(t *testing.T) {
+	t.Run("already on: changes nothing", func(t *testing.T) {
+		f := &fakeRun{answers: map[string]string{showLinger: "yes"}}
+		d := &Systemd{ConfigHome: t.TempDir(), UID: 1000, Run: f.run, Profile: profile(t, "")}
+		changed, err := d.EnableLinger()
+		if err != nil || changed {
+			t.Fatalf("changed=%v err=%v", changed, err)
+		}
+		if strings.Join(f.calls, "\n") != showLinger {
+			t.Errorf("calls:\n%s", strings.Join(f.calls, "\n"))
+		}
+	})
+	t.Run("off: turns it on", func(t *testing.T) {
+		f := &fakeRun{answers: map[string]string{showLinger: "no"}}
+		d := &Systemd{ConfigHome: t.TempDir(), UID: 1000, Run: f.run, Profile: profile(t, "")}
+		changed, err := d.EnableLinger()
+		if err != nil || !changed {
+			t.Fatalf("changed=%v err=%v", changed, err)
+		}
+		if strings.Join(f.calls, "\n") != showLinger+"\n"+enableLinger {
+			t.Errorf("calls:\n%s", strings.Join(f.calls, "\n"))
+		}
+	})
+	t.Run("polkit refuses: the error carries loginctl's words", func(t *testing.T) {
+		f := &fakeRun{answers: map[string]string{showLinger: "no", enableLinger: "Could not enable linger: Access denied"},
+			exits: map[string]int{enableLinger: 1}}
+		d := &Systemd{ConfigHome: t.TempDir(), UID: 1000, Run: f.run, Profile: profile(t, "")}
+		changed, err := d.EnableLinger()
+		if changed || err == nil || !strings.Contains(err.Error(), "Access denied") {
+			t.Fatalf("changed=%v err=%v", changed, err)
+		}
+	})
+}
+
+func TestSystemdStatusWarnsWhenLingeringIsOff(t *testing.T) {
+	for _, c := range []struct {
+		linger string
+		warn   bool
+	}{{"no", true}, {"yes", false}, {"", false}} {
+		f := &fakeRun{answers: map[string]string{"systemctl --user is-active collie-agent.service": "active", showLinger: c.linger}}
+		p := profile(t, "")
+		d := &Systemd{ConfigHome: t.TempDir(), UID: 1000, Run: f.run, Profile: p}
+		if err := d.Install(spec(p)); err != nil {
+			t.Fatal(err)
+		}
+		st, _ := d.Status()
+		if !st.Running {
+			t.Errorf("linger %q: status = %+v", c.linger, st)
+		}
+		if got := st.Warning != ""; got != c.warn {
+			t.Errorf("linger %q: warning = %q", c.linger, st.Warning)
+		}
+		if c.warn && !strings.Contains(st.Warning, "loginctl enable-linger 1000") {
+			t.Errorf("warning does not say how to fix it: %q", st.Warning)
+		}
+	}
+}
