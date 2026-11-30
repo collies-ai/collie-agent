@@ -46,7 +46,7 @@ const usage = `collie-agent connects this machine to collie, so collie can wake 
 Usage:
   collie-agent pair [--server URL] [--name NAME] [--no-browser] [--force] [--discover claude,codex|none]
   collie-agent unpair
-  collie-agent service install|uninstall|status|start|stop|restart
+  collie-agent service install [--no-linger]|uninstall|status|start|stop|restart
   collie-agent start|stop|restart       (same as service start|stop|restart)
   collie-agent roots add|remove <folder> | roots list
   collie-agent status
@@ -501,6 +501,9 @@ func (a *App) status(p config.Profile, args []string) int {
 		s, _ := m.Status()
 		if s.Installed {
 			fmt.Fprintf(w, "Service:     %s installed, %s\n", m.Name(), s.Detail)
+			if s.Warning != "" {
+				fmt.Fprintf(w, "             warning: %s\n", s.Warning)
+			}
 		} else {
 			fmt.Fprintf(w, "Service:     not installed (run `collie-agent service install`)\n")
 		}
@@ -519,6 +522,11 @@ func (a *App) service(p config.Profile, args []string) int {
 	}
 	switch args[0] {
 	case "install":
+		fs := a.newFlagSet("service install")
+		noLinger := fs.Bool("no-linger", false, "Linux: leave systemd lingering as it is, so the service runs only while you are logged in")
+		if err := fs.Parse(args[1:]); err != nil {
+			return exitUsage
+		}
 		if _, err := p.LoadCredentials(); err != nil {
 			return a.fail(err)
 		}
@@ -540,7 +548,7 @@ func (a *App) service(p config.Profile, args []string) int {
 			fmt.Fprintf(a.Stdout, "Logs: %s\n", lm.LogPath())
 		case *service.Systemd:
 			fmt.Fprintf(a.Stdout, "Logs: journalctl --user -u %s -f\n", lm.Name())
-			fmt.Fprintln(a.Stdout, "To keep it running after you log out: loginctl enable-linger \"$USER\"")
+			a.ensureLinger(lm, *noLinger)
 		}
 		return exitOK
 	case "uninstall":
@@ -579,6 +587,9 @@ func (a *App) service(p config.Profile, args []string) int {
 			return exitError
 		}
 		fmt.Fprintf(a.Stdout, "%s: %s (%s)\n", m.Name(), s.Detail, s.Path)
+		if s.Warning != "" {
+			fmt.Fprintf(a.Stdout, "Warning: %s\n", s.Warning)
+		}
 		if !s.Running {
 			return exitError
 		}
@@ -587,6 +598,34 @@ func (a *App) service(p config.Profile, args []string) int {
 		fmt.Fprintf(a.Stderr, "collie-agent: unknown service command %q (install, uninstall, status, start, stop or restart)\n", args[0])
 		return exitUsage
 	}
+}
+
+// ensureLinger turns systemd lingering on after a Linux install, so the service outlives the session (often SSH) that
+// installed it and starts at boot. When it cannot, the install still stands: it says so on stderr, with the command
+// to run, since a service that stops at logout looks installed and running until then.
+func (a *App) ensureLinger(d *service.Systemd, skip bool) {
+	if skip {
+		if d.Linger() != service.LingerOn {
+			fmt.Fprintln(a.Stdout, "Lingering left off (--no-linger): the service stops when your last session ends.")
+		}
+		return
+	}
+	changed, err := d.EnableLinger()
+	switch {
+	case err != nil:
+		fmt.Fprintf(a.Stderr, "Warning: could not turn on lingering, so the service stops when your last session ends.\n"+
+			"  %v\n  Run `sudo loginctl enable-linger %s` to keep it running after you log out.\n", err, a.userName())
+	case changed:
+		fmt.Fprintln(a.Stdout, "Turned on lingering (loginctl enable-linger): the service keeps running after you log out and starts at boot.")
+	}
+}
+
+// userName is the name of the user running collie-agent, for commands it prints; $USER when it cannot tell.
+func (a *App) userName() string {
+	if v := a.Getenv("USER"); v != "" {
+		return v
+	}
+	return "$USER"
 }
 
 // envFrom is the environment the service gets: the installing shell's PATH, so it finds the same agent CLIs, and the
