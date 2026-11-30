@@ -49,3 +49,28 @@ func TestALoopLaunchesHeadlessWithoutRemoteControl(t *testing.T) {
 		t.Error("isolated purposes are not exactly coordinator and loop")
 	}
 }
+
+// Claude Code runs without Remote Control unless the machine's remote_control setting is on, for new and resumed
+// sessions alike; it stays interactive either way.
+func TestClaudeRemoteControlFollowsTheSetting(t *testing.T) {
+	for _, resume := range []bool{false, true} {
+		for _, rc := range []bool{false, true} {
+			l := Launch{Name: "collie collies #7", Prompt: "p", MCPURL: "https://x/mcp", PermissionMode: "auto", TokenEnv: TokenEnv,
+				SessionDir: t.TempDir(), AgentSession: "98f38d69-9750-4e07-92f1-001921f548e3", Resume: resume, RemoteControl: rc}
+			c, err := Claude{}.Command(l)
+			if err != nil {
+				t.Fatal(err)
+			}
+			has := false
+			for _, a := range c.Args {
+				has = has || a == "--remote-control"
+			}
+			if has != rc || (rc && argAfter(c.Args, "--remote-control") != l.Name) {
+				t.Errorf("resume %v, remote_control %v: args %q", resume, rc, c.Args)
+			}
+			if c.ShowsLink != rc || !c.TTY || c.ExitInput != "/exit\r" || !c.IdleFiles || len(c.Answers) == 0 {
+				t.Errorf("resume %v, remote_control %v: command %+v", resume, rc, c)
+			}
+		}
+	}
+}

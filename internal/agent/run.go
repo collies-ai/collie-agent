@@ -220,7 +220,7 @@ func (r *Runner) settings() *config.Settings {
 
 // reloadSettings rereads config.json and applies what changed: root folders and discovery (the allowed folders, a
 // rescan and a bindings sync), and the pinned bindings and permission mode (a bindings sync). max_concurrency,
-// session_setup and phone_notifications are wired into the sessions at start: they keep their start values, and a
+// session_setup, phone_notifications and remote_control are wired into the sessions at start: they keep their start values, and a
 // change to them is logged once with a hint to restart. A config.json that does not load keeps the settings in use.
 func (r *Runner) reloadSettings() {
 	if r.ReloadSettings == nil {
@@ -237,12 +237,13 @@ func (r *Runner) reloadSettings() {
 	r.reloadErr = ""
 	prev := r.settings()
 	startOnly := prev.MaxConcurrency != next.MaxConcurrency || prev.PhoneNotifications != next.PhoneNotifications ||
-		!maps.Equal(prev.SessionSetup, next.SessionSetup)
+		prev.RemoteControl != next.RemoteControl || !maps.Equal(prev.SessionSetup, next.SessionSetup)
 	if startOnly && !r.restartNoted {
-		r.logger().Print("config.json changed max_concurrency, session_setup or phone_notifications: they apply after a restart (collie-agent service restart)")
+		r.logger().Print("config.json changed max_concurrency, session_setup, phone_notifications or remote_control: they apply after a restart (collie-agent service restart)")
 	}
 	r.restartNoted = startOnly
 	next.MaxConcurrency, next.PhoneNotifications, next.SessionSetup = prev.MaxConcurrency, prev.PhoneNotifications, prev.SessionSetup
+	next.RemoteControl = prev.RemoteControl
 	if reflect.DeepEqual(prev, next) {
 		return
 	}
