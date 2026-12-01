@@ -249,7 +249,7 @@ func (s *Shipper) begin(lifecycle string) (ok bool) {
 }
 
 // warm brings a fresh adapter to the state it had at the saved position by parsing the lines before it again (their
-// events were cut already): an adapter that keeps state between lines (Claude's usage per message) then gives the same
+// events were cut already, and their credentials are learned again): an adapter that keeps state between lines (Claude's usage per message) then gives the same
 // events it would have given without the restart, and a saved Skip counts the same events.
 func (s *Shipper) warm() {
 	if s.readPos.Offset == 0 || s.st.Path == "" {
@@ -266,7 +266,10 @@ func (s *Shipper) warm() {
 		if err != nil {
 			return
 		}
-		s.adapter.Parse(bytes.TrimRight(line, "\r\n"))
+		// The credentials those events carried (a lease token claim_task returned) stay redacted in what follows.
+		for _, e := range s.adapter.Parse(bytes.TrimRight(line, "\r\n")) {
+			s.Redactor.Learn(e)
+		}
 	}
 }
 
@@ -421,6 +424,11 @@ func (s *Shipper) read() bool {
 		}
 		start, end := s.readPos.Offset, s.readPos.Offset+int64(len(line))
 		events := s.adapter.Parse(bytes.TrimRight(line, "\r\n"))
+		// Learn the credentials of every event of the line first, the ones a saved Skip passes over included (shipped
+		// before a restart): a later event of the line that repeats one in plain text is redacted too.
+		for _, e := range events {
+			s.Redactor.Learn(e)
+		}
 		for i := s.readPos.Skip; i < len(events); i++ {
 			s.readPos = Position{Offset: start, Skip: i + 1}
 			if i == len(events)-1 {

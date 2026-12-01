@@ -50,6 +50,36 @@ var secretPatterns = []secretPattern{
 	{regexp.MustCompile(`(?i)(?P<keep>\b(?:bearer|basic|token)\s+)[A-Za-z0-9._~+/=-]{8,}`), []string{"bearer", "basic", "token"}},
 	// Private key blocks, and the start of one cut before its end.
 	{regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?s:.*?)(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)`), []string{"private key-----"}},
+	// collie's one-time upload URLs (create_upload_url): <origin>/uploads/<token>, the token 43 url-safe characters
+	// (urlsafe_base64(32)) and the credential itself. The token is also learned (uploadToken), so a copy of it without
+	// the route is redacted too.
+	{uploadToken, []string{"/uploads/"}},
+	// Credentials in a URL's query: tokens, signatures of signed (upload) URLs, keys.
+	{regexp.MustCompile(`(?i)(?P<keep>[?&](?:[a-z0-9_.-]*token|sig|signature|x-amz-signature|x-amz-credential|key|api_key|secret)=)(?P<value>[^&\s"'#\\]+)`), []string{"token=", "sig", "key=", "secret="}},
+}
+
+// uploadToken is the token of a collie upload URL, in its value group.
+var uploadToken = regexp.MustCompile(`(?P<keep>/uploads/)(?P<value>[A-Za-z0-9_-]{40,})`)
+
+// secretKey is the name of a field whose value is a credential, whatever its shape: collie's lease_token (32 hex
+// characters, the shape of any md5, so it is only known by its key), session_token, machine_token, the upload_url of a
+// signed upload, and the usual token, secret, password, api key and authorization fields. Counters such as
+// input_tokens do not match (plural).
+const secretKey = `[a-z0-9_-]*(?:[_-]token|[_-]secret|[_-]password|[_-]?api[_-]?key)|token|secret|password|passwd|apikey|authorization|upload_url|private_key`
+
+var secretKeyRe = regexp.MustCompile(`(?i)^(?:` + secretKey + `)$`)
+
+// keyedPatterns find the value of a secretKey written in text: JSON embedded in a string (escaped or not, the way a
+// tool output or a tool input given as text carries it), and key=value or key: value for the compound names (a bare
+// "token = x" in code is too common to redact). The value group is redacted and remembered, so the same credential
+// is redacted wherever it shows up later.
+var keyedPatterns = []secretPattern{
+	{regexp.MustCompile(`(?i)(?P<keep>\\*"(?:` + secretKey + `)\\*"\s*:\s*\\*")(?P<value>(?:[^"\\]|\\[^"\\])+)`),
+		[]string{"token", "secret", "password", "passwd", "key", "authorization", "upload_url"}},
+	{regexp.MustCompile(`(?i)(?P<keep>'(?:` + secretKey + `)'\s*:\s*')(?P<value>(?:[^'\\]|\\[^'\\])+)`),
+		[]string{"token", "secret", "password", "passwd", "key", "authorization", "upload_url"}},
+	{regexp.MustCompile(`(?i)(?P<keep>\b[a-z0-9_]*(?:_token|_secret|_password|api_key|upload_url)["']?\s*[:=]\s*["']?)(?P<value>[^\s"'\\,;&=][^\s"'\\,;&]*)`),
+		[]string{"_token", "_secret", "_password", "api_key", "upload_url"}},
 }
 
 // Redactor removes secrets from events: the exact secrets it is given (the session token, every token a resume
@@ -82,6 +112,47 @@ func (r *Redactor) Add(secret string) {
 	}
 }
 
+// learnedPatterns have a value group that learn remembers: the keyed ones and collie's upload token.
+var learnedPatterns = append([]secretPattern{{uploadToken, []string{"/uploads/"}}}, keyedPatterns...)
+
+// learnable says whether a value found under a secretKey is redacted everywhere from then on: long enough and of
+// one word, so a placeholder ("null", "undefined", a sentence) never is.
+func learnable(v string) bool {
+	return len(v) >= 16 && len(v) <= 4096 && !strings.ContainsAny(v, " \t\r\n") && !strings.Contains(v, Redacted)
+}
+
+// learn remembers every credential found under a secretKey in v (a decoded JSON value): a structured field or one
+// written in a string. Prepare learns a whole event before redacting it, so a lease token a tool result returns is
+// also redacted in the text of the same event and of every later one.
+func (r *Redactor) learn(v any) {
+	switch t := v.(type) {
+	case string:
+		lower := strings.ToLower(t)
+		for _, p := range learnedPatterns {
+			if !slices.ContainsFunc(p.hints, func(h string) bool { return strings.Contains(lower, h) }) {
+				continue
+			}
+			i := p.re.SubexpIndex("value")
+			for _, m := range p.re.FindAllStringSubmatch(t, -1) {
+				if learnable(m[i]) {
+					r.Add(m[i])
+				}
+			}
+		}
+	case []any:
+		for _, x := range t {
+			r.learn(x)
+		}
+	case map[string]any:
+		for k, x := range t {
+			if s, ok := x.(string); ok && secretKeyRe.MatchString(k) && learnable(s) {
+				r.Add(s)
+			}
+			r.learn(x)
+		}
+	}
+}
+
 // String redacts one string.
 func (r *Redactor) String(s string) string {
 	r.mu.Lock()
@@ -91,7 +162,7 @@ func (r *Redactor) String(s string) string {
 		s = strings.ReplaceAll(s, secret, Redacted)
 	}
 	lower := strings.ToLower(s)
-	for _, p := range secretPatterns {
+	for _, p := range slices.Concat(secretPatterns, keyedPatterns) {
 		if !slices.ContainsFunc(p.hints, func(h string) bool { return strings.Contains(lower, h) }) {
 			continue
 		}
@@ -119,6 +190,10 @@ func (r *Redactor) value(v any) any {
 	case map[string]any:
 		out := make(map[string]any, len(t))
 		for k, x := range t {
+			if _, ok := x.(string); ok && secretKeyRe.MatchString(k) {
+				out[r.String(k)] = Redacted
+				continue
+			}
 			out[r.String(k)] = r.value(x)
 		}
 		return out
@@ -126,13 +201,26 @@ func (r *Redactor) value(v any) any {
 	return v
 }
 
+// Learn remembers the credentials found under a secretKey in e without redacting it: after a restart, the events of
+// the lines read again were shipped already, but what follows must still redact what they carried.
+func (r *Redactor) Learn(e Event) {
+	for _, v := range e {
+		r.learn(normalize(v))
+	}
+}
+
 // Prepare makes an event safe and small enough to ship: secrets are redacted everywhere in it, a tool result's
 // output is cut to MaxToolOutput (with truncated and its original size in bytes), and an event still bigger than
 // MaxEventBytes has its long strings cut.
 func (r *Redactor) Prepare(e Event) Event {
-	out := Event{}
+	norm := make(map[string]any, len(e))
 	for k, v := range e {
-		out[k] = r.value(normalize(v))
+		norm[k] = normalize(v)
+		r.learn(norm[k])
+	}
+	out := Event{}
+	for k, v := range norm {
+		out[k] = r.value(v)
 	}
 	if out.Type() == ToolResult {
 		output, _ := e["output"].(string)
