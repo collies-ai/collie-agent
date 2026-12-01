@@ -71,7 +71,7 @@ type Remote interface {
 
 // Cable is the push channel (internal/cable.Client).
 type Cable interface {
-	Run(ctx context.Context, onSubscribed func(), onDispatch func(machine.Dispatch), onCodebasesChanged func(version string)) error
+	Run(ctx context.Context, onSubscribed func(), onDispatch func(machine.Dispatch), onCodebasesChanged func(version string), onUpdateRequested func()) error
 }
 
 // Runner is `collie-agent run` for one profile.
@@ -97,6 +97,9 @@ type Runner struct {
 	// ReloadSettings rereads config.json; every heartbeat calls it, so a change applies without a restart. Nil keeps
 	// the Settings given at start.
 	ReloadSettings func() (*config.Settings, error)
+	// Updater replaces this binary with the release collie asks for (see update.go). Nil: the agent tells collie it
+	// cannot update itself.
+	Updater Updater
 
 	// settingsMu guards Settings, which a reload replaces while the other loops read it.
 	settingsMu sync.RWMutex
@@ -129,6 +132,12 @@ type Runner struct {
 	// inventoried says a report reached collie: a first codebases_version seen after it may hide a change made in
 	// between, so it asks for a rescan.
 	inventoried atomic.Bool
+
+	// beat asks the heartbeat loop for a heartbeat now (buffer 1), as collie's update_requested nudge does.
+	beat chan struct{}
+	// sessions is what runs the accepted offers (Sessions, or a stand-in that declines them).
+	sessions dispatch.Sessions
+	upd      updateState
 }
 
 // signalRescan asks the inventory loop for a rescan without blocking; one already pending covers this one too.
@@ -325,6 +334,8 @@ func (r *Runner) Loop(ctx context.Context) error {
 		sessions = dispatch.Unsupported{}
 	}
 	r.rescan = make(chan struct{}, 1)
+	r.beat = make(chan struct{}, 1)
+	r.sessions = sessions
 	r.dispatcher = &dispatch.Dispatcher{API: r.Remote, Sessions: sessions, Log: r.logger(), MaxConcurrency: r.maxConcurrency()}
 
 	// The runner waits for running sessions to be stopped (suspended) and cleaned up before it returns.
@@ -389,6 +400,11 @@ func (r *Runner) Loop(ctx context.Context) error {
 	wg.Wait()
 	select {
 	case err := <-fatal:
+		if errors.Is(err, ErrRestartForUpdate) {
+			r.logger().Print("stopped to restart on the new collie-agent")
+			r.updateState(func(st *config.State) { st.Connection = "" })
+			return err
+		}
 		if errors.Is(err, machine.ErrRevoked) {
 			r.logger().Printf("stopping: %v", err)
 			r.updateState(func(st *config.State) {
@@ -428,6 +444,7 @@ func (r *Runner) heartbeatLoop(ctx context.Context, bound chan struct{}) error {
 			MaxConcurrency: r.maxConcurrency(),
 			Agents:         r.agents,
 			RootsCount:     len(r.settings().RootFolders),
+			SelfUpdate:     r.selfUpdateSupport(),
 		}
 		if r.dispatcher != nil {
 			hb.Running = r.dispatcher.Running()
@@ -446,6 +463,7 @@ func (r *Runner) heartbeatLoop(ctx context.Context, bound chan struct{}) error {
 				st.Running = hb.Running
 			})
 			r.codebasesChanged(resp.CodebasesVersion, false)
+			r.offerUpdate(ctx, resp.Update)
 			if r.Remote == nil {
 				markBound()
 			} else if resp.BindingsVersion != synced || synced == "" || r.resync.Load() {
@@ -474,7 +492,7 @@ func (r *Runner) heartbeatLoop(ctx context.Context, bound chan struct{}) error {
 		if backoff > 0 {
 			wait = backoff
 		}
-		if err := r.sleep(ctx, wait); err != nil {
+		if err := r.waitSignal(ctx, wait, r.beat); err != nil {
 			return nil
 		}
 	}
@@ -570,21 +588,21 @@ func (r *Runner) inventoryLoop(ctx context.Context) error {
 			retry = 0
 			r.inventoried.Store(true)
 		}
-		if err := r.waitInventory(ctx, wait); err != nil {
+		if err := r.waitSignal(ctx, wait, r.rescan); err != nil {
 			return nil
 		}
 	}
 }
 
-// waitInventory waits d (through the injectable sleep) or a rescan signal, whichever comes first. It returns an error
-// only when ctx is done.
-func (r *Runner) waitInventory(ctx context.Context, d time.Duration) error {
+// waitSignal waits d (through the injectable sleep) or a signal on ch (a rescan, a heartbeat now), whichever comes
+// first. It returns an error only when ctx is done.
+func (r *Runner) waitSignal(ctx context.Context, d time.Duration, ch <-chan struct{}) error {
 	sleepCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- r.sleep(sleepCtx, d) }()
 	select {
-	case <-r.rescan:
+	case <-ch:
 		cancel()
 		<-done
 		return ctx.Err()
@@ -650,7 +668,10 @@ func (r *Runner) connectionLoop(ctx context.Context) error {
 						r.stop(err)
 					}
 				}()
-			}, func(version string) { r.codebasesChanged(version, true) })
+			}, func(version string) { r.codebasesChanged(version, true) }, func() {
+				r.logger().Print("collie asks to update collie-agent: sending a heartbeat now")
+				r.signalBeat()
+			})
 			stopCable()
 			if ctx.Err() != nil {
 				return nil

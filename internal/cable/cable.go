@@ -73,9 +73,10 @@ type frame struct {
 // Run connects, subscribes and calls onDispatch for every dispatch until ctx is done (nil), the connection fails
 // (an error), or collie refuses the token (ErrUnauthorized). onSubscribed is called once the subscription is
 // confirmed. onCodebasesChanged (optional) is called with collie's codebases_version ("" when it sent none) when the
-// codebases this machine may serve changed. Run does not reconnect: the caller does, with backoff, and long-polls
+// codebases this machine may serve changed, and onUpdateRequested (optional) when the machine's owner asked collie-agent
+// to update itself (the update itself comes in the next heartbeat's answer). Run does not reconnect: the caller does, with backoff, and long-polls
 // meanwhile.
-func (c *Client) Run(ctx context.Context, onSubscribed func(), onDispatch func(machine.Dispatch), onCodebasesChanged func(version string)) error {
+func (c *Client) Run(ctx context.Context, onSubscribed func(), onDispatch func(machine.Dispatch), onCodebasesChanged func(version string), onUpdateRequested func()) error {
 	wsURL, err := c.URL()
 	if err != nil {
 		return err
@@ -157,6 +158,10 @@ func (c *Client) Run(ctx context.Context, onSubscribed func(), onDispatch func(m
 			case "codebases_changed":
 				if onCodebasesChanged != nil {
 					onCodebasesChanged(machine.VersionString(head.CodebasesVersion))
+				}
+			case "update_requested":
+				if onUpdateRequested != nil {
+					onUpdateRequested()
 				}
 			case "dispatch":
 				var d machine.Dispatch

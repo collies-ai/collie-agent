@@ -25,7 +25,7 @@ func inventorySleep(ctx context.Context, d time.Duration) error {
 // codebasesCable is a cable that subscribes and hands its codebases_changed callback to the test.
 type codebasesCable struct{ cb chan func(string) }
 
-func (c *codebasesCable) Run(ctx context.Context, onSubscribed func(), _ func(machine.Dispatch), onCodebasesChanged func(string)) error {
+func (c *codebasesCable) Run(ctx context.Context, onSubscribed func(), _ func(machine.Dispatch), onCodebasesChanged func(string), _ func()) error {
 	onSubscribed()
 	select {
 	case c.cb <- onCodebasesChanged:
@@ -86,11 +86,11 @@ func TestRescanSignalsCoalesce(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	// The burst is one rescan: the first wait returns at once, the second waits for the interval (or ctx).
-	if err := r.waitInventory(ctx, InventoryInterval); err != nil {
-		t.Fatalf("waitInventory = %v", err)
+	if err := r.waitSignal(ctx, InventoryInterval, r.rescan); err != nil {
+		t.Fatalf("waitSignal = %v", err)
 	}
 	waited := make(chan error, 1)
-	go func() { waited <- r.waitInventory(ctx, InventoryInterval) }()
+	go func() { waited <- r.waitSignal(ctx, InventoryInterval, r.rescan) }()
 	select {
 	case err := <-waited:
 		t.Fatalf("a second rescan came from the same burst (%v)", err)
@@ -98,7 +98,7 @@ func TestRescanSignalsCoalesce(t *testing.T) {
 	}
 	cancel()
 	if err := <-waited; err == nil {
-		t.Error("waitInventory returned nil after ctx was cancelled")
+		t.Error("waitSignal returned nil after ctx was cancelled")
 	}
 }
 

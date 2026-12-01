@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -178,6 +179,32 @@ func (m *Manager) isRunning(name string) bool {
 	defer m.mu.Unlock()
 	_, ok := m.running[id]
 	return ok
+}
+
+// NonResumable lists the running sessions a restart would drop instead of suspending: coordinator and loop sessions,
+// and sessions whose agent has not recorded what a resume needs yet (no agent session id, no transcript). A self-update
+// refuses to restart while there is one.
+func (m *Manager) NonResumable() []int64 {
+	m.mu.Lock()
+	ids := make([]int64, 0, len(m.running))
+	for id := range m.running {
+		ids = append(ids, id)
+	}
+	m.mu.Unlock()
+	slices.Sort(ids)
+	var out []int64
+	for _, id := range ids {
+		rec, err := readMeta(filepath.Join(m.Dir, strconv.FormatInt(id, 10)))
+		resumable := err == nil && rec.resumable() && rec.Dispatch.Purpose != bindings.CoordinatorPurpose
+		if resumable {
+			a, _, aerr := m.adapter(rec.Agent)
+			resumable = aerr == nil && a.HasTranscript(rec.AgentSession)
+		}
+		if !resumable {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // Sweep removes the worktrees that sessions which are no longer running left behind (a crash, a kill -9).

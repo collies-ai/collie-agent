@@ -496,7 +496,7 @@ func fmtSscan(s string, id *int64) (int, error) {
 // dropCable delivers one offer and then drops the connection right away, before the ack comes back.
 type dropCable struct{ offered sync.Once }
 
-func (c *dropCable) Run(ctx context.Context, onSubscribed func(), onDispatch func(machine.Dispatch), _ func(string)) error {
+func (c *dropCable) Run(ctx context.Context, onSubscribed func(), onDispatch func(machine.Dispatch), _ func(string), _ func()) error {
 	onSubscribed()
 	c.offered.Do(func() { onDispatch(offerFor(1, 11)) })
 	return errors.New("socket closed")
@@ -575,7 +575,7 @@ func TestACable401StopsTheRunnerWithoutPolling(t *testing.T) {
 // cableRejecting runs the real cable client against a server that refuses the token on the cable only.
 type cableRejecting struct{ mode string }
 
-func (c cableRejecting) Run(ctx context.Context, onSubscribed func(), onDispatch func(machine.Dispatch), _ func(string)) error {
+func (c cableRejecting) Run(ctx context.Context, onSubscribed func(), onDispatch func(machine.Dispatch), _ func(string), _ func()) error {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if c.mode == "refused at the upgrade" {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -590,7 +590,7 @@ func (c cableRejecting) Run(ctx context.Context, onSubscribed func(), onDispatch
 		_, _, _ = conn.Read(r.Context())
 	}))
 	defer srv.Close()
-	return (&cable.Client{Server: srv.URL, Token: "tok"}).Run(ctx, onSubscribed, onDispatch, nil)
+	return (&cable.Client{Server: srv.URL, Token: "tok"}).Run(ctx, onSubscribed, onDispatch, nil, nil)
 }
 
 // revokingSessions is a session runner whose session endpoint answers 401 as soon as a session starts.
