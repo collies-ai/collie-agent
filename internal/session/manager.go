@@ -584,6 +584,7 @@ func (m *Manager) reviewHead(ctx context.Context, s dispatch.Session, dir string
 func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, binary, dir, worktree string, resume *worktreeMeta, emit func(string, func(context.Context) error)) (int, Observed, bool, error) {
 	fail := func(err error) (int, Observed, bool, error) { return -1, Observed{}, false, notStarted{err} }
 	var agentSession, prompt, note string
+	prCheckout := false // the worktree is an unvetted PR head: the agent starts without the repo's own configuration
 	payload := payloadText(s.Dispatch)
 	if resume == nil {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -621,7 +622,10 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 			}
 			dropFetchRef(ctx, s.Binding.Folder, dir)
 			if commit != "" {
-				note = prHeadNote(*s.Dispatch.PullRequest, commit, branch)
+				if err := updateMeta(dir, func(r *worktreeMeta) { r.PRHead = commit }); err != nil {
+					return fail(fmt.Errorf("writing the session record: %w", err))
+				}
+				note, prCheckout = prHeadNote(*s.Dispatch.PullRequest, commit, branch), true
 			}
 		}
 		if err := m.setup(ctx, s, worktree); err != nil {
@@ -638,13 +642,14 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		if err := updateMeta(dir, func(r *worktreeMeta) { r.Resumes++ }); err != nil {
 			return fail(fmt.Errorf("writing the session record: %w", err))
 		}
-		agentSession, prompt = resume.AgentSession, resumePrompt
+		agentSession, prompt, prCheckout = resume.AgentSession, resumePrompt, resume.PRHead != ""
 	}
 	name := fmt.Sprintf("collie %s #%d", s.Dispatch.Project, s.ID)
 	spec, err := a.Command(Launch{
 		Name: name, Worktree: worktree, Prompt: prompt, MCPURL: mcpURL(s),
 		PermissionMode: s.Binding.PermissionMode, Purpose: s.Dispatch.Purpose, LoopWorkspace: s.Dispatch.LoopWorkspace, Binary: binary, TokenEnv: TokenEnv, SessionDir: dir,
 		PhoneNotifications: m.PhoneNotifications, RemoteControl: m.RemoteControl, AgentSession: agentSession, Resume: resume != nil,
+		PRCheckout: prCheckout, Repo: s.Binding.Folder,
 	})
 	if err != nil {
 		return fail(err)

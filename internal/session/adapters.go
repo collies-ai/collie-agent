@@ -46,6 +46,12 @@ type Launch struct {
 	// Prompt (the resume prompt).
 	AgentSession string
 	Resume       bool
+	// PRCheckout says the worktree is a pull request's head that nobody vetted yet (a review started at its PR head):
+	// the agent starts without any configuration the repo itself carries (Claude Code's project and local settings
+	// with their hooks, Codex's project config and rules), so opening the PR runs none of its code. The person's own
+	// configuration and collie-agent's are kept. Repo is the bound repo the worktree belongs to.
+	PRCheckout bool
+	Repo       string
 }
 
 // Command is the agent process to start.
@@ -325,6 +331,12 @@ func (Claude) Command(l Launch) (Command, error) {
 	args := session
 	if l.RemoteControl {
 		args = append(args, "--remote-control", l.Name)
+	}
+	if l.PRCheckout {
+		// Only the person's settings (~/.claude) and ours (--settings): none of the PR's .claude/settings*.json, whose
+		// hooks, env, statusLine or apiKeyHelper would run before the review looks at them. Its .mcp.json is already out
+		// (--strict-mcp-config).
+		args = append(args, "--setting-sources", "user")
 	}
 	return Command{
 		Binary: "claude",
@@ -627,6 +639,26 @@ var codexCoordinatorIsolation = []string{
 	"-c", `web_search="disabled"`,
 }
 
+// codexUntrusted keeps a PR checkout's own Codex configuration out: the repo and the worktree are marked untrusted for
+// this run only (an override, never saved), so codex loads no project layer (.codex/config.toml and what it can run:
+// MCP servers, notify, hooks), and --ignore-rules skips execpolicy .rules files, which the PR could carry. The
+// person's $CODEX_HOME/config.toml still applies.
+func codexUntrusted(repo, worktree string) []string {
+	var entries []string
+	for _, p := range []string{repo, worktree} {
+		if p == "" {
+			continue
+		}
+		key, _ := json.Marshal(p)
+		entries = append(entries, string(key)+` = { trust_level = "untrusted" }`)
+	}
+	args := []string{"--ignore-rules"}
+	if len(entries) > 0 {
+		args = append(args, "-c", "projects={ "+strings.Join(entries, ", ")+" }")
+	}
+	return args
+}
+
 // Command builds the codex exec command line.
 func (Codex) Command(l Launch) (Command, error) {
 	sandbox, ok := codexSandbox[l.PermissionMode]
@@ -667,6 +699,9 @@ func (Codex) Command(l Launch) (Command, error) {
 	}
 	args := append(head, "-c", "approval_policy=\"never\"")
 	args = append(args, network...)
+	if l.PRCheckout {
+		args = append(args, codexUntrusted(l.Repo, l.Worktree)...)
+	}
 	args = append(args, review...)
 	args = append(args,
 		"-c", "mcp_servers."+MCPServerName+".url="+string(url),

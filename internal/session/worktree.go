@@ -28,6 +28,10 @@ type worktreeMeta struct {
 	// FetchRef is the temporary ref a review session's PR head was fetched into (prHead). It lives only until the
 	// session branch is created at it; cleanup deletes it too, in case a crash came in between.
 	FetchRef string `json:"fetch_ref,omitempty"`
+	// PRHead is the PR head commit a review session's worktree was started at (prHead). The worktree then holds code
+	// nobody vetted yet, so the agent is launched without the repo's own agent configuration (Launch.PRCheckout), on a
+	// resume too.
+	PRHead string `json:"pr_head,omitempty"`
 
 	SessionID int64 `json:"session_id,omitempty"`
 	// Dispatch is the offer as collie sent it: dispatch id, runner, kind, purpose, reference, project and codebase.
@@ -335,11 +339,12 @@ const fetchRefPrefix = "refs/collie-agent/"
 // fetchRef is session id's temporary ref for its PR head.
 func fetchRef(id int64) string { return fmt.Sprintf("%ssession-%d/pr-head", fetchRefPrefix, id) }
 
-// prHead fetches pull/<N>/head from origin into the session's temporary ref (recorded in sessionDir first, so cleanup
-// deletes it whatever happens next) and returns the commit, checked against what collie said: the PR's head_sha, or a
+// prHead fetches pull/<N>/head into the session's temporary ref (recorded in sessionDir first, so cleanup deletes it
+// whatever happens next) and returns the commit, checked against what collie said: the PR's head_sha, or a
 // descendant of it when the PR moved on since. With no head_sha the fetched head is taken as it is. It runs here, in
 // collie-agent, outside any agent sandbox: it works for a branch this machine never had, a stale one, or a fork's.
-// The repo must be the PR's: origin of the bound folder, or the binding's repo (want, "owner/name") when known.
+// PR numbers belong to one repo, so it fetches only from a remote whose URL is the PR's repo (prRemote), and the
+// binding's repo (want, "owner/name"), when known, must be the PR's too.
 // The caller deletes the temporary ref once the session branch exists (dropFetchRef).
 func prHead(ctx context.Context, repo, sessionDir, want string, id int64, pr machine.PullRequest) (string, error) {
 	if pr.Number <= 0 {
@@ -349,16 +354,12 @@ func prHead(ctx context.Context, repo, sessionDir, want string, id int64, pr mac
 	if head != "" && !isSHA(head) {
 		return "", fmt.Errorf("head_sha %q is not a commit sha", pr.HeadSHA)
 	}
-	if want == "" {
-		// As configured, before any url.*.insteadOf rewrite: that is the name the person gave it.
-		url, err := git(ctx, repo, "config", "--get", "remote.origin.url")
-		if err != nil {
-			return "", fmt.Errorf("no origin to fetch the pull request from: %w", err)
-		}
-		want = discovery.RepoFullName(url)
+	if want != "" && !strings.EqualFold(strings.TrimSpace(pr.Repo), want) {
+		return "", fmt.Errorf("pull request of %q, but this binding is %q", pr.Repo, want)
 	}
-	if want == "" || !strings.EqualFold(strings.TrimSpace(pr.Repo), want) {
-		return "", fmt.Errorf("pull request of %q, but this repo is %q", pr.Repo, want)
+	remote, err := prRemote(ctx, repo, pr.Repo)
+	if err != nil {
+		return "", err
 	}
 	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
 		return "", err
@@ -368,7 +369,7 @@ func prHead(ctx context.Context, repo, sessionDir, want string, id int64, pr mac
 		return "", err
 	}
 	fctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	_, err := git(fctx, repo, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin",
+	_, err = git(fctx, repo, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", remote,
 		fmt.Sprintf("+refs/pull/%d/head:%s", pr.Number, ref))
 	cancel()
 	if err != nil {
@@ -384,6 +385,38 @@ func prHead(ctx context.Context, repo, sessionDir, want string, id int64, pr mac
 		}
 	}
 	return got, nil
+}
+
+// prRemote is the remote of repo whose URL (as configured, before any url.*.insteadOf rewrite) is the GitHub repo
+// name ("owner/name"): origin when it is, else another one, such as the upstream of a fork's clone. None is an error.
+func prRemote(ctx context.Context, repo, name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", errors.New("the pull request names no repo")
+	}
+	out, err := git(ctx, repo, "remote")
+	if err != nil {
+		return "", err
+	}
+	remotes := []string{"origin"}
+	for _, r := range strings.Fields(out) {
+		if r != "origin" && !strings.HasPrefix(r, "-") {
+			remotes = append(remotes, r)
+		}
+	}
+	var seen []string
+	for _, r := range remotes {
+		url, err := git(ctx, repo, "config", "--get", "remote."+r+".url")
+		if err != nil {
+			continue
+		}
+		got := discovery.RepoFullName(url)
+		if strings.EqualFold(got, name) {
+			return r, nil
+		}
+		seen = append(seen, fmt.Sprintf("%s is %q", r, got))
+	}
+	return "", fmt.Errorf("no remote of %s is %s (%s)", repo, name, strings.Join(seen, ", "))
 }
 
 // dropFetchRef deletes the session's temporary PR ref and forgets it: the session branch holds the commit now.

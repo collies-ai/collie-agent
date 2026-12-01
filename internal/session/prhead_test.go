@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +24,7 @@ const prRepo = "collies-ai/collie-agent"
 // is not in the PR's history, as refs/heads/elsewhere. It returns the shas of "pr one", "pr two" and "elsewhere".
 func pushPR(t *testing.T, repo string, n string) (one, two, elsewhere string) {
 	t.Helper()
+	githubURL(t, repo, "origin", prRepo)
 	gitRun(t, repo, "checkout", "-q", "-b", "pr")
 	gitRun(t, repo, "commit", "-q", "--allow-empty", "-m", "pr one")
 	one = gitRun(t, repo, "rev-parse", "HEAD")
@@ -37,6 +39,16 @@ func pushPR(t *testing.T, repo string, n string) (one, two, elsewhere string) {
 	gitRun(t, repo, "checkout", "-q", "main")
 	gitRun(t, repo, "branch", "-q", "-D", "pr", "elsewhere")
 	return one, two, elsewhere
+}
+
+// githubURL makes remote's configured URL https://github.com/<name>.git, which git rewrites to the local path it had
+// (url.*.insteadOf): collie-agent reads the repo name from the configured URL, and git still reaches the local one.
+func githubURL(t *testing.T, repo, remote, name string) {
+	t.Helper()
+	local := gitRun(t, repo, "remote", "get-url", remote)
+	url := "https://github.com/" + name + ".git"
+	gitRun(t, repo, "remote", "set-url", remote, url)
+	gitRun(t, repo, "config", "url."+local+".insteadOf", url)
 }
 
 // prReview is a review session of PR n of prRepo, bound to prRepo.
@@ -101,7 +113,8 @@ func TestAReviewStartsAtThePRHead(t *testing.T) {
 		}
 		args := read(t, filepath.Join(out, "claude", "args"))
 		if !strings.Contains(args, "already checked out at the head of pull request Collies-AI/collie-agent#7, commit "+two+", on the session branch collie/session-60") ||
-			!strings.Contains(args, "Never fetch, pull or clone") {
+			!strings.Contains(args, "do not fetch, pull or clone") ||
+			!strings.Contains(args, "This checkout covers only that pull request at that commit") {
 			t.Errorf("moved %v: the prompt does not say the worktree is at the PR head:\n%s", moved, args)
 		}
 		if strings.Index(args, "already checked out") > strings.LastIndex(args, "<routine-fire-payload>") {
@@ -119,13 +132,10 @@ func TestAReviewStartsAtThePRHead(t *testing.T) {
 	}
 }
 
-// With no head_sha the fetched head is taken as it is; a binding that does not name its repo goes by origin's URL.
+// With no head_sha the fetched head is taken as it is; a binding that does not name its repo goes by the remotes.
 func TestAReviewWithoutHeadSHAStartsAtTheFetchedHead(t *testing.T) {
 	m, _, repo, out := env(t)
 	_, two, _ := pushPR(t, repo, "8")
-	origin := gitRun(t, repo, "remote", "get-url", "origin")
-	gitRun(t, repo, "remote", "set-url", "origin", "https://github.com/"+prRepo+".git")
-	gitRun(t, repo, "config", "url."+origin+".insteadOf", "https://github.com/"+prRepo+".git")
 	s := prReview(61, repo, &machine.PullRequest{Repo: prRepo, Number: 8})
 	s.Binding.RepoFullName = ""
 	run(t, m, s)
@@ -134,6 +144,95 @@ func TestAReviewWithoutHeadSHAStartsAtTheFetchedHead(t *testing.T) {
 	}
 	if args := read(t, filepath.Join(out, "claude", "args")); !strings.Contains(args, "commit "+two) {
 		t.Errorf("the prompt does not name the head:\n%s", args)
+	}
+	if l := leftovers(t, repo); l != "" {
+		t.Errorf("left behind:\n%s", l)
+	}
+}
+
+// R1-2: PR numbers belong to one repo. In a fork's clone (origin the fork, upstream the PR's repo), the PR is fetched
+// from upstream, never the fork's PR of the same number.
+func TestAForkCloneFetchesThePRFromTheRemoteOfItsRepo(t *testing.T) {
+	m, _, repo, out := env(t)
+	pushPR(t, repo, "12")
+	// origin becomes a fork with a PR #12 of its own; the PR's repo is upstream.
+	upstream := gitRun(t, repo, "config", "--get", "remote.origin.url")
+	gitRun(t, repo, "remote", "rename", "origin", "upstream")
+	fork := filepath.Join(filepath.Dir(repo), "fork.git")
+	gitRun(t, filepath.Dir(repo), "init", "-q", "--bare", "-b", "main", fork)
+	gitRun(t, repo, "remote", "add", "origin", fork)
+	gitRun(t, repo, "push", "-q", "origin", "main")
+	gitRun(t, repo, "checkout", "-q", "-b", "fork-pr")
+	gitRun(t, repo, "commit", "-q", "--allow-empty", "-m", "the fork's own pr")
+	gitRun(t, repo, "push", "-q", "origin", "HEAD:refs/pull/12/head")
+	gitRun(t, repo, "checkout", "-q", "main")
+	gitRun(t, repo, "branch", "-q", "-D", "fork-pr")
+	githubURL(t, repo, "origin", "someone/collie-agent")
+	gitRun(t, repo, "remote", "set-head", "origin", "main")
+	if got := gitRun(t, repo, "config", "--get", "remote.upstream.url"); got != upstream {
+		t.Fatalf("setup: upstream is %s", got)
+	}
+
+	run(t, m, prReview(64, repo, &machine.PullRequest{Repo: prRepo, Number: 12}))
+	if got := read(t, filepath.Join(out, "claude", "log")); got != "pr two\npr one\nfirst" {
+		t.Errorf("the review's history is %q, want the upstream PR's", got)
+	}
+	if l := leftovers(t, repo); l != "" {
+		t.Errorf("left behind:\n%s", l)
+	}
+
+	// With no remote of the PR's repo, it falls back, whatever the binding says.
+	_ = os.RemoveAll(filepath.Join(out, "claude"))
+	gitRun(t, repo, "remote", "remove", "upstream")
+	logs := logTo(m)
+	run(t, m, prReview(65, repo, &machine.PullRequest{Repo: prRepo, Number: 12}))
+	if got := read(t, filepath.Join(out, "claude", "log")); got != "first" {
+		t.Errorf("with no remote of the PR's repo the history is %q, want main's", got)
+	}
+	if !strings.Contains(logs.String(), "no remote of") {
+		t.Errorf("log:\n%s", logs)
+	}
+	if l := leftovers(t, repo); l != "" {
+		t.Errorf("left behind:\n%s", l)
+	}
+}
+
+// R1-1: a review at an unvetted PR head starts its agent without the repo's own agent configuration, on a resume
+// too; a review from the default branch keeps it.
+func TestAPRHeadReviewIgnoresTheRepoAgentConfig(t *testing.T) {
+	m, api, repo, out := env(t)
+	pushPR(t, repo, "13")
+	pr := &machine.PullRequest{Repo: prRepo, Number: 13}
+
+	run(t, m, prReview(66, repo, pr))
+	args := strings.Split(read(t, filepath.Join(out, "claude", "args")), "\n")
+	if argAfter(args, "--setting-sources") != "user" {
+		t.Errorf("claude at a PR head: args = %q, want --setting-sources user", args)
+	}
+	run(t, m, prReview(67, repo, nil))
+	if args := strings.Split(read(t, filepath.Join(out, "claude", "args")), "\n"); slices.Contains(args, "--setting-sources") {
+		t.Errorf("claude from the default branch: args = %q", args)
+	}
+
+	cx := prReview(68, repo, pr)
+	cx.Agent, cx.Binding.Agents = "codex", map[string]string{"reviewer": "codex"}
+	run(t, m, cx)
+	cargs := strings.Split(read(t, filepath.Join(out, "codex", "args")), "\n")
+	want := `projects={ "` + repo + `" = { trust_level = "untrusted" }, "` + WorktreePath(repo, 68) + `" = { trust_level = "untrusted" } }`
+	if !slices.Contains(cargs, "--ignore-rules") || !slices.Contains(cargs, want) {
+		t.Errorf("codex at a PR head: args = %q, want --ignore-rules and %s", cargs, want)
+	}
+
+	// Suspended and resumed: still without the repo's configuration.
+	before, _ := api.snapshot()
+	suspend(t, m, prReview(69, repo, pr), func() bool { s, _ := api.snapshot(); return len(s) >= len(before)+2 })
+	if rec, _ := readMeta(filepath.Join(m.Dir, "69")); rec.PRHead == "" || !rec.resumable() {
+		t.Fatalf("record = %+v", rec)
+	}
+	restart(t, m, api)
+	args = strings.Split(read(t, filepath.Join(out, "claude", "args")), "\n")
+	if argAfter(args, "--resume") == "" || argAfter(args, "--setting-sources") != "user" {
+		t.Errorf("resumed claude: args = %q, want --resume and --setting-sources user", args)
 	}
 	if l := leftovers(t, repo); l != "" {
 		t.Errorf("left behind:\n%s", l)
