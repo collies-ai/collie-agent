@@ -255,7 +255,14 @@ instead.
     without it collie gets no session link. Remote Control needs a claude.ai login (`claude auth login`), not an API
     key; if `claude --remote-control` asks you to enable Remote Control, run it once yourself and accept. An
     interactive session does not exit on its own: hooks mark when it works and when it waits, and once it has waited
-    15 minutes with nothing to do collie-agent types `/exit`. Claude reports its own usage to collie;
+    15 minutes with nothing to do collie-agent types `/exit` (then stops it if it has not exited 30 seconds later).
+    When collie says the session has nothing left to do (its work_goal session was told `finished`, or its one task
+    or run closed), over the cable (`{"type":"session_done","session_id":…}`) or in a heartbeat answer
+    (`done_session_ids`), collie-agent does not wait the 15 minutes: it types `/exit` as soon as the agent stops, so
+    the machine's slot frees right away. An agent still working then, or working again (you typed into it over
+    Remote Control), is left alone until it stops again; without its hooks it counts as stopped after 30 seconds
+    with no output. Headless sessions (Codex, the coordinator, loops) exit on their own and are not affected.
+    Claude reports its own usage to collie;
   - **Codex** runs headless (`codex exec --json`), and the token usage of its turns goes to collie with the session's
     end;
   - a review session, whatever its agent, gets `COLLIE_REVIEW_FILE` and `COLLIE_REVIEW_SCHEMA`: where to write its verdict
@@ -390,8 +397,9 @@ collie-agent talks to collie over HTTPS:
   `{version, os, max_concurrency, agents, running, roots_count, self_update: {supported, reason}}` every 30 seconds (backing off up to 5 minutes on
   errors). `roots_count` is the number of root folders configured, always sent (0 when there are none), so collie can
   tell a machine with no roots from one whose roots hold no matching repo. A 401 means the machine was revoked or its
-  token is invalid. collie answers `{bindings_version, codebases_version, update}`, where `update` is
-  `{id, version}` while its owner's update request is in progress (null otherwise).
+  token is invalid. collie answers `{bindings_version, codebases_version, update, done_session_ids}`, where `update` is
+  `{id, version}` while its owner's update request is in progress (null otherwise) and `done_session_ids` lists the
+  machine's open sessions collie marked as having nothing left to do (missing from an older collie).
 - `POST /machine/v1/updates/:id {status, error, from_version, to_version}`: the steps of a self-update (409 means it is
   no longer the machine's current update).
 - `GET /machine/v1/codebases`,
@@ -399,7 +407,8 @@ collie-agent talks to collie over HTTPS:
   (`source` is `root`, `claude`, `codex` or `scan`; the keys after `path` are optional for collie),
   `GET /machine/v1/bindings`.
 - `wss://<server>/cable` (bearer token, `Origin: <server>`, `MachineChannel`: `dispatch`,
-  `{type: "codebases_changed", codebases_version}` and `{type: "update_requested", update_id, version}` messages), with `GET /machine/v1/dispatches?wait=25`
+  `{type: "codebases_changed", codebases_version}`, `{type: "update_requested", update_id, version}` and
+  `{type: "session_done", session_id}` messages; others are ignored), with `GET /machine/v1/dispatches?wait=25`
   as the fallback, and `POST /machine/v1/dispatches/:id/ack {accepted, reason}`.
 - `POST /machine/v1/sessions/:id/token` (renew; 409 means the session is gone),
   `POST /machine/v1/sessions/:id/token/reissue` (a new token for a session resumed after a restart; 409 when collie no

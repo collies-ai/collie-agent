@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -193,6 +194,21 @@ func TestResumeEndpoints(t *testing.T) {
 	for i, w := range want {
 		if got[i+2] != w {
 			t.Errorf("event %d = %s\nwant %s", i, got[i+2], w)
+		}
+	}
+}
+
+func TestHeartbeatReadsDoneSessionIDs(t *testing.T) {
+	for resp, want := range map[string]string{
+		`{"bindings_version": 3, "done_session_ids": [7, 9]}`: "[7 9]",
+		`{"bindings_version": 3, "done_session_ids": []}`:     "[]",
+		`{"bindings_version": 3}`:                             "[]", // an older collie: nothing is marked done
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(resp)) }))
+		got, err := NewClient(srv.URL, "tok", "test").Heartbeat(context.Background(), Heartbeat{})
+		srv.Close()
+		if err != nil || fmt.Sprint(got.DoneSessionIDs) != want {
+			t.Errorf("%s: %+v, %v", resp, got, err)
 		}
 	}
 }

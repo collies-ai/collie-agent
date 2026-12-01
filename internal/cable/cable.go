@@ -76,7 +76,7 @@ type frame struct {
 // codebases this machine may serve changed, and onUpdateRequested (optional) when the machine's owner asked collie-agent
 // to update itself (the update itself comes in the next heartbeat's answer). Run does not reconnect: the caller does, with backoff, and long-polls
 // meanwhile.
-func (c *Client) Run(ctx context.Context, onSubscribed func(), onDispatch func(machine.Dispatch), onCodebasesChanged func(version string), onUpdateRequested func()) error {
+func (c *Client) Run(ctx context.Context, onSubscribed func(), onDispatch func(machine.Dispatch), onCodebasesChanged func(version string), onUpdateRequested func(), onSessionDone func(sessionID int64)) error {
 	wsURL, err := c.URL()
 	if err != nil {
 		return err
@@ -150,6 +150,7 @@ func (c *Client) Run(ctx context.Context, onSubscribed func(), onDispatch func(m
 			var head struct {
 				Type             string          `json:"type"`
 				CodebasesVersion json.RawMessage `json:"codebases_version"`
+				SessionID        int64           `json:"session_id"`
 			}
 			if err := json.Unmarshal(f.Message, &head); err != nil {
 				continue
@@ -162,6 +163,10 @@ func (c *Client) Run(ctx context.Context, onSubscribed func(), onDispatch func(m
 			case "update_requested":
 				if onUpdateRequested != nil {
 					onUpdateRequested()
+				}
+			case "session_done":
+				if onSessionDone != nil && head.SessionID > 0 {
+					onSessionDone(head.SessionID)
 				}
 			case "dispatch":
 				var d machine.Dispatch

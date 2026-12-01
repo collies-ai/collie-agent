@@ -6,11 +6,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/collies-ai/collie-agent/internal/config"
+	"github.com/collies-ai/collie-agent/internal/dispatch"
 	"github.com/collies-ai/collie-agent/internal/machine"
 )
 
@@ -89,6 +91,7 @@ func TestLoopSendsHeartbeatsAndStopsOn401(t *testing.T) {
 type scripted struct {
 	errs []error
 	n    int
+	done []int64 // done_session_ids of every answer
 }
 
 func (s *scripted) Heartbeat(context.Context, machine.Heartbeat) (*machine.HeartbeatResponse, error) {
@@ -97,7 +100,37 @@ func (s *scripted) Heartbeat(context.Context, machine.Heartbeat) (*machine.Heart
 	if i < len(s.errs) && s.errs[i] != nil {
 		return nil, s.errs[i]
 	}
-	return &machine.HeartbeatResponse{BindingsVersion: "1"}, nil
+	return &machine.HeartbeatResponse{BindingsVersion: "1", DoneSessionIDs: s.done}, nil
+}
+
+// doneSessions is a dispatch.Sessions that records the sessions collie marked done.
+type doneSessions struct {
+	dispatch.Unsupported
+	mu   sync.Mutex
+	done []int64
+}
+
+func (d *doneSessions) MarkDone(id int64) {
+	d.mu.Lock()
+	d.done = append(d.done, id)
+	d.mu.Unlock()
+}
+
+func TestTheHeartbeatPassesDoneSessionsOn(t *testing.T) {
+	p := testProfile(t, "")
+	sessions := &doneSessions{}
+	var waits []time.Duration
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := &Runner{Profile: p, MachineID: "1", API: &scripted{done: []int64{7, 9}}, Sessions: sessions, Sleep: fakeSleep(&waits, 1, cancel)}
+	if err := r.Loop(ctx); err != nil {
+		t.Fatalf("Loop = %v", err)
+	}
+	sessions.mu.Lock()
+	defer sessions.mu.Unlock()
+	if len(sessions.done) < 2 || sessions.done[0] != 7 || sessions.done[1] != 9 {
+		t.Errorf("marked done = %v, want [7 9]", sessions.done)
+	}
 }
 
 func TestLoopBacksOffAndRecovers(t *testing.T) {
