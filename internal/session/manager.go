@@ -82,6 +82,9 @@ type Manager struct {
 	// gets to exit after its exit command is typed (default 30 seconds) before it is stopped.
 	IdleTimeout time.Duration
 	IdlePoll    time.Duration
+	// DoneQuiet is how long an interactive agent whose hooks never ran must write nothing before a session collie marked
+	// done (MarkDone) is taken for idle. Default 30 seconds.
+	DoneQuiet time.Duration
 	// Setup is the local config's session_setup: a command per purpose run in the worktree before the agent starts.
 	Setup map[string]string
 	// PhoneNotifications lets Claude Code sessions push to the person's phone (settings phone_notifications).
@@ -97,12 +100,16 @@ type Manager struct {
 	// out without one (default 30 seconds).
 	ResumeURLWait time.Duration
 	// Secrets are redacted from every transcript shipped to collie, besides the session's own token: the machine
-	// token. TranscriptFlush is how long a session that ends gets to ship the rest of its transcript (default 5s).
+	// token. TranscriptFlush is how long a session that ends waits for the rest of its transcript to ship (default 5s)
+	// before that goes on in the background. TranscriptDir holds each session's transcript outbox, outside its session
+	// dir so it outlives the session (default: "transcripts" next to Dir).
 	Secrets         []string
 	TranscriptFlush time.Duration
+	TranscriptDir   string
 
 	mu         sync.Mutex
 	running    map[int64]bool // session id → whether it counts against MaxConcurrency
+	done       map[int64]bool // running sessions collie said have nothing left to do (MarkDone)
 	onRevoked  func(error)
 	isRevoked  bool
 	resumeNote ResumeNote
@@ -232,6 +239,7 @@ func (m *Manager) Resume(ctx context.Context, adopt Adopter, note ResumeNote) {
 	m.mu.Lock()
 	m.resumeNote = note
 	m.mu.Unlock()
+	defer m.drainOutboxes(ctx) // once the sessions that resume are running: their outboxes are theirs
 	entries, err := os.ReadDir(m.Dir)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
@@ -433,6 +441,7 @@ func (m *Manager) launch(id int64, done func(), f func()) {
 		defer func() {
 			m.mu.Lock()
 			delete(m.running, id)
+			delete(m.done, id)
 			m.mu.Unlock()
 			if done != nil {
 				done()
@@ -818,10 +827,15 @@ loop:
 			waitErr = errors.New("stopped")
 			break loop
 		case <-tick:
-			if !m.idle(dir, started, time.Unix(0, lastOutput.Load())) {
+			done := m.isDone(s.ID)
+			if !m.idle(dir, started, time.Unix(0, lastOutput.Load()), done) {
 				continue
 			}
-			m.logf("session %d: the agent has been idle for %v, ending it", s.ID, m.idleTimeout())
+			if done {
+				m.logf("session %d: collie says it has nothing left to do and the agent is idle, ending it", s.ID)
+			} else {
+				m.logf("session %d: the agent has been idle for %v, ending it", s.ID, m.idleTimeout())
+			}
 			waitErr = m.end(cmd, tty, spec.ExitInput, waited)
 			break loop
 		}
@@ -846,7 +860,9 @@ loop:
 	if suspend {
 		end = transcript.Suspended
 	}
-	ship.Close(end, m.transcriptFlush())
+	if ship.Close(end, m.transcriptFlush()) && end == transcript.Finished {
+		m.drainOutbox(ctx, s.ID) // collie could not take it all in time: it goes on, apart from the session
+	}
 	return exitCode(cmd, waitErr), obs, suspend, nil
 }
 
@@ -860,7 +876,7 @@ func (m *Manager) shipTranscript(s dispatch.Session, a Adapter, dir string, resu
 		return nil
 	}
 	sh := &transcript.Shipper{
-		SessionID: s.ID, Dir: dir, API: poster, NewAdapter: src.TranscriptAdapter, Logf: m.logf,
+		SessionID: s.ID, Dir: m.outboxDir(s.ID), API: poster, NewAdapter: src.TranscriptAdapter, Logf: m.logf,
 		Redactor: transcript.NewRedactor(append([]string{s.Accepted.SessionToken}, m.Secrets...)...),
 		// The agent's session id is read from the record each time: an agent that names its own (codex) tells it later.
 		Locate: func() string {
@@ -877,6 +893,47 @@ func (m *Manager) shipTranscript(s dispatch.Session, a Adapter, dir string, resu
 	}
 	sh.Start(state)
 	return sh
+}
+
+func (m *Manager) transcriptDir() string {
+	if m.TranscriptDir != "" {
+		return m.TranscriptDir
+	}
+	return filepath.Join(filepath.Dir(m.Dir), "transcripts")
+}
+
+func (m *Manager) outboxDir(id int64) string {
+	return filepath.Join(m.transcriptDir(), strconv.FormatInt(id, 10))
+}
+
+// drainOutbox sends what a session's transcript outbox still holds, in the background, until collie has it all (the
+// outbox is then removed) or collie-agent stops (it stays for the next run).
+func (m *Manager) drainOutbox(ctx context.Context, id int64) {
+	poster, ok := m.API.(transcript.Poster)
+	if !ok {
+		return
+	}
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		(&transcript.Shipper{SessionID: id, Dir: m.outboxDir(id), API: poster, Logf: m.logf}).Drain(ctx)
+	}()
+}
+
+// drainOutboxes drains, at startup, the transcript outboxes a previous run left for sessions that are not running
+// again: sessions that finished while collie could not be reached, or that could not be resumed.
+func (m *Manager) drainOutboxes(ctx context.Context) {
+	entries, err := os.ReadDir(m.transcriptDir())
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		id, err := strconv.ParseInt(e.Name(), 10, 64)
+		if !e.IsDir() || err != nil || id <= 0 || m.isRunning(e.Name()) {
+			continue
+		}
+		m.drainOutbox(ctx, id)
+	}
 }
 
 func (m *Manager) transcriptFlush() time.Duration {
@@ -938,13 +995,53 @@ func (m *Manager) idleTimeout() time.Duration {
 // Its hooks touch the activity file when it works and the idle file when it stops: it is idle when the last touch was
 // the idle file, that long ago. An agent whose hooks never ran (hooks disabled in its settings) is judged by its
 // output instead: idle once it wrote nothing for that long.
-func (m *Manager) idle(dir string, started, lastOutput time.Time) bool {
+//
+// A session collie marked done (MarkDone) does not wait for the timeout: it is idle as soon as the last touch is the
+// idle file, so work after the mark (a person typing over Remote Control touches the activity file) keeps it running
+// until the agent stops again. Without hooks it is idle once the agent wrote nothing for DoneQuiet.
+func (m *Manager) idle(dir string, started, lastOutput time.Time, done bool) bool {
 	timeout := m.idleTimeout()
 	act, idle := mtime(filepath.Join(dir, ActivityFile)), mtime(filepath.Join(dir, IdleFile))
 	if act.IsZero() && idle.IsZero() {
+		if done {
+			return time.Since(lastOutput) > m.doneQuiet()
+		}
 		return time.Since(started) > timeout && time.Since(lastOutput) > timeout
 	}
-	return !idle.IsZero() && !idle.Before(act) && time.Since(idle) > timeout
+	if done {
+		timeout = 0
+	}
+	return !idle.IsZero() && !idle.Before(act) && time.Since(idle) >= timeout
+}
+
+func (m *Manager) doneQuiet() time.Duration {
+	if m.DoneQuiet > 0 {
+		return m.DoneQuiet
+	}
+	return 30 * time.Second
+}
+
+// MarkDone records that collie says a running session has nothing left to do (the cable's session_done or the
+// heartbeat's done_session_ids): its interactive agent is ended as soon as it is idle instead of after the idle
+// timeout. A session that is not running here is ignored, and marking one twice changes nothing. Headless agents exit
+// on their own and are not affected.
+func (m *Manager) MarkDone(sessionID int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.running[sessionID]; !ok || m.done[sessionID] {
+		return
+	}
+	if m.done == nil {
+		m.done = map[int64]bool{}
+	}
+	m.done[sessionID] = true
+	m.logf("session %d: collie says it has nothing left to do; it ends once its agent is idle", sessionID)
+}
+
+func (m *Manager) isDone(id int64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.done[id]
 }
 
 func mtime(path string) time.Time {

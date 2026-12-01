@@ -57,6 +57,8 @@ type HeartbeatResponse struct {
 	CodebasesVersion string
 	// Update is the collie-agent update the machine's owner asked for, nil when there is none.
 	Update *UpdateOffer
+	// DoneSessionIDs are this machine's open sessions collie marked done: nothing left to do, end them once idle.
+	DoneSessionIDs []int64
 }
 
 // VersionString turns a version as collie sends it (a number, a string or null) into a string, "" for none.
@@ -103,11 +105,12 @@ func (c *Client) Heartbeat(ctx context.Context, hb Heartbeat) (*HeartbeatRespons
 		BindingsVersion  json.RawMessage `json:"bindings_version"`
 		CodebasesVersion json.RawMessage `json:"codebases_version"`
 		Update           *UpdateOffer    `json:"update"`
+		DoneSessionIDs   []int64         `json:"done_session_ids"`
 	}
 	if err := c.do(ctx, http.MethodPost, "/machine/v1/heartbeat", hb, &raw); err != nil {
 		return nil, err
 	}
-	resp := &HeartbeatResponse{BindingsVersion: VersionString(raw.BindingsVersion), CodebasesVersion: VersionString(raw.CodebasesVersion)}
+	resp := &HeartbeatResponse{BindingsVersion: VersionString(raw.BindingsVersion), CodebasesVersion: VersionString(raw.CodebasesVersion), DoneSessionIDs: raw.DoneSessionIDs}
 	if raw.Update != nil && raw.Update.ID > 0 && raw.Update.Version != "" {
 		resp.Update = raw.Update
 	}

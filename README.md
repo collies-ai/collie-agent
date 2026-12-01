@@ -255,7 +255,14 @@ instead.
     without it collie gets no session link. Remote Control needs a claude.ai login (`claude auth login`), not an API
     key; if `claude --remote-control` asks you to enable Remote Control, run it once yourself and accept. An
     interactive session does not exit on its own: hooks mark when it works and when it waits, and once it has waited
-    15 minutes with nothing to do collie-agent types `/exit`. Claude reports its own usage to collie;
+    15 minutes with nothing to do collie-agent types `/exit` (then stops it if it has not exited 30 seconds later).
+    When collie says the session has nothing left to do (its work_goal session was told `finished`, or its one task
+    or run closed), over the cable (`{"type":"session_done","session_id":…}`) or in a heartbeat answer
+    (`done_session_ids`), collie-agent does not wait the 15 minutes: it types `/exit` as soon as the agent stops, so
+    the machine's slot frees right away. An agent still working then, or working again (you typed into it over
+    Remote Control), is left alone until it stops again; without its hooks it counts as stopped after 30 seconds
+    with no output. Headless sessions (Codex, the coordinator, loops) exit on their own and are not affected.
+    Claude reports its own usage to collie;
   - **Codex** runs headless (`codex exec --json`), and the token usage of its turns goes to collie with the session's
     end;
   - a review session, whatever its agent, gets `COLLIE_REVIEW_FILE` and `COLLIE_REVIEW_SCHEMA`: where to write its verdict
@@ -280,7 +287,7 @@ instead.
     Remote Control, with the new claude.ai link once it shows, waiting up to 30 seconds for it). A session that
     cannot be resumed is reported as *resume_failed* with the reason and cleaned up; one collie no longer holds is only
     cleaned up. Resumed sessions count against `max_concurrency`. `collie-agent status` lists them (`Restored:`).
-  - **Transcripts.** collie-agent streams what each Claude Code session does to collie, where its task shows it live
+  - **Transcripts.** collie-agent streams what each Claude Code or Codex session does to collie, where its task shows it live
     and replays it for 7 days. It needs no change or flag on the agent: collie-agent follows the transcript Claude
     Code already writes, `<claude config dir>/projects/<project>/<session uuid>.jsonl`, and the rollout Codex writes,
     `<codex home>/sessions/YYYY/MM/DD/rollout-<time>-<thread>.jsonl` (waiting for it to exist and reading only
@@ -289,28 +296,33 @@ instead.
     a collie-agent restart, and `codex exec resume` appends to the same one, so a resumed session stays one transcript.
     - **What is streamed**: the user and assistant messages, thinking, each tool call with its input, each tool result,
       the token usage (Claude Code: of every assistant message, sent again when it grows, with its `message_id`: the
-      last one counts; Codex: of every turn, from its `token_count` events, cached input apart) and lifecycle events (`started`, `suspended`, `resumed`, `finished`), as collie's agent-agnostic event schema v1
-      (`{v, ts, type, ...}`). Codex's reasoning summaries are its thinking; its shell, `apply_patch` and other tool calls
-      are tool calls (a shell result is an error when its exit code is not 0). Each agent's own bookkeeping is not
-      streamed: Claude Code's file history, titles, request shapes and meta messages; Codex's session and turn context,
-      developer instructions, the environment and AGENTS.md messages it adds, and the UI copies of its events.
-    - **What is redacted**, before anything leaves the machine, in every text, tool input and tool output: the session
-      token (and the token a resume reissues), the machine token, any collie token by its shape (`cms_…`, `cm_…`: a
-      resumed session's earlier tokens), GitHub tokens, AWS access keys and `aws_secret_access_key` values, Anthropic,
-      OpenAI and Slack keys, `Bearer`/`Basic`/`token` credentials and private key blocks, each replaced with
-      `[REDACTED]`. A tool result's output is cut to 4 KB (`truncated: true`, the original size in `bytes`), and any
-      event over 64 KB has its long strings cut to 8 KB.
-    - **How it is shipped**: in ordered batches (`seq` from 1) of at most 500 events and 256 KB, at least every 2
-      seconds while events arrive. One batch is on its way at a time, retried with backoff (1 s doubling to 30 s);
-      collie stores a `seq` once, so a batch sent twice is not duplicated. A 409 (collie is missing an earlier batch)
-      makes collie-agent read the transcript again from that batch and resend from there; a 410 stops shipping that
-      session for good. When the session ends or is suspended it ships what is left (up to 5 seconds) with the
-      lifecycle event last.
-    - **Where its state lives**: `<profile dir>/sessions/<id>/transcript.json` (0600), next to `session.json`: the
-      transcript's path, how far it was read and shipped, the last `seq` collie acked, the batch on its way (already
-      redacted, saved before it is sent) and where recent batches started. Never a token. After a restart or a
-      suspend/resume the session continues from there: the saved batch is sent again with its `seq`, then the
-      transcript from where it was left, so collie gets every event once and in order.
+      last one counts; Codex: of every turn, from its `token_count` events, cached input apart) and lifecycle events
+      (`started`, `suspended`, `resumed`, `finished`), as collie's agent-agnostic event schema v1 (`{v, ts, type, ...}`).
+      Codex's reasoning summaries are its thinking; its shell, `apply_patch` and other tool calls are tool calls (a
+      shell result is an error when its exit code is not 0). Each agent's own bookkeeping is not streamed: Claude
+      Code's file history, titles, request shapes and meta messages; Codex's session and turn context, developer
+      instructions, the environment and AGENTS.md messages it adds, and the UI copies of its events.
+    - **What is redacted**, before anything leaves the machine or is written to disk, in every text, tool input and
+      tool output (keys included): the session token (and the token a resume reissues), the machine token, any collie
+      token by its shape (`cms_…`, `cm_…`, matched anywhere, even glued to other characters: a resumed session's
+      earlier tokens are only known that way), GitHub tokens, AWS access keys and `aws_secret_access_key` values,
+      Anthropic, OpenAI and Slack keys, `Bearer`/`Basic`/`token` credentials and private key blocks, each replaced with
+      `[REDACTED]`. A tool result's output is cut to 4 KB (`truncated: true`, the original size in `bytes`). No event
+      is over 64 KB: a bigger one has its long strings cut to 8 KB, then its big fields replaced by a cut copy of their
+      JSON, and at worst only what identifies it (`type`, `ts`, `call_id`, `name`…) is kept, marked `truncated`.
+    - **How it is shipped**: the events are cut into ordered batches (`seq` from 1) of at most 500 events and 256 KB,
+      at least every 2 seconds while events arrive and at once for a lifecycle event, and each batch is written to the
+      session's outbox before it is sent. Batches go out one at a time, oldest first, retried with backoff (1 s
+      doubling to 30 s); collie stores a `seq` once. A batch is always sent again exactly as it was cut, lifecycle
+      events included: after a lost answer, a restart, or a 409 (collie is missing earlier batches: they are sent again
+      from the outbox, which keeps the last 64 acked ones). A 410 stops shipping that session for good.
+    - **Where its state lives**: the outbox, `<profile dir>/transcripts/<id>/` (0700, files 0600), apart from the
+      session's own dir so it outlives it: `batches.jsonl` (every batch cut, already redacted) and `state.json` (the
+      transcript's path, how far it was read, the last `seq` collie acked). Never a token. After a restart or a
+      suspend/resume the session continues from there, with the adapter brought back to the state it had at that
+      point (the lines before it are parsed again), so collie gets every event once and in order. When a session
+      finishes, what collie has not acked within 5 seconds (an outage) is sent in the background, and by the next run
+      of collie-agent if it stops first; the outbox is removed once collie has it all.
     - Shipping never touches the agent: when collie cannot be reached the session goes on and the transcript waits.
   - The agent runs as your OS user, with your access: bind only repos you trust collie's work in.
 - A 401 anywhere, session endpoints included, means the machine was revoked: everything stops.
@@ -422,8 +434,9 @@ collie-agent talks to collie over HTTPS:
   `{version, os, max_concurrency, agents, running, roots_count, self_update: {supported, reason}}` every 30 seconds (backing off up to 5 minutes on
   errors). `roots_count` is the number of root folders configured, always sent (0 when there are none), so collie can
   tell a machine with no roots from one whose roots hold no matching repo. A 401 means the machine was revoked or its
-  token is invalid. collie answers `{bindings_version, codebases_version, update}`, where `update` is
-  `{id, version}` while its owner's update request is in progress (null otherwise).
+  token is invalid. collie answers `{bindings_version, codebases_version, update, done_session_ids}`, where `update` is
+  `{id, version}` while its owner's update request is in progress (null otherwise) and `done_session_ids` lists the
+  machine's open sessions collie marked as having nothing left to do (missing from an older collie).
 - `POST /machine/v1/updates/:id {status, error, from_version, to_version}`: the steps of a self-update (409 means it is
   no longer the machine's current update).
 - `GET /machine/v1/codebases`,
@@ -431,7 +444,8 @@ collie-agent talks to collie over HTTPS:
   (`source` is `root`, `claude`, `codex` or `scan`; the keys after `path` are optional for collie),
   `GET /machine/v1/bindings`.
 - `wss://<server>/cable` (bearer token, `Origin: <server>`, `MachineChannel`: `dispatch`,
-  `{type: "codebases_changed", codebases_version}` and `{type: "update_requested", update_id, version}` messages), with `GET /machine/v1/dispatches?wait=25`
+  `{type: "codebases_changed", codebases_version}`, `{type: "update_requested", update_id, version}` and
+  `{type: "session_done", session_id}` messages; others are ignored), with `GET /machine/v1/dispatches?wait=25`
   as the fallback, and `POST /machine/v1/dispatches/:id/ack {accepted, reason}`.
 - `POST /machine/v1/sessions/:id/token` (renew; 409 means the session is gone),
   `POST /machine/v1/sessions/:id/token/reissue` (a new token for a session resumed after a restart; 409 when collie no
@@ -440,7 +454,8 @@ collie-agent talks to collie over HTTPS:
 - `POST /machine/v1/sessions/:id/transcript {seq, events}`: a batch of a session's transcript (see **Transcripts**).
   collie answers `{acked_seq}`; a `seq` it already holds is not stored again; 409 `{acked_seq}` means a batch is
   missing (resend from `acked_seq + 1`); 410 means the session takes no more transcript; 404 is another machine's
-  session; 413 and 422 refuse the batch.
+  session; 413 and 422 refuse the batch (events are bounded and batches cut under the limits, so a refused batch is
+  dropped and the next ones are renumbered).
 
 The full contract is in collie's docs.
 
