@@ -408,7 +408,7 @@ func (a *App) run(p config.Profile, args []string) int {
 			max = agent.DefaultMaxConcurrency
 		}
 		r.Sessions = &session.Manager{API: sapi, Dir: filepath.Join(p.Dir, "sessions"), Log: logger, MaxConcurrency: max, Setup: settings.SessionSetup, PhoneNotifications: settings.PhoneNotifications,
-			RemoteControl: settings.RemoteControl}
+			RemoteControl: settings.RemoteControl, Secrets: []string{creds.MachineToken}}
 	}
 	logger.Printf("collie-agent %s running as machine #%s with %s (profile %q, %d root folders, discovery %v)", version.Version, creds.MachineID, creds.Server, p.Name, len(settings.RootFolders), settings.DiscoverFrom())
 	if err := r.Loop(a.ctx()); err != nil {

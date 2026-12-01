@@ -152,6 +152,8 @@ if [ "$name" = claude ]; then
     if [ "$prev" = "--settings" ]; then sdir=$(dirname "$a"); fi
     if [ "$prev" = "--session-id" ] && [ -n "$CLAUDE_CONFIG_DIR" ]; then
       mkdir -p "$CLAUDE_CONFIG_DIR/projects/p"; echo '{}' > "$CLAUDE_CONFIG_DIR/projects/p/$a.jsonl"
+      # FAKE_TRANSCRIPT is a transcript line to write, with TOKEN replaced by the session token.
+      if [ -n "$FAKE_TRANSCRIPT" ]; then printf '%s\n' "$FAKE_TRANSCRIPT" | sed "s/TOKEN/$COLLIE_SESSION_TOKEN/" >> "$CLAUDE_CONFIG_DIR/projects/p/$a.jsonl"; fi
     fi
     prev="$a"
   done
@@ -1520,7 +1522,7 @@ func suspend(t *testing.T, m *Manager, s dispatch.Session, ready func() bool) {
 // restart is a new collie-agent run on the same sessions directory: it resumes what the last one left and waits for it.
 func restart(t *testing.T, old *Manager, api *fakeAPI) (*Manager, *adopter, map[int64][]string) {
 	t.Helper()
-	m := &Manager{API: api, Dir: old.Dir, MaxConcurrency: 2, RemoteControl: old.RemoteControl, KillGrace: 200 * time.Millisecond, RetryWait: time.Millisecond,
+	m := &Manager{API: old.API, Dir: old.Dir, MaxConcurrency: 2, RemoteControl: old.RemoteControl, KillGrace: 200 * time.Millisecond, RetryWait: time.Millisecond,
 		AnswerSettle: 10 * time.Millisecond, AnswerKeyGap: 10 * time.Millisecond, ResumeURLWait: 5 * time.Second}
 	ad := &adopter{}
 	var mu sync.Mutex

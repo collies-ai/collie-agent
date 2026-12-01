@@ -323,3 +323,44 @@ func (c *Client) ReportUpdate(ctx context.Context, id int64, r UpdateReport) err
 	}
 	return err
 }
+
+// TranscriptGap is collie's 409 to a transcript batch: a batch before it is missing. Resend from Acked + 1.
+type TranscriptGap struct{ Acked int64 }
+
+func (e *TranscriptGap) Error() string {
+	return fmt.Sprintf("collie is missing transcript batches after %d", e.Acked)
+}
+
+// ErrTranscriptRejected means collie refused a transcript batch as malformed or too large (422, 413): sending it again
+// cannot help.
+var ErrTranscriptRejected = errors.New("collie refused the transcript batch")
+
+// PostTranscript sends one ordered batch of a session's transcript (POST /machine/v1/sessions/:id/transcript, schema
+// v1 events) and returns the last seq collie holds. A seq collie already holds is not stored again. A gap is a
+// *TranscriptGap; ErrGone means the session takes no transcript (410, or 404: not this machine's session).
+func (c *Client) PostTranscript(ctx context.Context, sessionID, seq int64, events any) (int64, error) {
+	var out struct {
+		AckedSeq int64 `json:"acked_seq"`
+	}
+	err := c.do(ctx, http.MethodPost, fmt.Sprintf("/machine/v1/sessions/%d/transcript", sessionID), map[string]any{"seq": seq, "events": events}, &out)
+	var se *StatusError
+	if errors.As(err, &se) {
+		switch se.Status {
+		case http.StatusConflict:
+			var gap struct {
+				AckedSeq *int64 `json:"acked_seq"`
+			}
+			if json.Unmarshal([]byte(se.Body), &gap) == nil && gap.AckedSeq != nil {
+				return 0, &TranscriptGap{Acked: *gap.AckedSeq}
+			}
+		case http.StatusGone, http.StatusNotFound:
+			return 0, fmt.Errorf("%w: %s", ErrGone, se.Body)
+		case http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+			return 0, fmt.Errorf("%w: %s", ErrTranscriptRejected, se.Body)
+		}
+	}
+	if err != nil {
+		return 0, err
+	}
+	return out.AckedSeq, nil
+}

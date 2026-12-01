@@ -198,6 +198,46 @@ func TestResumeEndpoints(t *testing.T) {
 	}
 }
 
+func TestPostTranscriptAnswers(t *testing.T) {
+	status, body := 0, ""
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/machine/v1/sessions/9/transcript" {
+			t.Errorf("%s %s", r.Method, r.URL.Path)
+		}
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "tok", "test")
+	post := func(st int, b string) (int64, error) {
+		status, body = st, b
+		return c.PostTranscript(context.Background(), 9, 3, []map[string]any{{"v": 1, "type": "x"}})
+	}
+
+	if acked, err := post(200, `{"acked_seq":3}`); err != nil || acked != 3 || got["seq"] != 3.0 {
+		t.Fatalf("200: %d %v %v", acked, err, got)
+	}
+	var gap *TranscriptGap
+	if _, err := post(409, `{"error":"gap","acked_seq":1}`); !errors.As(err, &gap) || gap.Acked != 1 {
+		t.Fatalf("409: %v", err)
+	}
+	for _, st := range []int{404, 410} {
+		if _, err := post(st, `{"error":"gone"}`); !errors.Is(err, ErrGone) {
+			t.Fatalf("%d: %v", st, err)
+		}
+	}
+	for _, st := range []int{413, 422} {
+		if _, err := post(st, `{}`); !errors.Is(err, ErrTranscriptRejected) {
+			t.Fatalf("%d: %v", st, err)
+		}
+	}
+	if _, err := post(503, ``); err == nil || errors.Is(err, ErrGone) || errors.Is(err, ErrTranscriptRejected) {
+		t.Fatalf("503: %v", err)
+	}
+}
+
 func TestHeartbeatReadsDoneSessionIDs(t *testing.T) {
 	for resp, want := range map[string]string{
 		`{"bindings_version": 3, "done_session_ids": [7, 9]}`: "[7 9]",
