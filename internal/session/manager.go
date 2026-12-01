@@ -551,7 +551,7 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		if err := m.setup(ctx, s, worktree); err != nil {
 			return fail(err)
 		}
-		prompt = PromptFor(s.Dispatch.Purpose, payload)
+		prompt = PromptFor(s.Dispatch.Purpose, s.Dispatch.LoopWorkspace, payload)
 	} else {
 		if err := checkResumable(ctx, *resume, dir, a); err != nil {
 			return fail(err)
@@ -567,7 +567,7 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 	name := fmt.Sprintf("collie %s #%d", s.Dispatch.Project, s.ID)
 	spec, err := a.Command(Launch{
 		Name: name, Worktree: worktree, Prompt: prompt, MCPURL: mcpURL(s),
-		PermissionMode: s.Binding.PermissionMode, Purpose: s.Dispatch.Purpose, Binary: binary, TokenEnv: TokenEnv, SessionDir: dir,
+		PermissionMode: s.Binding.PermissionMode, Purpose: s.Dispatch.Purpose, LoopWorkspace: s.Dispatch.LoopWorkspace, Binary: binary, TokenEnv: TokenEnv, SessionDir: dir,
 		PhoneNotifications: m.PhoneNotifications, RemoteControl: m.RemoteControl, AgentSession: agentSession, Resume: resume != nil,
 	})
 	if err != nil {
@@ -1081,10 +1081,10 @@ func (m *Manager) report(ctx context.Context, sessionID int64, event string, sen
 	}
 }
 
-// repoless reports whether the session works without a repo: a coordinator or loop session, which only uses collie's
-// MCP.
+// repoless reports whether the session works without a repo: a coordinator or repoless loop session, which only uses
+// collie's MCP. A loop that targets a codebase runs in a worktree, like a build.
 func repoless(s dispatch.Session) bool {
-	return bindings.RepolessPurpose(s.Dispatch.Purpose)
+	return bindings.RepolessDispatch(s.Dispatch.Purpose, s.Dispatch.LoopWorkspace)
 }
 
 // ScratchPath is the working directory of a session without a repo: <session dir>/work.

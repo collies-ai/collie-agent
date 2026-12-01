@@ -45,8 +45,12 @@ func TestALoopLaunchesHeadlessWithoutRemoteControl(t *testing.T) {
 	if argAfter(c.Args, "-p") == "" || argAfter(c.Args, "--strict-mcp-config") == "" || argAfter(c.Args, "--tools") != "Read" {
 		t.Errorf("loop launch is not headless and isolated: %q", c.Args)
 	}
-	if !isolated("loop") || !isolated("coordinator") || isolated("code") || isolated("reviewer") {
-		t.Error("isolated purposes are not exactly coordinator and loop")
+	if !isolated(Launch{Purpose: "loop"}) || !isolated(Launch{Purpose: "loop", LoopWorkspace: "repoless"}) || !isolated(Launch{Purpose: "coordinator"}) ||
+		isolated(Launch{Purpose: "loop", LoopWorkspace: "codebase"}) || isolated(Launch{Purpose: "code"}) || isolated(Launch{Purpose: "reviewer"}) {
+		t.Error("isolated sessions are not exactly the coordinator and repoless loops")
+	}
+	if !codebaseLoop(Launch{Purpose: "loop", LoopWorkspace: "codebase"}) || codebaseLoop(Launch{Purpose: "code", LoopWorkspace: "codebase"}) {
+		t.Error("codebaseLoop is not exactly a loop with loop_workspace codebase")
 	}
 }
 

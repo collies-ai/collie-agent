@@ -26,7 +26,10 @@ type Launch struct {
 	MCPURL         string
 	PermissionMode string // the binding's mode: auto, full or plan
 	Purpose        string // the dispatch's purpose: code, research, reviewer, qa-browser, coordinator or loop
-	Binary         string // the agent CLI's resolved path
+	// LoopWorkspace is a loop dispatch's loop_workspace: "codebase" runs it in its worktree with shell and files
+	// (headless), anything else isolated like the coordinator.
+	LoopWorkspace string
+	Binary        string // the agent CLI's resolved path
 	// TokenEnv is the environment variable that holds the session token: adapters reference it and never write the
 	// token itself to a file or a command line, where other users could read it.
 	TokenEnv   string
@@ -266,8 +269,11 @@ func (Claude) Command(l Launch) (Command, error) {
 	}
 	settingsPath := filepath.Join(l.SessionDir, "settings.json")
 	settings := claudeSettings(l.SessionDir)
-	if isolated(l.Purpose) {
+	switch {
+	case isolated(l):
 		settings = claudeCoordinatorSettings
+	case codebaseLoop(l):
+		settings = map[string]any{} // headless: it exits on its own, no idle hooks
 	}
 	if err := writeJSON(settingsPath, settings); err != nil {
 		return Command{}, fmt.Errorf("writing the settings: %w", err)
@@ -281,8 +287,11 @@ func (Claude) Command(l Launch) (Command, error) {
 		}
 		env = append(env, "CLAUDE_CLIENT_PRESENCE_FILE="+presence)
 	}
-	if isolated(l.Purpose) {
+	if isolated(l) {
 		return claudeCoordinator(l, mcpPath, settingsPath, env), nil
+	}
+	if codebaseLoop(l) {
+		return claudeHeadless(l, mode, mcpPath, settingsPath, env), nil
 	}
 	var session []string
 	switch {
@@ -312,10 +321,15 @@ func (Claude) Command(l Launch) (Command, error) {
 	}, nil
 }
 
-// isolated reports whether sessions of this purpose run headless and cut off from everything but collie's MCP: the
-// coordinator and loops, which have no repo (bindings.RepolessPurpose). Loops run exactly like the coordinator:
-// claudeCoordinator and codexCoordinatorIsolation.
-func isolated(purpose string) bool { return bindings.RepolessPurpose(purpose) }
+// isolated reports whether the session runs headless and cut off from everything but collie's MCP: the coordinator and
+// repoless loops, which have no repo (bindings.RepolessDispatch). Those loops run exactly like the coordinator:
+// claudeCoordinator and codexCoordinatorIsolation. A loop that targets a codebase is not isolated: it runs in its
+// worktree like a build, headless (codebaseLoop).
+func isolated(l Launch) bool { return bindings.RepolessDispatch(l.Purpose, l.LoopWorkspace) }
+
+// codebaseLoop reports whether the session is a loop run in a checkout of its codebase: shell, files and collie's MCP
+// under the binding's permission mode, headless, so it exits when the run is done (claudeHeadless).
+func codebaseLoop(l Launch) bool { return bindings.CodebaseLoop(l.Purpose, l.LoopWorkspace) }
 
 // claudeCoordinatorDenied are the built-in tools a coordinator session must never use: it has no repo, and it works
 // only through collie's MCP. --tools keeps only Read, and only for the session's own saved tool results
@@ -369,6 +383,27 @@ func claudeCoordinator(l Launch, mcpPath, settingsPath string, env []string) Com
 		"--mcp-config", mcpPath, "--strict-mcp-config",
 		"--allowedTools", allowed,
 		"--disallowedTools", strings.Join(claudeCoordinatorDenied, ","),
+		"--", l.Prompt,
+	)
+	return Command{Binary: "claude", Env: env, Args: args}
+}
+
+// claudeHeadless is the command of a loop session that runs in a checkout of its codebase: headless (`claude -p`, no
+// terminal and no Remote Control), so it exits when its run is done instead of idling until the idle timeout, and it
+// streams JSON events whose final result carries the session's usage (Observe). Unlike the coordinator it is not
+// isolated: it loads the person's settings like a build, keeps every built-in tool (shell, file reads and writes) and
+// runs under the binding's permission mode. collie's MCP is the only MCP server, its tools allowed (mcp__collie), so
+// they never wait on a prompt nobody can answer. A loop session is never resumed: no --resume.
+func claudeHeadless(l Launch, mode, mcpPath, settingsPath string, env []string) Command {
+	var args []string
+	if l.AgentSession != "" {
+		args = append(args, "--session-id", l.AgentSession)
+	}
+	args = append(args, "-p", "--output-format", "stream-json", "--verbose",
+		"--permission-mode", mode,
+		"--mcp-config", mcpPath, "--strict-mcp-config",
+		"--settings", settingsPath,
+		"--allowedTools", "mcp__collie",
 		"--", l.Prompt,
 	)
 	return Command{Binary: "claude", Env: env, Args: args}
@@ -520,9 +555,9 @@ func (Codex) Command(l Launch) (Command, error) {
 	if !ok {
 		sandbox = codexSandbox["auto"]
 	}
-	coordinator := isolated(l.Purpose)
+	coordinator := isolated(l)
 	if coordinator {
-		// The coordinator (and a loop) only uses collie's MCP: whatever the binding says, nothing can be written and nothing asks.
+		// The coordinator (and a repoless loop) only uses collie's MCP: whatever the binding says, nothing can be written and nothing asks.
 		sandbox = "read-only"
 	}
 	var network []string

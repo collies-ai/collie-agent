@@ -655,7 +655,7 @@ func TestPromptsPerPurpose(t *testing.T) {
 		"loop":        "You are running one run of a collie loop",
 	}
 	for purpose, start := range cases {
-		p := PromptFor(purpose, "collie review #230")
+		p := PromptFor(purpose, "", "collie review #230")
 		if !strings.HasPrefix(p, start) || !strings.HasSuffix(p, "<routine-fire-payload>\ncollie review #230\n</routine-fire-payload>\n") {
 			t.Errorf("%s prompt:\n%s", purpose, p)
 		}
@@ -2046,6 +2046,150 @@ func TestALoopLeftByACrashIsNotResumed(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Error("its session dir was left")
+	}
+}
+
+// codebaseLoopSession is a loop run whose loop targets a codebase (collie's goal #188): loop_workspace "codebase", on
+// the codebase's code binding, so it runs in a worktree of the repo like a build.
+func codebaseLoopSession(id int64, agent, repo, mode string) dispatch.Session {
+	s := loopSession(id, agent, repo)
+	s.Dispatch.LoopWorkspace, s.Dispatch.RepoFullName, s.Dispatch.DefaultBranch = "codebase", "collies-ai/collie", "main"
+	s.Binding.PermissionMode = mode
+	return s
+}
+
+func TestPromptForALoopGoesByItsWorkspace(t *testing.T) {
+	for ws, want := range map[string]string{
+		"":         "This session has no repository",
+		"repoless": "This session has no repository",
+		"other":    "This session has no repository",
+		"codebase": "This session runs in a fresh checkout of the loop's codebase on its default branch",
+	} {
+		p := PromptFor("loop", ws, "collie loop #88")
+		if !strings.HasPrefix(p, "You are running one run of a collie loop") || !strings.Contains(p, want) ||
+			!strings.HasSuffix(p, "<routine-fire-payload>\ncollie loop #88\n</routine-fire-payload>\n") {
+			t.Errorf("loop_workspace %q prompt:\n%s", ws, p)
+		}
+	}
+	if PromptFor("code", "codebase", "x") != PromptFor("code", "", "x") {
+		t.Error("loop_workspace changed a build's prompt")
+	}
+}
+
+// A loop that targets a codebase runs like a build: in its own worktree of the binding's folder, headless, with every
+// built-in tool and the binding's permission mode, on the codebase loop prompt. The worktree goes when it ends.
+func TestACodebaseLoopRunsHeadlessInAWorktreeWithShellAndFiles(t *testing.T) {
+	for mode, want := range map[string]string{"full": "bypassPermissions", "plan": "plan"} {
+		t.Run(mode, func(t *testing.T) {
+			m, api, repo, out := env(t)
+			m.RemoteControl = true
+			m.Setup = map[string]string{"loop": "pwd -P > " + shellQuote(filepath.Join(out, "setup_pwd"))}
+			run(t, m, codebaseLoopSession(90, "claude", repo, mode))
+
+			wt := WorktreePath(repo, 90)
+			if got := read(t, filepath.Join(out, "claude", "pwd")); got != wt {
+				t.Errorf("ran in %s, want the worktree %s", got, wt)
+			}
+			if got := read(t, filepath.Join(out, "setup_pwd")); got != wt {
+				t.Errorf("session_setup ran in %s, want the worktree", got)
+			}
+			args := strings.Split(read(t, filepath.Join(out, "claude", "args")), "\n")
+			joined := strings.Join(args, " ")
+			if !strings.Contains(joined, "-p --output-format stream-json --verbose") || !strings.Contains(joined, "--strict-mcp-config") {
+				t.Errorf("claude is not headless with only collie's MCP: %q", args)
+			}
+			if got := argAfter(args, "--permission-mode"); got != want {
+				t.Errorf("--permission-mode %q, want the binding's %q", got, want)
+			}
+			if got := argAfter(args, "--allowedTools"); got != "mcp__collie" {
+				t.Errorf("--allowedTools %q, want mcp__collie", got)
+			}
+			for _, unwanted := range []string{"--tools", "--disallowedTools", "--setting-sources", "--remote-control", "dontAsk", "cms_secret"} {
+				if slices.Contains(args, unwanted) {
+					t.Errorf("claude args carry %q: %q", unwanted, args)
+				}
+			}
+			if !strings.Contains(joined, "-- You are running one run of a collie loop: a recurring job a person set up for this project. This session runs in a fresh checkout") ||
+				!strings.HasSuffix(joined, "<routine-fire-payload> collie loop #88 </routine-fire-payload>") {
+				t.Errorf("the codebase loop prompt with its job reference is not the last argument: %q", joined)
+			}
+			if _, finished := api.snapshot(); len(finished) != 1 || finished[0] != 0 {
+				t.Errorf("finished = %v", finished)
+			}
+			if strings.Count(worktrees(t, repo), "\n") != 1 {
+				t.Errorf("the worktree was left:\n%s", worktrees(t, repo))
+			}
+			if b, _ := exec.Command("git", "-C", repo, "branch", "--list", "collie/session-90").Output(); len(strings.TrimSpace(string(b))) != 0 {
+				t.Error("the session's branch was left")
+			}
+		})
+	}
+}
+
+func TestACodexCodebaseLoopRunsInItsWorktreeUnderTheBindingsSandbox(t *testing.T) {
+	m, _, repo, out := env(t)
+	run(t, m, codebaseLoopSession(91, "codex", repo, "auto"))
+	args := strings.Split(read(t, filepath.Join(out, "codex", "args")), "\n")
+	if got := argAfter(args, "--sandbox"); got != "workspace-write" {
+		t.Errorf("--sandbox %q, want the binding's workspace-write", got)
+	}
+	if got := argAfter(args, "--cd"); got != WorktreePath(repo, 91) {
+		t.Errorf("--cd %q, want the worktree", got)
+	}
+	joined := strings.Join(args, " ")
+	for _, unwanted := range []string{"--skip-git-repo-check", "--ignore-user-config", "shell_tool"} {
+		if strings.Contains(joined, unwanted) {
+			t.Errorf("codex args carry %q: %q", unwanted, args)
+		}
+	}
+	if !strings.Contains(joined, "This session runs in a fresh checkout") {
+		t.Errorf("codex did not get the codebase loop prompt: %q", args)
+	}
+}
+
+// A codebase loop is never suspended: a graceful shutdown ends it, reports it finished and removes its worktree.
+func TestAGracefulShutdownEndsACodebaseLoop(t *testing.T) {
+	m, api, repo, out := env(t)
+	suspend(t, m, codebaseLoopSession(92, "claude", repo, "auto"), func() bool {
+		_, err := os.Stat(filepath.Join(out, "claude", "args"))
+		return err == nil
+	})
+	_, finished := api.snapshot()
+	if len(api.suspended) != 0 || len(finished) != 1 {
+		t.Errorf("suspended %v, finished %v; want only finished", api.suspended, finished)
+	}
+	if _, err := os.Stat(filepath.Join(m.Dir, "92")); !os.IsNotExist(err) {
+		t.Error("its session dir was left")
+	}
+	if strings.Count(worktrees(t, repo), "\n") != 1 {
+		t.Errorf("the worktree was left:\n%s", worktrees(t, repo))
+	}
+}
+
+// A codebase loop that a crash left with its worktree and branch is not resumed either: the worktree is removed.
+func TestACodebaseLoopLeftByACrashIsNotResumed(t *testing.T) {
+	m, api, repo, _ := env(t)
+	dir := filepath.Join(m.Dir, "93")
+	s := codebaseLoopSession(93, "claude", repo, "auto")
+	wt := WorktreePath(repo, 93)
+	if err := addWorktree(context.Background(), repo, dir, wt, "collie/session-93"); err != nil {
+		t.Fatal(err)
+	}
+	_ = updateMeta(dir, func(r *worktreeMeta) {
+		r.SessionID, r.Dispatch, r.Agent, r.AgentSession = 93, &s.Dispatch, "claude", "u-1"
+	})
+	if rec, _ := readMeta(dir); rec.resumable() {
+		t.Error("a codebase loop's record counts as resumable")
+	}
+	_, ad, _ := restart(t, m, api)
+	if len(ad.adopted) != 0 || len(api.resumeFailed) != 1 || !strings.Contains(api.resumeFailed[0], "loop sessions are not resumed") {
+		t.Errorf("adopted %v, resume_failed %q", ad.adopted, api.resumeFailed)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Error("its session dir was left")
+	}
+	if strings.Contains(worktrees(t, repo), wt) {
+		t.Errorf("the worktree was left:\n%s", worktrees(t, repo))
 	}
 }
 

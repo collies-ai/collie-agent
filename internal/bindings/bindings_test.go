@@ -315,3 +315,27 @@ func TestRepolessPurposes(t *testing.T) {
 		}
 	}
 }
+
+func TestRepolessDispatch(t *testing.T) {
+	cases := []struct {
+		purpose, workspace string
+		repoless, loop     bool
+	}{
+		{"coordinator", "", true, false},
+		{"loop", "", true, false},
+		{"loop", "repoless", true, false},
+		{"loop", "unknown", true, false},
+		{"loop", "codebase", false, true},
+		{"code", "", false, false},
+		{"code", "codebase", false, false},
+		{"reviewer", "", false, false},
+	}
+	for _, c := range cases {
+		if got := RepolessDispatch(c.purpose, c.workspace); got != c.repoless {
+			t.Errorf("RepolessDispatch(%q, %q) = %v", c.purpose, c.workspace, got)
+		}
+		if got := CodebaseLoop(c.purpose, c.workspace); got != c.loop {
+			t.Errorf("CodebaseLoop(%q, %q) = %v", c.purpose, c.workspace, got)
+		}
+	}
+}

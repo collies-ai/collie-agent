@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/collies-ai/collie-agent/internal/bindings"
 	"github.com/collies-ai/collie-agent/internal/machine"
 )
 
@@ -41,10 +42,12 @@ type worktreeMeta struct {
 	Resumes int `json:"resumes,omitempty"`
 }
 
-// resumable reports whether the record has all a resume needs.
+// resumable reports whether the record has all a resume needs. A loop session is never resumed, even one that runs
+// in a worktree (a loop that targets a codebase): the loop runs again on its next trigger, so a shutdown ends it and
+// its worktree is removed.
 func (m worktreeMeta) resumable() bool {
-	return m.SessionID != 0 && m.Dispatch != nil && m.Agent != "" && m.AgentSession != "" && m.Repo != "" &&
-		m.Worktree != "" && m.Branch != ""
+	return m.SessionID != 0 && m.Dispatch != nil && m.Dispatch.Purpose != bindings.LoopPurpose && m.Agent != "" &&
+		m.AgentSession != "" && m.Repo != "" && m.Worktree != "" && m.Branch != ""
 }
 
 // readMeta reads a session's record.
