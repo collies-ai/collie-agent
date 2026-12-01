@@ -110,10 +110,10 @@ func TestSessionFinishedSendsTheReview(t *testing.T) {
 	defer srv.Close()
 	c := NewClient(srv.URL, "tok", "test")
 	review := json.RawMessage(`{"verdict":"approve","summary":"ok","reason":"","findings":[]}`)
-	if err := c.SessionFinished(context.Background(), 7, 0, nil, review); err != nil {
+	if err := c.SessionFinished(context.Background(), 7, 0, nil, review, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.SessionFinished(context.Background(), 8, 0, nil, nil); err != nil {
+	if err := c.SessionFinished(context.Background(), 8, 0, nil, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	if string(bodies[0]["review"]) != string(review) {
@@ -121,6 +121,39 @@ func TestSessionFinishedSendsTheReview(t *testing.T) {
 	}
 	if _, ok := bodies[1]["review"]; ok {
 		t.Error("a finished event without a review sent the field")
+	}
+}
+
+// collie goal #189: why a session failed travels as reason on the finished event, cut to what collie takes; without
+// one the field is left out (an older collie ignores it either way).
+func TestSessionFinishedSendsTheReason(t *testing.T) {
+	var bodies []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		bodies = append(bodies, b)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "tok", "test")
+	reason := "collie MCP unavailable in the session: needs auth"
+	if err := c.SessionFinished(context.Background(), 7, 143, nil, nil, reason); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SessionFinished(context.Background(), 8, 0, nil, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SessionFinished(context.Background(), 9, 1, nil, nil, strings.Repeat("x", FinishedReasonMax+50)); err != nil {
+		t.Fatal(err)
+	}
+	if bodies[0]["event"] != "finished" || bodies[0]["reason"] != reason {
+		t.Errorf("finished with a reason sent %v", bodies[0])
+	}
+	if _, ok := bodies[1]["reason"]; ok {
+		t.Error("a finished event without a reason sent the field")
+	}
+	if got, _ := bodies[2]["reason"].(string); len(got) != FinishedReasonMax {
+		t.Errorf("long reason sent with %d bytes, want %d", len(got), FinishedReasonMax)
 	}
 }
 

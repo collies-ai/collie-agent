@@ -1,6 +1,13 @@
 package session
 
-import "testing"
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
 
 // collie goal #182: a coordinator session may Read only the tool results Claude Code saved for its own session.
 func TestClaudeToolResultsRuleIsPinnedToTheSession(t *testing.T) {
@@ -21,8 +28,8 @@ func TestACoordinatorWithoutSessionIDGetsNoReadTool(t *testing.T) {
 	if got := argAfter(cmd.Args, "--tools"); got != "" {
 		t.Errorf("--tools %q, want none", got)
 	}
-	if got := argAfter(cmd.Args, "--allowedTools"); got != "mcp__collie" {
-		t.Errorf("--allowedTools %q, want mcp__collie", got)
+	if got := argAfter(cmd.Args, "--allowedTools"); got != "mcp__collie_agent" {
+		t.Errorf("--allowedTools %q, want mcp__collie_agent", got)
 	}
 }
 
@@ -76,5 +83,108 @@ func TestClaudeRemoteControlFollowsTheSetting(t *testing.T) {
 				t.Errorf("resume %v, remote_control %v: command %+v", resume, rc, c)
 			}
 		}
+	}
+}
+
+// collie goal #189: Claude Code skips an MCP server whose name its needs-auth cache marks, a cache keyed only by name
+// and shared with the person's own sessions, where "collie" is the name collie's setup snippet gives their server. So
+// collie-agent's server has its own name, and the same one everywhere: the MCP config, the allowed tools of every
+// headless session, Codex's -c settings. The prompts (copied word for word from collie) never name it.
+func TestMCPServerNameInSync(t *testing.T) {
+	if MCPServerName == "collie" || MCPServerName != "collie_agent" {
+		t.Fatalf("MCPServerName = %q, want collie_agent (never collie, the name of the person's own server)", MCPServerName)
+	}
+	sid := "f0c15113-e42f-4e40-bd4f-396fa5f3124e"
+	for _, purpose := range []string{"code", "research", "qa-browser", "reviewer", "coordinator", "loop"} {
+		for _, workspace := range []string{"", "codebase"} {
+			dir := t.TempDir()
+			c, err := Claude{}.Command(Launch{Prompt: "p", MCPURL: "https://x/mcp", PermissionMode: "auto", Purpose: purpose,
+				TokenEnv: TokenEnv, SessionDir: dir, Name: "n", AgentSession: sid, LoopWorkspace: workspace})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var cfg struct {
+				MCPServers map[string]json.RawMessage `json:"mcpServers"`
+			}
+			b, err := os.ReadFile(filepath.Join(dir, "mcp.json"))
+			if err != nil || json.Unmarshal(b, &cfg) != nil {
+				t.Fatalf("%s: reading mcp.json: %v", purpose, err)
+			}
+			if len(cfg.MCPServers) != 1 || cfg.MCPServers[MCPServerName] == nil {
+				t.Errorf("%s: mcp.json servers %s, want only %s", purpose, b, MCPServerName)
+			}
+			if !slices.Contains(c.Args, "--strict-mcp-config") {
+				t.Errorf("%s: no --strict-mcp-config: %q", purpose, c.Args)
+			}
+			if allowed := argAfter(c.Args, "--allowedTools"); allowed != "" {
+				rules := strings.Split(allowed, ",")
+				if rules[0] != "mcp__"+MCPServerName {
+					t.Errorf("%s: --allowedTools %q, want mcp__%s first", purpose, allowed, MCPServerName)
+				}
+				for _, r := range rules {
+					if strings.HasPrefix(r, "mcp__") && r != "mcp__"+MCPServerName {
+						t.Errorf("%s: --allowedTools names another server: %q", purpose, r)
+					}
+				}
+			} else if purpose == "coordinator" || purpose == "loop" {
+				t.Errorf("%s: a headless session without --allowedTools: %q", purpose, c.Args)
+			}
+			for _, denied := range strings.Split(argAfter(c.Args, "--disallowedTools"), ",") {
+				if strings.HasPrefix(denied, "mcp__") {
+					t.Errorf("%s: --disallowedTools names a server: %q", purpose, denied)
+				}
+			}
+		}
+		x, err := Codex{}.Command(Launch{Prompt: "p", MCPURL: "https://x/mcp", PermissionMode: "auto", Purpose: purpose,
+			TokenEnv: TokenEnv, SessionDir: t.TempDir(), Worktree: "/w"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range x.Args {
+			if strings.HasPrefix(a, "mcp_servers.") && !strings.HasPrefix(a, "mcp_servers."+MCPServerName+".") {
+				t.Errorf("%s: codex sets another server: %q", purpose, a)
+			}
+		}
+		if !slices.Contains(x.Args, `mcp_servers.`+MCPServerName+`.url="https://x/mcp"`) {
+			t.Errorf("%s: codex args lack collie's server: %q", purpose, x.Args)
+		}
+	}
+	prompts := map[string]string{"worker": workerPrompt, "qa": qaPrompt, "reviewer": reviewerPrompt, "coordinator": coordinatorPrompt,
+		"loop_repoless": loopRepolessPrompt, "loop_codebase": loopCodebasePrompt, "resume": resumePrompt}
+	for name, p := range prompts {
+		for _, leak := range []string{"mcp__", "mcpServers", "mcp_servers", MCPServerName} {
+			if strings.Contains(p, leak) {
+				t.Errorf("prompt %s names %q: prompts stay free of the server name (collie's copies are shared with routines)", name, leak)
+			}
+		}
+	}
+}
+
+// Claude Code's init event says how each MCP server came up. Only collie's server counts, and only a status that
+// says it will not come up (needs-auth, failed) makes the session unusable.
+func TestClaudeObserveMCPNeedsAuth(t *testing.T) {
+	line := func(name, status string) string {
+		return `{"type":"system","subtype":"init","session_id":"s","tools":[],"mcp_servers":[{"name":"` + name + `","status":"` + status + `","source":"dynamic"}]}`
+	}
+	for _, tc := range []struct{ line, want string }{
+		{line("collie_agent", "needs-auth"), "collie MCP unavailable in the session: needs auth"},
+		{line("collie_agent", "failed"), "collie MCP unavailable in the session: failed"},
+		{line("collie_agent", "connected"), ""},
+		{line("collie_agent", "pending"), ""},
+		{line("collie", "needs-auth"), ""}, // the person's own server, not this session's
+		{`{"type":"system","subtype":"init","session_id":"s"}`, ""},
+		{`{"type":"assistant","message":{"content":[{"type":"text","text":"\"subtype\":\"init\" collie_agent needs-auth"}]}}`, ""},
+	} {
+		var o Observed
+		Claude{}.Observe(tc.line, &o)
+		if o.MCPUnavailable != tc.want {
+			t.Errorf("Observe(%s) = %q, want %q", tc.line, o.MCPUnavailable, tc.want)
+		}
+	}
+	// The first verdict stays.
+	o := Observed{MCPUnavailable: "collie MCP unavailable in the session: needs auth"}
+	Claude{}.Observe(line("collie_agent", "failed"), &o)
+	if o.MCPUnavailable != "collie MCP unavailable in the session: needs auth" {
+		t.Errorf("a later init event replaced the reason: %q", o.MCPUnavailable)
 	}
 }
