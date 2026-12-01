@@ -943,8 +943,10 @@ func (m *Manager) transcriptFlush() time.Duration {
 	return 5 * time.Second
 }
 
-// checkResumable checks that what a resume needs is still there: the worktree (a session worktree, still on the
-// session's branch) and the agent's transcript of the session.
+// checkResumable checks that what a resume needs is still there: the worktree (a session worktree, still a checkout
+// git knows) and the agent's transcript of the session. The branch it is on is not checked: an agent usually works on
+// a branch of its own (git checkout -b for its PR) and may delete the session's, and the resume goes on wherever it
+// left the worktree.
 func checkResumable(ctx context.Context, r worktreeMeta, dir string, a Adapter) error {
 	if !ownedWorktree(r.Repo, dir, r.Worktree) {
 		return fmt.Errorf("%s is not a session worktree", r.Worktree)
@@ -952,11 +954,8 @@ func checkResumable(ctx context.Context, r worktreeMeta, dir string, a Adapter) 
 	if fi, err := os.Stat(r.Worktree); err != nil || !fi.IsDir() {
 		return fmt.Errorf("its worktree %s is gone", r.Worktree)
 	}
-	if _, err := git(ctx, r.Repo, "rev-parse", "--verify", "--quiet", "refs/heads/"+r.Branch); err != nil {
-		return fmt.Errorf("its branch %s is gone", r.Branch)
-	}
-	if head, err := git(ctx, r.Worktree, "rev-parse", "--abbrev-ref", "HEAD"); err != nil || head != r.Branch {
-		return fmt.Errorf("its worktree is not on branch %s", r.Branch)
+	if _, err := git(ctx, r.Worktree, "rev-parse", "--verify", "--quiet", "HEAD"); err != nil {
+		return fmt.Errorf("its worktree %s is no longer a git checkout", r.Worktree)
 	}
 	if !a.HasTranscript(r.AgentSession) {
 		return fmt.Errorf("%s kept no transcript of session %s", a.Binary(), r.AgentSession)
