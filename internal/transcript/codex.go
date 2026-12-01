@@ -2,6 +2,8 @@ package transcript
 
 import (
 	"encoding/json"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -195,33 +197,90 @@ func (c *Codex) event(ts time.Time, payload json.RawMessage) []Event {
 	})}
 }
 
-// codexOutput is a tool output as text, and whether it failed. Codex writes it as a string, as a string holding
-// {"output", "metadata": {"exit_code"}} (shell), or as {"content", "success"}.
+// codexOutput is a tool output as text, and whether it failed. Codex writes it as:
+//   - a string;
+//   - a list of content items ({type: input_text|output_text, text}, images), as current rollouts store shell (exec,
+//     wait) results;
+//   - an object {content, success}, where content is a string or such a list.
+//
+// The text of a shell result is often JSON itself, {output, exit_code} or {output, metadata: {exit_code}}: it is
+// unwrapped to its output, and a non-zero exit code is a failure. So is a plain-text result that starts with
+// "Exit code: N" (N not 0), as newer Codex versions write it.
 func codexOutput(raw json.RawMessage) (string, bool) {
+	text, failed := "", false
 	var s string
-	if json.Unmarshal(raw, &s) != nil {
-		var obj struct {
-			Content any   `json:"content"`
-			Success *bool `json:"success"`
-		}
-		if json.Unmarshal(raw, &obj) != nil {
-			return string(raw), false
-		}
-		text, ok := obj.Content.(string)
-		if !ok {
-			b, _ := json.Marshal(obj.Content)
-			text = string(b)
-		}
-		return text, obj.Success != nil && !*obj.Success
+	var obj struct {
+		Content json.RawMessage `json:"content"`
+		Success *bool           `json:"success"`
 	}
-	var shell struct {
-		Output   *string `json:"output"`
-		Metadata struct {
-			ExitCode *int `json:"exit_code"`
-		} `json:"metadata"`
+	switch {
+	case json.Unmarshal(raw, &s) == nil:
+		text = s
+	case len(raw) > 0 && raw[0] == '[':
+		text = codexContent(raw)
+	case json.Unmarshal(raw, &obj) == nil && len(obj.Content) > 0:
+		if json.Unmarshal(obj.Content, &text) != nil {
+			text = codexContent(obj.Content)
+		}
+		failed = obj.Success != nil && !*obj.Success
+	default:
+		return string(raw), false
 	}
-	if strings.HasPrefix(strings.TrimSpace(s), "{") && json.Unmarshal([]byte(s), &shell) == nil && shell.Output != nil {
-		return *shell.Output, shell.Metadata.ExitCode != nil && *shell.Metadata.ExitCode != 0
+	out, code, ok := codexShellResult(text)
+	if !ok {
+		return text, failed
 	}
-	return s, false
+	return out, failed || code != 0
+}
+
+// codexContent joins the text of a list of content items; other items are named ([input_image]).
+func codexContent(raw json.RawMessage) string {
+	var items []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &items) != nil {
+		return string(raw)
+	}
+	parts := make([]string, 0, len(items))
+	for _, it := range items {
+		if it.Text != "" || strings.HasSuffix(it.Type, "_text") {
+			parts = append(parts, it.Text)
+		} else {
+			parts = append(parts, "["+it.Type+"]")
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+var codexExitLine = regexp.MustCompile(`^Exit code: (-?\d+)`)
+
+// codexShellResult reads a shell result's text: JSON with output and exit_code (top level or under metadata), or plain
+// text starting with "Exit code: N". It reports false for any other text.
+func codexShellResult(text string) (string, int, bool) {
+	t := strings.TrimSpace(text)
+	if strings.HasPrefix(t, "{") {
+		var r struct {
+			Output   *string `json:"output"`
+			ExitCode *int    `json:"exit_code"`
+			Metadata struct {
+				ExitCode *int `json:"exit_code"`
+			} `json:"metadata"`
+		}
+		if json.Unmarshal([]byte(t), &r) == nil && r.Output != nil {
+			code := 0
+			switch {
+			case r.ExitCode != nil:
+				code = *r.ExitCode
+			case r.Metadata.ExitCode != nil:
+				code = *r.Metadata.ExitCode
+			}
+			return *r.Output, code, true
+		}
+	}
+	if m := codexExitLine.FindStringSubmatch(t); m != nil {
+		code, _ := strconv.Atoi(m[1])
+		return text, code, true
+	}
+	return "", 0, false
 }
