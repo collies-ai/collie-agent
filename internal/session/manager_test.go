@@ -133,6 +133,7 @@ printf '%s\n' "$@" > "$out/args"
 pwd -P > "$out/pwd"
 printf '%s' "$COLLIE_SESSION_TOKEN" > "$out/token"
 printf '%s' "$COLLIE_MCP_URL" > "$out/mcp_url"
+echo "$COLLIE_PURPOSE $COLLIE_SESSION_ID $COLLIE_PROJECT $COLLIE_CODEBASE" > "$out/session_env"
 git rev-parse --abbrev-ref HEAD > "$out/branch" 2>/dev/null
 git log --format=%s > "$out/log" 2>/dev/null
 if [ "$name" = claude ] && [ "$1" = --session-id ] && [ "$3" = -p ]; then
@@ -1367,6 +1368,11 @@ func TestSessionSetupRunsInTheWorktreeBeforeTheAgent(t *testing.T) {
 	}
 	if _, finished := api.snapshot(); len(finished) != 1 || finished[0] != 0 {
 		t.Errorf("finished = %v", finished)
+	}
+
+	// The agent gets the same details, so a tool it runs outside the worktree still knows its session.
+	if got := strings.TrimSpace(read(t, filepath.Join(out, "codex", "session_env"))); got != "reviewer 89 collies collie" {
+		t.Errorf("the agent saw %q", got)
 	}
 
 	// Another purpose has no setup: nothing runs.
