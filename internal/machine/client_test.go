@@ -60,6 +60,28 @@ func TestDispatchDecodesCollieMessage(t *testing.T) {
 	}
 }
 
+func TestAReviewDispatchCarriesItsPullRequest(t *testing.T) {
+	raw := `{"type":"dispatch","dispatch_id":92,"session_id":8,"kind":"review","purpose":"reviewer","reference":1409,
+	"pull_request":{"repo":"collies-ai/collie-agent","number":29,"head_sha":"0123456789abcdef0123456789abcdef01234567"}}`
+	var d Dispatch
+	if err := json.Unmarshal([]byte(raw), &d); err != nil {
+		t.Fatal(err)
+	}
+	want := PullRequest{Repo: "collies-ai/collie-agent", Number: 29, HeadSHA: "0123456789abcdef0123456789abcdef01234567"}
+	if d.PullRequest == nil || *d.PullRequest != want {
+		t.Errorf("pull_request = %+v", d.PullRequest)
+	}
+	// Without head_sha, and from an older collie without the field at all.
+	var n Dispatch
+	if err := json.Unmarshal([]byte(`{"purpose":"reviewer","pull_request":{"repo":"o/r","number":3}}`), &n); err != nil || n.PullRequest.HeadSHA != "" || n.PullRequest.Number != 3 {
+		t.Errorf("no head_sha: %+v, %v", n.PullRequest, err)
+	}
+	var old Dispatch
+	if err := json.Unmarshal([]byte(`{"purpose":"reviewer","reference":5}`), &old); err != nil || old.PullRequest != nil {
+		t.Errorf("older collie: %+v, %v", old.PullRequest, err)
+	}
+}
+
 func TestInventoryJSONShape(t *testing.T) {
 	var body string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

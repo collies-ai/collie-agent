@@ -224,6 +224,17 @@ instead.
     never the branch the repo happens to be on. When neither tells, the session fails with that reason (fix it with
     `git remote set-head origin --auto`). A `collie/session-<id>` branch that already exists is never reused or
     deleted;
+  - a review whose dispatch names its pull request (`pull_request`: `repo`, `number` and, when collie knows it,
+    `head_sha`) starts its `collie/session-<id>` branch at the PR's head instead. collie-agent fetches
+    `pull/<number>/head` from `origin` itself, outside any agent sandbox (so it works for a branch this machine never
+    had, a stale one or a fork's), into a temporary ref, `refs/collie-agent/session-<id>/pr-head`, deleted as soon as
+    the branch exists (and by cleanup and the startup sweep, if a crash came in between): no lasting ref per PR. The
+    fetched commit must be `head_sha` or a descendant of it (the PR moved on); with no `head_sha` it is taken as it is.
+    The reviewer's prompt then says its worktree is already at that PR and commit, and that it must review and post
+    from there without fetching or cloning. Everything else (record, identity `session_setup`, cleanup, sweep,
+    resume) is a code session's. When the dispatch has no `pull_request` (an older collie), names another repo than
+    the binding's (or `origin`'s), or the fetch or the sha check fails, the review starts from the default branch
+    with the usual prompt, and the reason is logged: the session never fails for it;
   - the agent CLI runs there with collie's runner prompt for the binding's purpose (worker, `qa-browser` or
     `reviewer`; a coordinator or a loop targeted at the machine runs outside any repo, see **Coordinator** and **Loops** above) and the job reference appended in `<routine-fire-payload>`;
   - it reaches collie's MCP server with a short-lived session token (1 hour, renewed 10 minutes before it expires)

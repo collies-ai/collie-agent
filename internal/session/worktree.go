@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/collies-ai/collie-agent/internal/bindings"
+	"github.com/collies-ai/collie-agent/internal/discovery"
 	"github.com/collies-ai/collie-agent/internal/machine"
 )
 
@@ -24,6 +25,9 @@ type worktreeMeta struct {
 	Repo     string `json:"repo"`
 	Worktree string `json:"worktree,omitempty"`
 	Branch   string `json:"branch,omitempty"`
+	// FetchRef is the temporary ref a review session's PR head was fetched into (prHead). It lives only until the
+	// session branch is created at it; cleanup deletes it too, in case a crash came in between.
+	FetchRef string `json:"fetch_ref,omitempty"`
 
 	SessionID int64 `json:"session_id,omitempty"`
 	// Dispatch is the offer as collie sent it: dispatch id, runner, kind, purpose, reference, project and codebase.
@@ -214,6 +218,12 @@ func remoteHead(out string) string {
 // session's right away, so cleanup deletes it whatever happens to the checkout after: a stop, a failing hook. That
 // step runs on its own short context, so a stop cannot leave a branch created but not recorded.
 func addWorktree(ctx context.Context, repo, sessionDir, wt, branch, base string) error {
+	return addWorktreeAt(ctx, repo, sessionDir, wt, branch, base, "")
+}
+
+// addWorktreeAt is addWorktree with the branch started at commit instead, when it is not empty (a review session's PR
+// head, see prHead). Everything else, the record and so cleanup and Sweep, is the same.
+func addWorktreeAt(ctx context.Context, repo, sessionDir, wt, branch, base, commit string) error {
 	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
 		return err
 	}
@@ -221,12 +231,16 @@ func addWorktree(ctx context.Context, repo, sessionDir, wt, branch, base string)
 	if err := updateMeta(sessionDir, func(m *worktreeMeta) { m.Repo, m.Worktree, m.Branch = repo, wt, "" }); err != nil {
 		return err
 	}
-	base, err := namedBase(ctx, repo, base)
-	if err != nil {
-		return err
+	if commit != "" {
+		base = commit
+	} else {
+		var err error
+		if base, err = namedBase(ctx, repo, base); err != nil {
+			return err
+		}
 	}
 	bctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	_, err = git(bctx, repo, "branch", "--no-track", branch, base)
+	_, err := git(bctx, repo, "branch", "--no-track", branch, base)
 	cancel()
 	if err != nil {
 		if strings.Contains(err.Error(), "already exists") {
@@ -275,6 +289,9 @@ func removeWorktree(ctx context.Context, sessionDir string) (int, error) {
 			if m.Branch != "" {
 				_, _ = git(ctx, m.Repo, "branch", "-D", m.Branch)
 			}
+			if strings.HasPrefix(m.FetchRef, fetchRefPrefix) {
+				_, _ = git(ctx, m.Repo, "update-ref", "-d", m.FetchRef)
+			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		keep(err)
@@ -309,4 +326,86 @@ func Sweep(ctx context.Context, sessionsDir string, running func(name string) bo
 		n++
 	}
 	return n, first
+}
+
+// fetchRefPrefix is where prHead fetches a PR's head: one temporary ref per session, deleted once the session branch
+// is created at it, and by cleanup.
+const fetchRefPrefix = "refs/collie-agent/"
+
+// fetchRef is session id's temporary ref for its PR head.
+func fetchRef(id int64) string { return fmt.Sprintf("%ssession-%d/pr-head", fetchRefPrefix, id) }
+
+// prHead fetches pull/<N>/head from origin into the session's temporary ref (recorded in sessionDir first, so cleanup
+// deletes it whatever happens next) and returns the commit, checked against what collie said: the PR's head_sha, or a
+// descendant of it when the PR moved on since. With no head_sha the fetched head is taken as it is. It runs here, in
+// collie-agent, outside any agent sandbox: it works for a branch this machine never had, a stale one, or a fork's.
+// The repo must be the PR's: origin of the bound folder, or the binding's repo (want, "owner/name") when known.
+// The caller deletes the temporary ref once the session branch exists (dropFetchRef).
+func prHead(ctx context.Context, repo, sessionDir, want string, id int64, pr machine.PullRequest) (string, error) {
+	if pr.Number <= 0 {
+		return "", fmt.Errorf("pull request number %d is not one", pr.Number)
+	}
+	head := strings.ToLower(pr.HeadSHA)
+	if head != "" && !isSHA(head) {
+		return "", fmt.Errorf("head_sha %q is not a commit sha", pr.HeadSHA)
+	}
+	if want == "" {
+		// As configured, before any url.*.insteadOf rewrite: that is the name the person gave it.
+		url, err := git(ctx, repo, "config", "--get", "remote.origin.url")
+		if err != nil {
+			return "", fmt.Errorf("no origin to fetch the pull request from: %w", err)
+		}
+		want = discovery.RepoFullName(url)
+	}
+	if want == "" || !strings.EqualFold(strings.TrimSpace(pr.Repo), want) {
+		return "", fmt.Errorf("pull request of %q, but this repo is %q", pr.Repo, want)
+	}
+	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+		return "", err
+	}
+	ref := fetchRef(id)
+	if err := updateMeta(sessionDir, func(m *worktreeMeta) { m.Repo, m.FetchRef = repo, ref }); err != nil {
+		return "", err
+	}
+	fctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	_, err := git(fctx, repo, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin",
+		fmt.Sprintf("+refs/pull/%d/head:%s", pr.Number, ref))
+	cancel()
+	if err != nil {
+		return "", err
+	}
+	got, err := git(ctx, repo, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("pull/%d/head was fetched but is not a commit", pr.Number)
+	}
+	if head != "" && got != head {
+		if _, err := git(ctx, repo, "merge-base", "--is-ancestor", head, got); err != nil {
+			return "", fmt.Errorf("pull/%d/head is %s, neither the expected %s nor a descendant of it", pr.Number, got, head)
+		}
+	}
+	return got, nil
+}
+
+// dropFetchRef deletes the session's temporary PR ref and forgets it: the session branch holds the commit now.
+func dropFetchRef(ctx context.Context, repo, sessionDir string) {
+	m, err := readMeta(sessionDir)
+	if err != nil || !strings.HasPrefix(m.FetchRef, fetchRefPrefix) {
+		return
+	}
+	if _, err := git(ctx, repo, "update-ref", "-d", m.FetchRef); err == nil {
+		_ = updateMeta(sessionDir, func(m *worktreeMeta) { m.FetchRef = "" })
+	}
+}
+
+// isSHA reports whether s is a full lowercase hex commit id (sha-1 or sha-256).
+func isSHA(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
