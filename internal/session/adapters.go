@@ -592,7 +592,8 @@ func (Claude) TranscriptPath(id string) string {
 func (Claude) TranscriptAdapter() transcript.Adapter { return transcript.NewClaude() }
 
 // Codex runs `codex exec --json` headless with collie's MCP (streamable HTTP, bearer token from the environment). It
-// never goes through Claude, and it has no session view, so it reports lifecycle and usage only.
+// never goes through Claude and has no session link: its rollout is shipped to collie as the session's transcript
+// (TranscriptSource), and its usage goes with the finished event.
 type Codex struct{}
 
 // Binary is codex.
@@ -720,28 +721,28 @@ func (Codex) Observe(line string, o *Observed) {
 func (Codex) NewSessionID() string { return "" }
 
 // HasTranscript looks for the thread's rollout, <codex home>/sessions/YYYY/MM/DD/rollout-<time>-<thread>.jsonl.
-func (Codex) HasTranscript(id string) bool {
-	if id == "" {
-		return false
+func (c Codex) HasTranscript(id string) bool { return c.TranscriptPath(id) != "" }
+
+// TranscriptPath is the thread's rollout, <codex home>/sessions/YYYY/MM/DD/rollout-<time>-<thread>.jsonl, or "" while
+// there is none. `codex exec resume` appends to the same file.
+func (Codex) TranscriptPath(id string) string {
+	if id == "" || strings.ContainsAny(id, `/\*?[`) {
+		return ""
 	}
 	dir := os.Getenv("CODEX_HOME")
 	if dir == "" {
 		home, _ := os.UserHomeDir()
 		dir = filepath.Join(home, ".codex")
 	}
-	found := false
-	_ = filepath.WalkDir(filepath.Join(dir, "sessions"), func(path string, d os.DirEntry, err error) error {
-		if err != nil || found {
-			return filepath.SkipDir
-		}
-		if !d.IsDir() && strings.HasSuffix(d.Name(), "-"+id+".jsonl") {
-			found = true
-			return filepath.SkipAll
-		}
-		return nil
-	})
-	return found
+	m, _ := filepath.Glob(filepath.Join(dir, "sessions", "*", "*", "*", "rollout-*-"+id+".jsonl"))
+	if len(m) == 0 {
+		return ""
+	}
+	return m[0]
 }
+
+// TranscriptAdapter reads Codex's rollout lines.
+func (Codex) TranscriptAdapter() transcript.Adapter { return transcript.NewCodex() }
 
 // newUUID is a random (version 4) uuid.
 func newUUID() string {

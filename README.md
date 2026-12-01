@@ -287,16 +287,21 @@ instead.
     Remote Control, with the new claude.ai link once it shows, waiting up to 30 seconds for it). A session that
     cannot be resumed is reported as *resume_failed* with the reason and cleaned up; one collie no longer holds is only
     cleaned up. Resumed sessions count against `max_concurrency`. `collie-agent status` lists them (`Restored:`).
-  - **Transcripts.** collie-agent streams what each Claude Code session does to collie, where its task shows it live
+  - **Transcripts.** collie-agent streams what each Claude Code or Codex session does to collie, where its task shows it live
     and replays it for 7 days. It needs no change or flag on the agent: collie-agent follows the transcript Claude
-    Code already writes, `<claude config dir>/projects/<project>/<session uuid>.jsonl` (waiting for it to exist and
-    reading only complete lines), for every session it runs: interactive, headless (coordinator, loops) and resumed.
-    Codex sessions are not streamed yet.
+    Code already writes, `<claude config dir>/projects/<project>/<session uuid>.jsonl`, and the rollout Codex writes,
+    `<codex home>/sessions/YYYY/MM/DD/rollout-<time>-<thread>.jsonl` (waiting for it to exist and reading only
+    complete lines), for every session it runs: interactive, headless (coordinator, loops) and resumed. For Codex the
+    rollout is followed rather than the `codex exec --json` stream: it holds the prompt too, it is a file that outlives
+    a collie-agent restart, and `codex exec resume` appends to the same one, so a resumed session stays one transcript.
     - **What is streamed**: the user and assistant messages, thinking, each tool call with its input, each tool result,
-      the token usage of every assistant message (sent again when it grows, with its `message_id`: the last one counts)
-      and lifecycle events (`started`, `suspended`, `resumed`, `finished`), as collie's agent-agnostic event schema v1
-      (`{v, ts, type, ...}`). Claude Code's own bookkeeping (file history, titles, request shapes, meta messages) is
-      not.
+      the token usage (Claude Code: of every assistant message, sent again when it grows, with its `message_id`: the
+      last one counts; Codex: of every turn, from its `token_count` events, cached input apart) and lifecycle events
+      (`started`, `suspended`, `resumed`, `finished`), as collie's agent-agnostic event schema v1 (`{v, ts, type, ...}`).
+      Codex's reasoning summaries are its thinking; its shell, `apply_patch` and other tool calls are tool calls (a
+      shell result is an error when its exit code is not 0). Each agent's own bookkeeping is not streamed: Claude
+      Code's file history, titles, request shapes and meta messages; Codex's session and turn context, developer
+      instructions, the environment and AGENTS.md messages it adds, and the UI copies of its events.
     - **What is redacted**, before anything leaves the machine or is written to disk, in every text, tool input and
       tool output (keys included): the session token (and the token a resume reissues), the machine token, any collie
       token by its shape (`cms_…`, `cm_…`, matched anywhere, even glued to other characters: a resumed session's
