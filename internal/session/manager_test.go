@@ -209,8 +209,15 @@ else
   fi
   printf '%s\n' $servers | sort -u | grep -v '^$' > "$out/mcp_servers"
   if [ -z "$no_shell" ]; then echo shell > "$out/tools"; else : > "$out/tools"; fi
+  rollout="$CODEX_HOME/sessions/2026/11/26/rollout-2026-11-26T10-00-00-t1.jsonl"
   if [ -n "$CODEX_HOME" ] && [ "$2" != resume ]; then
-    mkdir -p "$CODEX_HOME/sessions/2026/11/26"; echo '{}' > "$CODEX_HOME/sessions/2026/11/26/rollout-2026-11-26T10-00-00-t1.jsonl"
+    mkdir -p "$CODEX_HOME/sessions/2026/11/26"; echo '{}' > "$rollout"
+  fi
+  # FAKE_ROLLOUT writes the rollout as codex does: an assistant message naming the run (first or resumed), appended
+  # by codex exec resume to the same file.
+  if [ -n "$FAKE_ROLLOUT" ] && [ -n "$CODEX_HOME" ]; then
+    run=first; [ "$2" = resume ] && run=resumed
+    printf '{"timestamp":"2026-12-01T17:00:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"%s run"}]}}\n' "$run" >> "$rollout"
   fi
   echo '{"type":"thread.started","thread_id":"t1"}'
   echo '{"type":"turn.completed","usage":{"input_tokens":1200,"cached_input_tokens":200,"output_tokens":300}}'
@@ -1517,7 +1524,7 @@ func suspend(t *testing.T, m *Manager, s dispatch.Session, ready func() bool) {
 // restart is a new collie-agent run on the same sessions directory: it resumes what the last one left and waits for it.
 func restart(t *testing.T, old *Manager, api *fakeAPI) (*Manager, *adopter, map[int64][]string) {
 	t.Helper()
-	m := &Manager{API: api, Dir: old.Dir, MaxConcurrency: 2, RemoteControl: old.RemoteControl, KillGrace: 200 * time.Millisecond, RetryWait: time.Millisecond,
+	m := &Manager{API: old.API, Dir: old.Dir, MaxConcurrency: 2, RemoteControl: old.RemoteControl, KillGrace: 200 * time.Millisecond, RetryWait: time.Millisecond,
 		AnswerSettle: 10 * time.Millisecond, AnswerKeyGap: 10 * time.Millisecond, ResumeURLWait: 5 * time.Second}
 	ad := &adopter{}
 	var mu sync.Mutex

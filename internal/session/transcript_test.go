@@ -63,3 +63,42 @@ func TestClaudeSessionShipsItsTranscriptRedacted(t *testing.T) {
 		}
 	}
 }
+
+func TestACodexSessionShipsItsRolloutAcrossAResume(t *testing.T) {
+	m, api, repo, _ := env(t)
+	sapi := &shippingAPI{fakeAPI: api}
+	m.API = sapi
+	t.Setenv("FAKE_ROLLOUT", "1")
+	suspend(t, m, session(55, "codex", repo, "auto"), func() bool {
+		sapi.mu.Lock()
+		defer sapi.mu.Unlock()
+		for _, e := range sapi.events {
+			if e["text"] == "first run" {
+				return true
+			}
+		}
+		return false
+	})
+	restart(t, m, api)
+
+	sapi.mu.Lock()
+	defer sapi.mu.Unlock()
+	var got []string
+	for _, e := range sapi.events {
+		switch e["type"] {
+		case "lifecycle":
+			got = append(got, "lifecycle:"+e["state"].(string))
+		case "assistant_message":
+			got = append(got, e["text"].(string))
+		}
+	}
+	want := "lifecycle:started|first run|lifecycle:suspended|lifecycle:resumed|resumed run|lifecycle:finished"
+	if strings.Join(got, "|") != want {
+		t.Fatalf("shipped %v, want %s", got, want)
+	}
+	for i, seq := range sapi.seqs {
+		if seq != int64(i+1) {
+			t.Fatalf("seqs %v", sapi.seqs)
+		}
+	}
+}
