@@ -175,7 +175,11 @@ instead.
     default branch (see **Sessions** below), **with shell, file reads and writes** and collie's MCP, under the
     binding's permission mode, on the binding's `loop` agent (or its `code` agent when it names none). It runs
     headless, with no Remote Control, so it ends when its run is done (Claude Code `-p`, with collie's MCP tools
-    allowed; Codex `exec` under the binding's sandbox). Its prompt is collie's codebase loop prompt
+    allowed; Codex `exec` under the binding's sandbox), from the default branch collie names in `default_branch`
+    (fetched from `origin`, whatever the clone's `origin/HEAD` says). Headless, nothing can answer a permission
+    prompt: what the mode would ask you about is refused. With `auto` on a Claude Code without auto mode, which falls
+    back to `acceptEdits`, that includes shell commands: allow the scripts the loop runs with a permission rule in your
+    Claude Code settings, or bind the codebase with `full`. Its prompt is collie's codebase loop prompt
     (`LOOP_PROMPT_CODEBASE`): it reads the files and runs the scripts its instructions ask for, never claims tasks,
     and commits, pushes or opens pull requests only when its instructions say so. Its worktree and branch are
     removed when the run ends. A loop binding (no folder) declines it.

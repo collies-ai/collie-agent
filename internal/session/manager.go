@@ -544,7 +544,12 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 			}
 		} else {
 			branch := fmt.Sprintf("collie/session-%d", s.ID)
-			if err := addWorktree(ctx, s.Binding.Folder, dir, worktree, branch); err != nil {
+			// A codebase loop starts from the default branch collie names; a build from the one the repo knows.
+			base := ""
+			if bindings.CodebaseLoop(s.Dispatch.Purpose, s.Dispatch.LoopWorkspace) {
+				base = s.Dispatch.DefaultBranch
+			}
+			if err := addWorktree(ctx, s.Binding.Folder, dir, worktree, branch, base); err != nil {
 				return fail(fmt.Errorf("creating the worktree: %w", err))
 			}
 		}

@@ -608,7 +608,7 @@ func TestStaleWorktreesAreCleanedAtStartup(t *testing.T) {
 	m, _, repo, _ := env(t)
 	// What a kill -9 leaves: a session directory with a registered worktree and its branch.
 	stale := filepath.Join(m.Dir, "77")
-	if err := addWorktree(context.Background(), repo, stale, WorktreePath(repo, 77), "collie/session-77"); err != nil {
+	if err := addWorktree(context.Background(), repo, stale, WorktreePath(repo, 77), "collie/session-77", ""); err != nil {
 		t.Fatal(err)
 	}
 	// And a directory with no metadata at all.
@@ -752,6 +752,39 @@ func TestASessionStartsFromTheDefaultBranchNotTheCheckout(t *testing.T) {
 	}
 }
 
+// A codebase loop starts from the default branch collie names, even when the clone's origin/HEAD still points at an
+// older one (a renamed default branch); a name that is not a branch fails before anything runs.
+func TestACodebaseLoopStartsFromTheDefaultBranchCollieNames(t *testing.T) {
+	m, api, repo, out := env(t)
+	gitRun(t, repo, "checkout", "-q", "-b", "trunk")
+	gitRun(t, repo, "commit", "-q", "--allow-empty", "-m", "trunk only")
+	gitRun(t, repo, "push", "-q", "origin", "trunk")
+	gitRun(t, repo, "checkout", "-q", "main")
+	gitRun(t, repo, "branch", "-q", "-D", "trunk")
+	gitRun(t, repo, "update-ref", "-d", "refs/remotes/origin/trunk") // only origin has it: the session fetches it
+	s := codebaseLoopSession(94, "claude", repo, "auto")
+	s.Dispatch.DefaultBranch = "trunk" // origin/HEAD still says main
+	run(t, m, s)
+	if got := read(t, filepath.Join(out, "claude", "log")); got != "trunk only\nfirst" {
+		t.Errorf("the codebase loop's history is %q, want trunk's", got)
+	}
+
+	_ = os.RemoveAll(filepath.Join(out, "claude"))
+	bad := codebaseLoopSession(95, "claude", repo, "auto")
+	bad.Dispatch.DefaultBranch = "--upload-pack=x"
+	run(t, m, bad)
+	if _, err := os.Stat(filepath.Join(out, "claude")); !os.IsNotExist(err) {
+		t.Error("the agent ran on a default branch that is not a branch name")
+	}
+	if _, finished := api.snapshot(); len(finished) != 2 || finished[1] != -1 {
+		t.Errorf("finished = %v", finished)
+	}
+	// A build still goes by origin/HEAD.
+	if base, err := namedBase(context.Background(), repo, ""); err != nil || base != "origin/main" {
+		t.Errorf("namedBase without a name = %q, %v; want origin/main", base, err)
+	}
+}
+
 func TestNoDefaultBranchFailsClearly(t *testing.T) {
 	m, api, repo, out := env(t)
 	gitRun(t, repo, "remote", "remove", "origin")
@@ -762,7 +795,7 @@ func TestNoDefaultBranchFailsClearly(t *testing.T) {
 	if _, finished := api.snapshot(); len(finished) != 1 || finished[0] != -1 {
 		t.Errorf("finished = %v", finished)
 	}
-	if err := addWorktree(context.Background(), repo, t.TempDir(), WorktreePath(repo, 1), "collie/x"); err == nil || !strings.Contains(err.Error(), "default branch") {
+	if err := addWorktree(context.Background(), repo, t.TempDir(), WorktreePath(repo, 1), "collie/x", ""); err == nil || !strings.Contains(err.Error(), "default branch") {
 		t.Errorf("addWorktree = %v, want a clear default-branch error", err)
 	}
 }
@@ -1124,7 +1157,7 @@ func TestABranchIsOwnedFromItsCreation(t *testing.T) {
 	if err := os.WriteFile(wt, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := addWorktree(context.Background(), repo, sessionDir, wt, "collie/session-91"); err == nil {
+	if err := addWorktree(context.Background(), repo, sessionDir, wt, "collie/session-91", ""); err == nil {
 		t.Fatal("addWorktree succeeded on a taken path")
 	}
 	if _, err := removeWorktree(context.Background(), sessionDir); err != nil {
@@ -1137,7 +1170,7 @@ func TestABranchIsOwnedFromItsCreation(t *testing.T) {
 		t.Error("cleanup touched a file that is not a worktree")
 	}
 	_ = os.Remove(wt)
-	if err := addWorktree(context.Background(), repo, sessionDir, wt, "collie/session-91"); err != nil {
+	if err := addWorktree(context.Background(), repo, sessionDir, wt, "collie/session-91", ""); err != nil {
 		t.Errorf("the same session cannot run again: %v", err)
 	}
 }
@@ -1153,7 +1186,7 @@ func TestAStopAfterTheBranchIsCreatedDoesNotOrphanIt(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	sessionDir := filepath.Join(m.Dir, "92")
 	errc := make(chan error, 1)
-	go func() { errc <- addWorktree(ctx, repo, sessionDir, WorktreePath(repo, 92), "collie/session-92") }()
+	go func() { errc <- addWorktree(ctx, repo, sessionDir, WorktreePath(repo, 92), "collie/session-92", "") }()
 	waitUntil(t, "git to run the hook", func() bool { _, err := os.Stat(marker); return err == nil })
 	cancel()
 	if err := <-errc; err == nil {
@@ -1237,7 +1270,7 @@ func TestRemovingAWorktreeStopsTheProcessesLeftInIt(t *testing.T) {
 	t.Cleanup(func() { ProcessGrace = grace })
 	dir := filepath.Join(m.Dir, "87")
 	wt := WorktreePath(repo, 87)
-	if err := addWorktree(context.Background(), repo, dir, wt, "collie/session-87"); err != nil {
+	if err := addWorktree(context.Background(), repo, dir, wt, "collie/session-87", ""); err != nil {
 		t.Fatal(err)
 	}
 	sub := filepath.Join(wt, "web")
@@ -2172,7 +2205,7 @@ func TestACodebaseLoopLeftByACrashIsNotResumed(t *testing.T) {
 	dir := filepath.Join(m.Dir, "93")
 	s := codebaseLoopSession(93, "claude", repo, "auto")
 	wt := WorktreePath(repo, 93)
-	if err := addWorktree(context.Background(), repo, dir, wt, "collie/session-93"); err != nil {
+	if err := addWorktree(context.Background(), repo, dir, wt, "collie/session-93", ""); err != nil {
 		t.Fatal(err)
 	}
 	_ = updateMeta(dir, func(r *worktreeMeta) {

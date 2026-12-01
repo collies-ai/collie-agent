@@ -392,7 +392,10 @@ func claudeCoordinator(l Launch, mcpPath, settingsPath string, env []string) Com
 // terminal and no Remote Control), so it exits when its run is done instead of idling until the idle timeout, and it
 // streams JSON events whose final result carries the session's usage (Observe). Unlike the coordinator it is not
 // isolated: it loads the person's settings like a build, keeps every built-in tool (shell, file reads and writes) and
-// runs under the binding's permission mode. collie's MCP is the only MCP server, its tools allowed (mcp__collie), so
+// runs under the binding's permission mode: full skips every prompt, plan only plans, and auto is Claude's auto mode,
+// or acceptEdits on a claude without it (claudeMode). Headless, nothing can answer a prompt: what that mode would ask
+// a person about (a shell command under acceptEdits) is refused, unless the person's settings allow it with a
+// permission rule. collie's MCP is the only MCP server, its tools allowed (mcp__collie), so
 // they never wait on a prompt nobody can answer. A loop session is never resumed: no --resume.
 func claudeHeadless(l Launch, mode, mcpPath, settingsPath string, env []string) Command {
 	var args []string
