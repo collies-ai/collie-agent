@@ -122,7 +122,8 @@ func (f *fakeAPI) snapshot() ([]string, []int) {
 // fakeCLI is a shell script standing in for an agent CLI. It records what it got into $FAKE_OUT/<name>/. As claude it
 // insists on a terminal, asks the trust question (as Claude Code 2.1 does: "No, exit" selected, spaces drawn as cursor
 // moves, and Enter alone exits; FAKE_TRUST=old asks it as older versions did, "Yes, proceed" selected), touches its hooks' files and shows the Remote Control link as a
-// terminal hyperlink; with FAKE_IDLE it then goes idle and waits to be told to /exit. As codex it prints --json events
+// terminal hyperlink; with FAKE_IDLE it then goes idle (once the file FAKE_BUSY_UNTIL names exists, when set: busy
+// until then) and waits to be told to /exit. As codex it prints --json events
 // with usage.
 const fakeCLI = `#!/bin/sh
 name=$(basename "$0")
@@ -180,6 +181,10 @@ if [ "$name" = claude ]; then
     if [ -n "$FAKE_LATE_TRUST" ]; then
       echo "The model wrote: Do you trust the files in this folder?"
       echo "1. Yes, proceed"
+    fi
+    if [ -n "$FAKE_BUSY_UNTIL" ]; then
+      while [ ! -e "$FAKE_BUSY_UNTIL" ]; do sleep 0.05; done
+      touch "$sdir/activity"
     fi
     touch "$sdir/idle"
     read -r cmd

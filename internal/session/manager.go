@@ -82,6 +82,9 @@ type Manager struct {
 	// gets to exit after its exit command is typed (default 30 seconds) before it is stopped.
 	IdleTimeout time.Duration
 	IdlePoll    time.Duration
+	// DoneQuiet is how long an interactive agent whose hooks never ran must write nothing before a session collie marked
+	// done (MarkDone) is taken for idle. Default 30 seconds.
+	DoneQuiet time.Duration
 	// Setup is the local config's session_setup: a command per purpose run in the worktree before the agent starts.
 	Setup map[string]string
 	// PhoneNotifications lets Claude Code sessions push to the person's phone (settings phone_notifications).
@@ -103,6 +106,7 @@ type Manager struct {
 
 	mu         sync.Mutex
 	running    map[int64]bool // session id → whether it counts against MaxConcurrency
+	done       map[int64]bool // running sessions collie said have nothing left to do (MarkDone)
 	onRevoked  func(error)
 	isRevoked  bool
 	resumeNote ResumeNote
@@ -433,6 +437,7 @@ func (m *Manager) launch(id int64, done func(), f func()) {
 		defer func() {
 			m.mu.Lock()
 			delete(m.running, id)
+			delete(m.done, id)
 			m.mu.Unlock()
 			if done != nil {
 				done()
@@ -818,10 +823,15 @@ loop:
 			waitErr = errors.New("stopped")
 			break loop
 		case <-tick:
-			if !m.idle(dir, started, time.Unix(0, lastOutput.Load())) {
+			done := m.isDone(s.ID)
+			if !m.idle(dir, started, time.Unix(0, lastOutput.Load()), done) {
 				continue
 			}
-			m.logf("session %d: the agent has been idle for %v, ending it", s.ID, m.idleTimeout())
+			if done {
+				m.logf("session %d: collie says it has nothing left to do and the agent is idle, ending it", s.ID)
+			} else {
+				m.logf("session %d: the agent has been idle for %v, ending it", s.ID, m.idleTimeout())
+			}
 			waitErr = m.end(cmd, tty, spec.ExitInput, waited)
 			break loop
 		}
@@ -938,13 +948,53 @@ func (m *Manager) idleTimeout() time.Duration {
 // Its hooks touch the activity file when it works and the idle file when it stops: it is idle when the last touch was
 // the idle file, that long ago. An agent whose hooks never ran (hooks disabled in its settings) is judged by its
 // output instead: idle once it wrote nothing for that long.
-func (m *Manager) idle(dir string, started, lastOutput time.Time) bool {
+//
+// A session collie marked done (MarkDone) does not wait for the timeout: it is idle as soon as the last touch is the
+// idle file, so work after the mark (a person typing over Remote Control touches the activity file) keeps it running
+// until the agent stops again. Without hooks it is idle once the agent wrote nothing for DoneQuiet.
+func (m *Manager) idle(dir string, started, lastOutput time.Time, done bool) bool {
 	timeout := m.idleTimeout()
 	act, idle := mtime(filepath.Join(dir, ActivityFile)), mtime(filepath.Join(dir, IdleFile))
 	if act.IsZero() && idle.IsZero() {
+		if done {
+			return time.Since(lastOutput) > m.doneQuiet()
+		}
 		return time.Since(started) > timeout && time.Since(lastOutput) > timeout
 	}
-	return !idle.IsZero() && !idle.Before(act) && time.Since(idle) > timeout
+	if done {
+		timeout = 0
+	}
+	return !idle.IsZero() && !idle.Before(act) && time.Since(idle) >= timeout
+}
+
+func (m *Manager) doneQuiet() time.Duration {
+	if m.DoneQuiet > 0 {
+		return m.DoneQuiet
+	}
+	return 30 * time.Second
+}
+
+// MarkDone records that collie says a running session has nothing left to do (the cable's session_done or the
+// heartbeat's done_session_ids): its interactive agent is ended as soon as it is idle instead of after the idle
+// timeout. A session that is not running here is ignored, and marking one twice changes nothing. Headless agents exit
+// on their own and are not affected.
+func (m *Manager) MarkDone(sessionID int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.running[sessionID]; !ok || m.done[sessionID] {
+		return
+	}
+	if m.done == nil {
+		m.done = map[int64]bool{}
+	}
+	m.done[sessionID] = true
+	m.logf("session %d: collie says it has nothing left to do; it ends once its agent is idle", sessionID)
+}
+
+func (m *Manager) isDone(id int64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.done[id]
 }
 
 func mtime(path string) time.Time {

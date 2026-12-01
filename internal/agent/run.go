@@ -71,7 +71,13 @@ type Remote interface {
 
 // Cable is the push channel (internal/cable.Client).
 type Cable interface {
-	Run(ctx context.Context, onSubscribed func(), onDispatch func(machine.Dispatch), onCodebasesChanged func(version string), onUpdateRequested func()) error
+	Run(ctx context.Context, onSubscribed func(), onDispatch func(machine.Dispatch), onCodebasesChanged func(version string), onUpdateRequested func(), onSessionDone func(sessionID int64)) error
+}
+
+// DoneMarker is what Sessions implements (session.Manager) to hear that collie says a session has nothing left to do:
+// its interactive agent is then ended as soon as it is idle instead of after the idle timeout.
+type DoneMarker interface {
+	MarkDone(sessionID int64)
 }
 
 // Runner is `collie-agent run` for one profile.
@@ -463,6 +469,9 @@ func (r *Runner) heartbeatLoop(ctx context.Context, bound chan struct{}) error {
 				st.Running = hb.Running
 			})
 			r.codebasesChanged(resp.CodebasesVersion, false)
+			for _, id := range resp.DoneSessionIDs {
+				r.markDone(id)
+			}
 			r.offerUpdate(ctx, resp.Update)
 			if r.Remote == nil {
 				markBound()
@@ -495,6 +504,14 @@ func (r *Runner) heartbeatLoop(ctx context.Context, bound chan struct{}) error {
 		if err := r.waitSignal(ctx, wait, r.beat); err != nil {
 			return nil
 		}
+	}
+}
+
+// markDone passes collie's "this session has nothing left to do" (the cable's session_done or the heartbeat's
+// done_session_ids) to the sessions, when they can act on it.
+func (r *Runner) markDone(sessionID int64) {
+	if dm, ok := r.Sessions.(DoneMarker); ok {
+		dm.MarkDone(sessionID)
 	}
 }
 
@@ -671,7 +688,7 @@ func (r *Runner) connectionLoop(ctx context.Context) error {
 			}, func(version string) { r.codebasesChanged(version, true) }, func() {
 				r.logger().Print("collie asks to update collie-agent: sending a heartbeat now")
 				r.signalBeat()
-			})
+			}, r.markDone)
 			stopCable()
 			if ctx.Err() != nil {
 				return nil
