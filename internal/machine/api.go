@@ -213,10 +213,21 @@ func (c *Client) SessionStarted(ctx context.Context, sessionID int64, sessionURL
 	return sessionError(c.do(ctx, http.MethodPost, fmt.Sprintf("/machine/v1/sessions/%d/events", sessionID), body, nil))
 }
 
-// SessionFinished reports that the agent process ended, with its exit code and, when known, its usage and the
-// review the agent answered with (a review session whose agent takes an output schema).
-func (c *Client) SessionFinished(ctx context.Context, sessionID int64, exitCode int, usage *Usage, review json.RawMessage) error {
+// FinishedReasonMax is the longest reason collie takes on a finished event.
+const FinishedReasonMax = 1000
+
+// SessionFinished reports that the agent process ended, with its exit code and, when known, its usage, the review the
+// agent answered with (a review session whose agent takes an output schema) and why it failed (reason, e.g. "collie
+// MCP unavailable in the session: needs auth"): collie fails the run the session left unfinished with it. A collie
+// that does not know reason ignores it.
+func (c *Client) SessionFinished(ctx context.Context, sessionID int64, exitCode int, usage *Usage, review json.RawMessage, reason string) error {
 	body := map[string]any{"event": "finished", "exit_code": exitCode}
+	if reason != "" {
+		if len(reason) > FinishedReasonMax {
+			reason = reason[:FinishedReasonMax]
+		}
+		body["reason"] = reason
+	}
 	if usage != nil {
 		body["usage"] = usage
 	}

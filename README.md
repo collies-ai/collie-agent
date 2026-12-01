@@ -144,7 +144,7 @@ instead.
       `--setting-sources ""` (none of your settings files: no hooks, plugins, permission rules or env of yours),
       `--settings` turning every hook off (`disableAllHooks`), `--tools "Read"` (no other built-in tool: shell,
       writes, web, subagents; they are also in `--disallowedTools`), `--strict-mcp-config` with only collie's server,
-      `--allowedTools` with `mcp__collie` and one Read rule, and `--permission-mode dontAsk` when the CLI has it. That
+      `--allowedTools` with `mcp__collie_agent` and one Read rule, and `--permission-mode dontAsk` when the CLI has it. That
       rule lets it read only `<claude config dir>/projects/*/<session id>/tool-results/**`: where Claude Code saves a
       collie tool result too long to show and hands the agent only its path. A Read anywhere else is refused. Your claude.ai login still
       works (it is not a setting; an `apiKeyHelper` in your settings is not used). It exits as soon as the run is
@@ -201,7 +201,15 @@ instead.
     `reviewer`; a coordinator or a loop targeted at the machine runs outside any repo, see **Coordinator** and **Loops** above) and the job reference appended in `<routine-fire-payload>`;
   - it reaches collie's MCP server with a short-lived session token (1 hour, renewed 10 minutes before it expires)
     passed only in the `COLLIE_SESSION_TOKEN` environment variable: Claude Code gets an MCP config that references
-    the variable, Codex `bearer_token_env_var`;
+    the variable, Codex `bearer_token_env_var`. The server is named `collie_agent` (its tools are
+    `mcp__collie_agent__*`), never `collie`: Claude Code remembers which MCP servers need a sign-in in
+    `~/.claude/mcp-needs-auth-cache.json`, by server name only and for every session of yours, and skips a server
+    marked there. Your own `collie` server (the one collie's setup gives you) waiting for a sign-in would otherwise
+    leave collie-agent's sessions without collie's tools; in Codex the name keeps `-c mcp_servers.collie_agent.*` apart
+    from a `[mcp_servers.collie]` of yours;
+  - a headless session (coordinator, loops) whose start event (`init`) says collie's server did not come up
+    (`needs-auth` or `failed`) is stopped right away, and its `finished` event tells collie why (`collie MCP
+    unavailable in the session: needs auth`): collie fails the run with that reason instead of a generic one;
   - the binding's permission mode (from collie, or from the local config: see below) maps to Claude Code / Codex as:
 
     | Mode | Claude Code `--permission-mode` | Codex `--sandbox` |
@@ -366,7 +374,7 @@ collie-agent talks to collie over HTTPS:
 - `POST /machine/v1/sessions/:id/token` (renew; 409 means the session is gone),
   `POST /machine/v1/sessions/:id/token/reissue` (a new token for a session resumed after a restart; 409 when collie no
   longer holds it) and `POST /machine/v1/sessions/:id/events` (`started` with the session URL, `finished` with the exit
-  code, `suspended`, `resumed` with the session URL, `resume_failed` with the reason).
+  code and, when collie-agent knows why the session failed, a `reason`, `suspended`, `resumed` with the session URL, `resume_failed` with the reason).
 
 The full contract is in collie's docs.
 

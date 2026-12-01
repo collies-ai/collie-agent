@@ -110,10 +110,21 @@ type Adapter interface {
 	HasTranscript(id string) bool
 }
 
+// MCPServerName is the name collie's MCP server gets in every session, for every agent: its tools are
+// mcp__collie_agent__*. It is not "collie" on purpose: Claude Code keeps a needs-auth cache keyed only by server name
+// (<config dir>/mcp-needs-auth-cache.json), shared by every session of the person, and skips a server whose name is
+// marked there. A person's own Claude Code often has a server named "collie" (collie's setup snippet); while it waits
+// for a sign-in, a session whose server had that name would start without collie's tools (collie goal #189). Codex
+// merges -c mcp_servers.<name>.* into a person's own [mcp_servers.<name>] of the same name. Prompts never name it.
+const MCPServerName = "collie_agent"
+
 // Observed is what the output told about the session so far.
 type Observed struct {
 	URL   string
 	Usage *machine.Usage
+	// MCPUnavailable is why collie's MCP server is not available in the session, when the output says so (a headless
+	// Claude session's init event): the session cannot do its job without it, so it is stopped and collie is told.
+	MCPUnavailable string
 	// Thread is the agent's own session id when its output tells it (codex's thread.started).
 	Thread string
 }
@@ -258,7 +269,7 @@ func claudeTrustKeys(lines []string) ([]string, bool) {
 // Command writes the MCP config and the hooks settings (0600, in the session dir) and builds the claude command line.
 func (Claude) Command(l Launch) (Command, error) {
 	mode := claudeMode(l.PermissionMode, l.Binary)
-	mcp := map[string]any{"mcpServers": map[string]any{"collie": map[string]any{
+	mcp := map[string]any{"mcpServers": map[string]any{MCPServerName: map[string]any{
 		"type":    "http",
 		"url":     l.MCPURL,
 		"headers": map[string]string{"Authorization": "Bearer ${" + l.TokenEnv + "}"},
@@ -359,7 +370,7 @@ var claudeCoordinatorSettings = map[string]any{"disableAllHooks": true}
 //     to a file under the session's tool-results dir and hands the agent only its path: without Read the coordinator
 //     could not see what it had to act on (collie goal #182). It is allowed only there (claudeToolResultsRule);
 //   - --strict-mcp-config with an MCP config holding only collie's server, the only tools it can call, allowed with
-//     the server rule mcp__collie; anything else that would ask, a Read anywhere else included, is refused (dontAsk
+//     the server rule mcp__collie_agent (MCPServerName); anything else that would ask, a Read anywhere else included, is refused (dontAsk
 //     where the CLI has it, -p's own refusal otherwise).
 //
 // A claude too old for these flags refuses to start, and the session ends with that exit code: it never runs with less
@@ -370,7 +381,7 @@ func claudeCoordinator(l Launch, mcpPath, settingsPath string, env []string) Com
 		args = append(args, "--session-id", l.AgentSession)
 	}
 	// Without a session id the tool-results dir cannot be named: no Read at all.
-	tools, allowed := "", "mcp__collie"
+	tools, allowed := "", "mcp__"+MCPServerName
 	if rule := claudeToolResultsRule(l.AgentSession); rule != "" {
 		tools, allowed = "Read", allowed+","+rule
 	}
@@ -395,7 +406,7 @@ func claudeCoordinator(l Launch, mcpPath, settingsPath string, env []string) Com
 // runs under the binding's permission mode: full skips every prompt, plan only plans, and auto is Claude's auto mode,
 // or acceptEdits on a claude without it (claudeMode). Headless, nothing can answer a prompt: what that mode would ask
 // a person about (a shell command under acceptEdits) is refused, unless the person's settings allow it with a
-// permission rule. collie's MCP is the only MCP server, its tools allowed (mcp__collie), so
+// permission rule. collie's MCP is the only MCP server, its tools allowed (mcp__collie_agent, MCPServerName), so
 // they never wait on a prompt nobody can answer. A loop session is never resumed: no --resume.
 func claudeHeadless(l Launch, mode, mcpPath, settingsPath string, env []string) Command {
 	var args []string
@@ -406,7 +417,7 @@ func claudeHeadless(l Launch, mode, mcpPath, settingsPath string, env []string) 
 		"--permission-mode", mode,
 		"--mcp-config", mcpPath, "--strict-mcp-config",
 		"--settings", settingsPath,
-		"--allowedTools", "mcp__collie",
+		"--allowedTools", "mcp__"+MCPServerName,
 		"--", l.Prompt,
 	)
 	return Command{Binary: "claude", Env: env, Args: args}
@@ -469,8 +480,15 @@ type claudeResult struct {
 // in a headless session, the usage its final result event reports. The interactive one never prints that event: it
 // reports its usage to collie itself.
 func (Claude) Observe(line string, o *Observed) {
+	trimmed := strings.TrimSpace(line)
+	if strings.HasPrefix(trimmed, "{") && strings.Contains(trimmed, `"subtype":"init"`) {
+		if reason := claudeMCPUnavailable(trimmed); reason != "" && o.MCPUnavailable == "" {
+			o.MCPUnavailable = reason
+		}
+		return
+	}
 	// The result event is one JSON object per line; its "type" key is not always first.
-	if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "{") && strings.Contains(trimmed, `"type":"result"`) {
+	if strings.HasPrefix(trimmed, "{") && strings.Contains(trimmed, `"type":"result"`) {
 		var r claudeResult
 		if json.Unmarshal([]byte(trimmed), &r) == nil && r.Type == "result" && r.Usage != nil {
 			o.Usage = &machine.Usage{
@@ -487,6 +505,41 @@ func (Claude) Observe(line string, o *Observed) {
 	if o.URL == "" {
 		o.URL = claudeURL.FindString(line)
 	}
+}
+
+// claudeInit is the part of a headless session's first stream-json event (type system, subtype init) that says how
+// each MCP server came up: connected, needs-auth, failed or pending.
+type claudeInit struct {
+	Type       string `json:"type"`
+	Subtype    string `json:"subtype"`
+	MCPServers []struct {
+		Name   string `json:"name"`
+		Status string `json:"status"`
+	} `json:"mcp_servers"`
+}
+
+// claudeMCPUnavailable reads an init event and says why collie's MCP server is not available in the session, or ""
+// when it is (or may still come up: pending) or the event does not list it. needs-auth is Claude Code skipping the server because its needs-auth
+// cache marks the name (collie goal #189); failed is a server it could not reach.
+func claudeMCPUnavailable(line string) string {
+	var e claudeInit
+	if json.Unmarshal([]byte(line), &e) != nil || e.Type != "system" || e.Subtype != "init" {
+		return ""
+	}
+	for _, s := range e.MCPServers {
+		if s.Name != MCPServerName {
+			continue
+		}
+		switch s.Status {
+		case "connected", "pending", "":
+			return ""
+		case "needs-auth":
+			return "collie MCP unavailable in the session: needs auth"
+		default:
+			return "collie MCP unavailable in the session: " + s.Status
+		}
+	}
+	return ""
 }
 
 // mainModel is the model of a result event's modelUsage that wrote the most output: a session also uses a small model
@@ -531,7 +584,7 @@ var codexSandbox = map[string]string{"auto": "workspace-write", "full": "danger-
 // codexCoordinatorIsolation keeps a coordinator session (its scratch dir is no repo: --skip-git-repo-check) away from
 // the person's own Codex setup and from anything but collie's MCP:
 //   - --ignore-user-config skips $CODEX_HOME/config.toml (their MCP servers, profiles, hooks, model settings); sign-in
-//     still comes from CODEX_HOME. collie's server is then the only MCP server (-c mcp_servers.collie);
+//     still comes from CODEX_HOME. collie's server is then the only MCP server (-c mcp_servers.collie_agent);
 //   - --ignore-rules skips their execpolicy rules;
 //   - --disable shell_tool removes the shell, the way to read local files. A codex that does not know it refuses to
 //     start, so the session never runs with a shell. The other tools that reach past collie (the newer exec shell,
@@ -594,8 +647,8 @@ func (Codex) Command(l Launch) (Command, error) {
 	args = append(args, network...)
 	args = append(args, review...)
 	args = append(args,
-		"-c", "mcp_servers.collie.url="+string(url),
-		"-c", "mcp_servers.collie.bearer_token_env_var="+string(env),
+		"-c", "mcp_servers."+MCPServerName+".url="+string(url),
+		"-c", "mcp_servers."+MCPServerName+".bearer_token_env_var="+string(env),
 	)
 	if l.Resume {
 		args = append(args, l.AgentSession)

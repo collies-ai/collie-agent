@@ -37,7 +37,8 @@ const TokenEnv = "COLLIE_SESSION_TOKEN"
 type API interface {
 	RenewSessionToken(ctx context.Context, sessionID int64) (time.Time, error)
 	SessionStarted(ctx context.Context, sessionID int64, sessionURL string) error
-	SessionFinished(ctx context.Context, sessionID int64, exitCode int, usage *machine.Usage, review json.RawMessage) error
+	// reason says why the session failed when collie-agent knows (collie's MCP was not available in it), or "".
+	SessionFinished(ctx context.Context, sessionID int64, exitCode int, usage *machine.Usage, review json.RawMessage, reason string) error
 	// Resuming after a restart: a new token for a session collie still holds, and the suspend/resume events.
 	ReissueSessionToken(ctx context.Context, sessionID int64) (*machine.Reissued, error)
 	SessionSuspended(ctx context.Context, sessionID int64) error
@@ -362,7 +363,7 @@ func (m *Manager) Start(ctx context.Context, s dispatch.Session, done func()) er
 		m.wg.Add(1)
 		go func() {
 			defer m.wg.Done()
-			m.report(ctx, s.ID, "finished", func(c context.Context) error { return m.API.SessionFinished(c, s.ID, -1, nil, nil) })
+			m.report(ctx, s.ID, "finished", func(c context.Context) error { return m.API.SessionFinished(c, s.ID, -1, nil, nil, "") })
 		}()
 	}
 	return err
@@ -456,7 +457,8 @@ func (m *Manager) run(ctx context.Context, s dispatch.Session, a Adapter, binary
 		<-sent
 	}()
 
-	exitCode, usage, suspend, err := m.execute(ctx, s, a, binary, dir, worktree, resume, emit)
+	exitCode, obs, suspend, err := m.execute(ctx, s, a, binary, dir, worktree, resume, emit)
+	usage, reason := obs.Usage, obs.MCPUnavailable
 	var ns notStarted
 	switch {
 	case resume != nil && errors.As(err, &ns) && ctx.Err() != nil:
@@ -480,8 +482,12 @@ func (m *Manager) run(ctx context.Context, s dispatch.Session, a Adapter, binary
 			m.logf("session %d: %v", s.ID, err)
 		}
 		review := m.readReview(s.ID, dir)
-		emit("finished", func(c context.Context) error { return m.API.SessionFinished(c, s.ID, exitCode, usage, review) })
-		m.logf("session %d finished with exit code %d", s.ID, exitCode)
+		emit("finished", func(c context.Context) error { return m.API.SessionFinished(c, s.ID, exitCode, usage, review, reason) })
+		if reason != "" {
+			m.logf("session %d finished with exit code %d: %s", s.ID, exitCode, reason)
+		} else {
+			m.logf("session %d finished with exit code %d", s.ID, exitCode)
+		}
 	}
 }
 
@@ -517,8 +523,8 @@ func (m *Manager) revokedNow() bool {
 // returns its exit code (-1 when it never ran or was killed), the usage its output reported and whether it was stopped
 // by a graceful shutdown with what it needs to be resumed (suspend). An error from before the agent started is a
 // notStarted. A resumed session (resume) runs again in its worktree, on the resume prompt.
-func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, binary, dir, worktree string, resume *worktreeMeta, emit func(string, func(context.Context) error)) (int, *machine.Usage, bool, error) {
-	fail := func(err error) (int, *machine.Usage, bool, error) { return -1, nil, false, notStarted{err} }
+func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, binary, dir, worktree string, resume *worktreeMeta, emit func(string, func(context.Context) error)) (int, Observed, bool, error) {
+	fail := func(err error) (int, Observed, bool, error) { return -1, Observed{}, false, notStarted{err} }
 	var agentSession, prompt string
 	payload := payloadText(s.Dispatch)
 	if resume == nil {
@@ -666,6 +672,9 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		obs        Observed
 		lastOutput atomic.Int64
 	)
+	// noMCP gets why collie's MCP is not available, once the output tells it: the session is stopped, since it cannot
+	// do its job (or even report it) without collie's tools.
+	noMCP := make(chan string, 1)
 	if resume != nil && resume.Usage != nil {
 		u := *resume.Usage // what the agent reported before it was suspended
 		obs.Usage = &u
@@ -686,8 +695,11 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 			if strings.TrimSpace(text) != "" {
 				fmt.Fprintln(logFile, text)
 			}
-			hadURL, hadThread := obs.URL != "", obs.Thread != ""
+			hadURL, hadThread, hadMCP := obs.URL != "", obs.Thread != "", obs.MCPUnavailable != ""
 			a.Observe(raw, &obs)
+			if !hadMCP && obs.MCPUnavailable != "" {
+				noMCP <- obs.MCPUnavailable
+			}
 			if !hadURL && obs.URL != "" {
 				url := obs.URL
 				m.logf("session %d: %s", s.ID, url)
@@ -756,6 +768,11 @@ loop:
 			break loop
 		case <-resumeWait:
 			resumed("")
+		case reason := <-noMCP:
+			m.logf("session %d: stopping the agent, %s", s.ID, reason)
+			m.stop(cmd, waited)
+			waitErr = errors.New("stopped")
+			break loop
 		case <-ctx.Done():
 			m.logf("session %d: stopping the agent (%v)", s.ID, ctx.Err())
 			m.stop(cmd, waited)
@@ -792,7 +809,7 @@ loop:
 		r, err := readMeta(dir)
 		suspend = err == nil && r.resumable() && a.HasTranscript(r.AgentSession)
 	}
-	return exitCode(cmd, waitErr), obs.Usage, suspend, nil
+	return exitCode(cmd, waitErr), obs, suspend, nil
 }
 
 // checkResumable checks that what a resume needs is still there: the worktree (a session worktree, still on the

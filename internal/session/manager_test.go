@@ -35,6 +35,7 @@ type fakeAPI struct {
 	finishErr []error       // returned by successive finished calls, then nil
 	usage     []*machine.Usage
 	reviews   []json.RawMessage
+	reasons   []string // reason of each finished event
 	// resuming
 	reissued     []int64
 	reissueErr   error
@@ -97,7 +98,7 @@ func (f *fakeAPI) SessionStarted(_ context.Context, _ int64, url string) error {
 	return nil
 }
 
-func (f *fakeAPI) SessionFinished(_ context.Context, _ int64, code int, usage *machine.Usage, review json.RawMessage) error {
+func (f *fakeAPI) SessionFinished(_ context.Context, _ int64, code int, usage *machine.Usage, review json.RawMessage, reason string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(f.finishErr) > 0 {
@@ -108,6 +109,7 @@ func (f *fakeAPI) SessionFinished(_ context.Context, _ int64, code int, usage *m
 	f.finished = append(f.finished, code)
 	f.usage = append(f.usage, usage)
 	f.reviews = append(f.reviews, review)
+	f.reasons = append(f.reasons, reason)
 	return nil
 }
 
@@ -133,7 +135,10 @@ printf '%s' "$COLLIE_MCP_URL" > "$out/mcp_url"
 git rev-parse --abbrev-ref HEAD > "$out/branch" 2>/dev/null
 git log --format=%s > "$out/log" 2>/dev/null
 if [ "$name" = claude ] && [ "$1" = --session-id ] && [ "$3" = -p ]; then
-  echo '{"type":"system","subtype":"init","session_id":"'"$2"'"}'
+  # FAKE_MCP_STATUS is how collie's server came up, as Claude Code's init event reports it: anything but connected,
+  # and the agent goes on without collie's tools (and would take a while to give up).
+  echo '{"type":"system","subtype":"init","session_id":"'"$2"'","mcp_servers":[{"name":"collie_agent","status":"'"${FAKE_MCP_STATUS:-connected}"'","source":"dynamic"}]}'
+  if [ "${FAKE_MCP_STATUS:-connected}" != connected ]; then sleep 30; touch "$out/went_on"; fi
   echo '{"type":"assistant","message":{"content":[{"type":"text","text":"planning"}]}}'
   echo '{"duration_ms":900,"session_id":"'"$2"'","type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":12,"cache_creation_input_tokens":3400,"cache_read_input_tokens":56000,"output_tokens":780},"modelUsage":{"claude-haiku-5-5":{"outputTokens":20},"claude-opus-5-5":{"outputTokens":760}}}'
   exit ${FAKE_EXIT:-0}
@@ -389,7 +394,7 @@ func TestTheMCPConfigReferencesTheTokenWithoutHoldingIt(t *testing.T) {
 	if err := json.Unmarshal(b, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	c := cfg.MCPServers["collie"]
+	c := cfg.MCPServers["collie_agent"]
 	if len(cfg.MCPServers) != 1 || c.Type != "http" || c.URL != "https://collie.test/p/x/mcp" || c.Headers["Authorization"] != "Bearer ${COLLIE_SESSION_TOKEN}" {
 		t.Errorf("mcp config = %s", b)
 	}
@@ -406,7 +411,7 @@ func TestCodexSessionNeverGoesThroughClaude(t *testing.T) {
 		t.Error("claude was invoked for a codex session")
 	}
 	args := strings.Join(strings.Split(read(t, filepath.Join(out, "codex", "args")), "\n"), " ")
-	for _, want := range []string{"exec", "--sandbox danger-full-access", `mcp_servers.collie.url="https://collie.test/p/collies/mcp"`, `mcp_servers.collie.bearer_token_env_var="COLLIE_SESSION_TOKEN"`, "--cd " + WorktreePath(repo, 7)} {
+	for _, want := range []string{"exec", "--sandbox danger-full-access", `mcp_servers.collie_agent.url="https://collie.test/p/collies/mcp"`, `mcp_servers.collie_agent.bearer_token_env_var="COLLIE_SESSION_TOKEN"`, "--cd " + WorktreePath(repo, 7)} {
 		if !strings.Contains(args, want) {
 			t.Errorf("codex args lack %q: %s", want, args)
 		}
@@ -1669,7 +1674,7 @@ func TestARestartResumesACodexSession(t *testing.T) {
 		t.Errorf("codex args = %q; want exec resume --json ... t1 <resume prompt>", args)
 	}
 	if !slices.Contains(args, `sandbox_mode="workspace-write"`) || !slices.Contains(args, "sandbox_workspace_write.network_access=true") ||
-		!slices.Contains(args, `mcp_servers.collie.bearer_token_env_var="COLLIE_SESSION_TOKEN"`) || slices.Contains(args, "--cd") {
+		!slices.Contains(args, `mcp_servers.collie_agent.bearer_token_env_var="COLLIE_SESSION_TOKEN"`) || slices.Contains(args, "--cd") {
 		t.Errorf("codex args = %q; want the same overrides as the first run", args)
 	}
 	if !slices.Equal(api.resumed, []string{""}) {
@@ -1850,8 +1855,8 @@ func TestACoordinatorSessionRunsHeadlessInAScratchDirWithOnlyCollieMCP(t *testin
 	}
 	allowed := strings.Split(argAfter(args, "--allowedTools"), ",")
 	wantRule := "Read(/" + filepath.Join(claudeConfigDir(), "projects", "*", sid, "tool-results") + "/**)"
-	if !slices.Equal(allowed, []string{"mcp__collie", wantRule}) {
-		t.Errorf("--allowedTools %q, want mcp__collie and %s", allowed, wantRule)
+	if !slices.Equal(allowed, []string{"mcp__collie_agent", wantRule}) {
+		t.Errorf("--allowedTools %q, want mcp__collie_agent and %s", allowed, wantRule)
 	}
 	// Isolated from the person's Claude Code setup: no settings files (no hooks, plugins or permission rules of theirs),
 	// every hook off.
@@ -2134,8 +2139,8 @@ func TestACodebaseLoopRunsHeadlessInAWorktreeWithShellAndFiles(t *testing.T) {
 			if got := argAfter(args, "--permission-mode"); got != want {
 				t.Errorf("--permission-mode %q, want the binding's %q", got, want)
 			}
-			if got := argAfter(args, "--allowedTools"); got != "mcp__collie" {
-				t.Errorf("--allowedTools %q, want mcp__collie", got)
+			if got := argAfter(args, "--allowedTools"); got != "mcp__collie_agent" {
+				t.Errorf("--allowedTools %q, want mcp__collie_agent", got)
 			}
 			for _, unwanted := range []string{"--tools", "--disallowedTools", "--setting-sources", "--remote-control", "dontAsk", "cms_secret"} {
 				if slices.Contains(args, unwanted) {
@@ -2265,7 +2270,7 @@ func TestACodexCoordinatorGetsOnlyCollieMCPAndNoShell(t *testing.T) {
 	}
 
 	run(t, m, coordinatorSession(74, "codex"))
-	if got := read(t, filepath.Join(out, "codex", "mcp_servers")); got != "collie" {
+	if got := read(t, filepath.Join(out, "codex", "mcp_servers")); got != "collie_agent" {
 		t.Errorf("coordinator MCP servers = %q, want only collie", got)
 	}
 	if got := read(t, filepath.Join(out, "codex", "tools")); got != "" {
@@ -2279,7 +2284,7 @@ func TestACodexCoordinatorGetsOnlyCollieMCPAndNoShell(t *testing.T) {
 	}
 
 	run(t, m, session(75, "codex", repo, "auto"))
-	if got := read(t, filepath.Join(out, "codex", "mcp_servers")); got != "collie\nnode_repl\nposthog" {
+	if got := read(t, filepath.Join(out, "codex", "mcp_servers")); got != "collie_agent\nnode_repl\nposthog" {
 		t.Errorf("build MCP servers = %q, want the person's servers too", got)
 	}
 	if got := read(t, filepath.Join(out, "codex", "tools")); got != "shell" {
@@ -2346,5 +2351,53 @@ func TestTheRealClaudeCoordinatorRunsNoHookAndHasNoTools(t *testing.T) {
 	}
 	if o.Usage == nil || o.Usage.OutputTokens == 0 {
 		t.Errorf("no usage from the result event (not signed in?): %+v\n%s", o.Usage, outb)
+	}
+}
+
+// collie goal #189: a headless session whose init event says collie's MCP server did not come up (Claude Code skipped
+// it: needs-auth, or could not reach it) cannot do its job. It is stopped right away instead of letting the model go
+// on without collie's tools, and the finished event tells collie why, so the run fails with that reason.
+func TestASessionWithoutCollieMCPStopsAndReportsWhy(t *testing.T) {
+	for _, tc := range []struct {
+		name, status, want string
+		session            func(repo string) dispatch.Session
+	}{
+		{"coordinator needs auth", "needs-auth", "collie MCP unavailable in the session: needs auth",
+			func(string) dispatch.Session { return coordinatorSession(91, "claude") }},
+		{"repoless loop failed", "failed", "collie MCP unavailable in the session: failed",
+			func(repo string) dispatch.Session { return loopSession(92, "claude", repo) }},
+		{"codebase loop needs auth", "needs-auth", "collie MCP unavailable in the session: needs auth",
+			func(repo string) dispatch.Session { return codebaseLoopSession(93, "claude", repo, "auto") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, api, repo, out := env(t)
+			t.Setenv("FAKE_MCP_STATUS", tc.status)
+			m.KillGrace = 100 * time.Millisecond
+			begin := time.Now()
+			run(t, m, tc.session(repo))
+			if took := time.Since(begin); took > 15*time.Second {
+				t.Errorf("the session took %v to end, want it stopped at its init event", took)
+			}
+			if _, err := os.Stat(filepath.Join(out, "claude", "went_on")); err == nil {
+				t.Error("the agent went on without collie's tools")
+			}
+			api.mu.Lock()
+			defer api.mu.Unlock()
+			if !slices.Equal(api.reasons, []string{tc.want}) {
+				t.Errorf("finished reasons %q, want %q", api.reasons, tc.want)
+			}
+		})
+	}
+}
+
+// With collie's MCP connected the session runs to its end and its finished event carries no reason.
+func TestASessionWithCollieMCPReportsNoReason(t *testing.T) {
+	m, api, _, _ := env(t)
+	t.Setenv("FAKE_MCP_STATUS", "connected")
+	run(t, m, coordinatorSession(94, "claude"))
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	if !slices.Equal(api.reasons, []string{""}) || !slices.Equal(api.finished, []int{0}) {
+		t.Errorf("finished %v with reasons %q, want exit 0 and no reason", api.finished, api.reasons)
 	}
 }
