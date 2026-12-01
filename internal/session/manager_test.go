@@ -1761,6 +1761,30 @@ func TestAResumeWithoutItsWorktreeFails(t *testing.T) {
 	}
 }
 
+// An agent works on a branch of its own (git checkout -b for its PR), and may delete the session's: a restart still
+// resumes it in its worktree, on the branch it left, and cleanup never deletes the agent's branch.
+func TestARestartResumesASessionOnTheAgentsOwnBranch(t *testing.T) {
+	m, api, repo, out := env(t)
+	suspend(t, m, session(58, "claude", repo, "auto"), func() bool { s, _ := api.snapshot(); return len(s) >= 2 })
+	wt := WorktreePath(repo, 58)
+	gitRun(t, wt, "checkout", "-q", "-b", "fix/agent-branch")
+	gitRun(t, repo, "branch", "-D", "collie/session-58")
+
+	_, _, notes := restart(t, m, api)
+	if len(api.resumeFailed) != 0 || len(api.resumed) != 1 {
+		t.Fatalf("resume_failed %q, resumed %q; want it resumed", api.resumeFailed, api.resumed)
+	}
+	if got := notes[58]; !slices.Equal(got, []string{"resuming", "resumed"}) {
+		t.Errorf("notes = %q", got)
+	}
+	if got := read(t, filepath.Join(out, "claude", "pwd")); got != wt {
+		t.Errorf("resumed in %s", got)
+	}
+	if b, _ := exec.Command("git", "-C", repo, "branch", "--list", "fix/agent-branch").Output(); len(strings.TrimSpace(string(b))) == 0 {
+		t.Error("cleanup deleted the agent's branch")
+	}
+}
+
 func TestAResumeWithoutTheTranscriptFails(t *testing.T) {
 	m, api, repo, _ := env(t)
 	suspend(t, m, session(57, "claude", repo, "auto"), func() bool { s, _ := api.snapshot(); return len(s) >= 2 })
