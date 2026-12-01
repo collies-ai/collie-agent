@@ -59,6 +59,7 @@ without retrying. To pair again, run `collie-agent pair --force`.
 | `roots add\|remove <folder>`, `roots list` | Manages the root folders. A running agent picks the change up within a minute. |
 | `status` | Pairing, last heartbeat, how dispatches arrive, the sessions restored at startup, roots, discovery, repos, bindings, last error and the service. |
 | `run` | Runs in the foreground: what the service runs. |
+| `update [--version vX.Y.Z]` | Installs the latest release (or that one) over this binary. A running service keeps the old version until `restart`. |
 | `version` | Prints the version. |
 
 ### The service
@@ -74,6 +75,32 @@ without retrying. To pair again, run `collie-agent pair --force`.
 The service gets the `PATH` of the shell that ran `service install`, so it finds the same agent CLIs you do.
 When collie-agent stops on purpose (the machine was revoked, or the profile is not paired) it exits cleanly and the
 service manager does not restart it.
+
+### Updating
+
+In collie, **Settings → Machines** shows when a machine runs an older collie-agent than the latest release, with an
+**Update** button for its owner. collie asks the agent in the heartbeat answer (and nudges it over the cable to send a
+heartbeat right away). The agent then:
+
+1. refuses, and changes nothing, while sessions that cannot be suspended are running (coordinator and loop sessions,
+   or sessions whose agent has not recorded its session yet): try again when they end;
+2. downloads `collie-agent_<os>_<arch>.tar.gz` and `checksums.txt` of exactly the requested tag, checks the SHA-256,
+   writes the binary next to the running one and checks that it prints the expected version;
+3. keeps the old binary as `collie-agent.prev` and renames the new one over it in one step;
+4. suspends its running sessions, as on a stop, and starts the new binary in the same process (same PID, arguments,
+   environment and profile), under launchd, systemd or a terminal alike. The new binary resumes the sessions.
+
+It reports each step to collie (`downloading`, `installed`, or `failed` with the reason: `download`, `checksum`,
+`not_writable`, `replace`, `version_check`, `sessions_running`). On a failure the old binary stays and keeps running,
+and that request is not retried: press Update again. Profiles share the binary: the first one to update downloads it,
+and another one asked for the same version only restarts on it.
+
+collie-agent tells collie it cannot update itself (and why) for a `dev` build, an OS other than macOS and Linux, a
+binary installed by Nix or Homebrew, and a binary in a folder it cannot write to (e.g. `/usr/local/bin` installed as
+root while the service runs as you). Update those by hand: the install command, or `collie-agent update` and
+`collie-agent restart`. To roll back, move `collie-agent.prev` over `collie-agent` and restart.
+`COLLIE_AGENT_RELEASES_URL` points both at another release server (default
+`https://github.com/collies-ai/collie-agent/releases`).
 
 ### A second instance: profiles
 
@@ -360,16 +387,19 @@ collie-agent talks to collie over HTTPS:
   `POST /oauth/token` with `grant_type=urn:ietf:params:oauth:grant-type:device_code` until collie answers
   `{machine_id, machine_token}`. It waits `interval` seconds between polls and 5 more after every `slow_down`.
 - `POST /machine/v1/heartbeat` with `Authorization: Bearer <machine_token>` and
-  `{version, os, max_concurrency, agents, running, roots_count}` every 30 seconds (backing off up to 5 minutes on
+  `{version, os, max_concurrency, agents, running, roots_count, self_update: {supported, reason}}` every 30 seconds (backing off up to 5 minutes on
   errors). `roots_count` is the number of root folders configured, always sent (0 when there are none), so collie can
   tell a machine with no roots from one whose roots hold no matching repo. A 401 means the machine was revoked or its
-  token is invalid. collie answers `{bindings_version, codebases_version}`.
+  token is invalid. collie answers `{bindings_version, codebases_version, update}`, where `update` is
+  `{id, version}` while its owner's update request is in progress (null otherwise).
+- `POST /machine/v1/updates/:id {status, error, from_version, to_version}`: the steps of a self-update (409 means it is
+  no longer the machine's current update).
 - `GET /machine/v1/codebases`,
   `PUT /machine/v1/inventory {repos: [{codebase_id, path, source, remote, alternatives: [{path, source, remote}]}]}`
   (`source` is `root`, `claude`, `codex` or `scan`; the keys after `path` are optional for collie),
   `GET /machine/v1/bindings`.
-- `wss://<server>/cable` (bearer token, `Origin: <server>`, `MachineChannel`: `dispatch` and
-  `{type: "codebases_changed", codebases_version}` messages), with `GET /machine/v1/dispatches?wait=25`
+- `wss://<server>/cable` (bearer token, `Origin: <server>`, `MachineChannel`: `dispatch`,
+  `{type: "codebases_changed", codebases_version}` and `{type: "update_requested", update_id, version}` messages), with `GET /machine/v1/dispatches?wait=25`
   as the fallback, and `POST /machine/v1/dispatches/:id/ack {accepted, reason}`.
 - `POST /machine/v1/sessions/:id/token` (renew; 409 means the session is gone),
   `POST /machine/v1/sessions/:id/token/reissue` (a new token for a session resumed after a restart; 409 when collie no

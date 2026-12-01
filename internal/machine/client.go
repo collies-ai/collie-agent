@@ -33,6 +33,21 @@ type Heartbeat struct {
 	// RootsCount is how many root folders are configured. Always sent (no omitempty): 0 means "no roots", while
 	// collie reads a missing value (an older agent) as unknown.
 	RootsCount int `json:"roots_count"`
+	// SelfUpdate says whether this binary can replace itself when collie asks (nil: not said, as an older agent).
+	SelfUpdate *SelfUpdate `json:"self_update,omitempty"`
+}
+
+// SelfUpdate is whether the agent can update itself, and why not.
+type SelfUpdate struct {
+	Supported bool   `json:"supported"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+// UpdateOffer is the update collie asks for: the release tag to install. It stays in every heartbeat answer while the
+// update is in progress; ID tells one request from the next.
+type UpdateOffer struct {
+	ID      int64  `json:"id"`
+	Version string `json:"version"`
 }
 
 // HeartbeatResponse is collie's answer: the bindings version, so the agent knows when to fetch its bindings again,
@@ -40,6 +55,8 @@ type Heartbeat struct {
 type HeartbeatResponse struct {
 	BindingsVersion  string
 	CodebasesVersion string
+	// Update is the collie-agent update the machine's owner asked for, nil when there is none.
+	Update *UpdateOffer
 }
 
 // VersionString turns a version as collie sends it (a number, a string or null) into a string, "" for none.
@@ -85,11 +102,16 @@ func (c *Client) Heartbeat(ctx context.Context, hb Heartbeat) (*HeartbeatRespons
 	var raw struct {
 		BindingsVersion  json.RawMessage `json:"bindings_version"`
 		CodebasesVersion json.RawMessage `json:"codebases_version"`
+		Update           *UpdateOffer    `json:"update"`
 	}
 	if err := c.do(ctx, http.MethodPost, "/machine/v1/heartbeat", hb, &raw); err != nil {
 		return nil, err
 	}
-	return &HeartbeatResponse{BindingsVersion: VersionString(raw.BindingsVersion), CodebasesVersion: VersionString(raw.CodebasesVersion)}, nil
+	resp := &HeartbeatResponse{BindingsVersion: VersionString(raw.BindingsVersion), CodebasesVersion: VersionString(raw.CodebasesVersion)}
+	if raw.Update != nil && raw.Update.ID > 0 && raw.Update.Version != "" {
+		resp.Update = raw.Update
+	}
+	return resp, nil
 }
 
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {

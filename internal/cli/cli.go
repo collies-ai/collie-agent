@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/collies-ai/collie-agent/internal/discovery"
 	"github.com/collies-ai/collie-agent/internal/machine"
 	"github.com/collies-ai/collie-agent/internal/pairing"
+	"github.com/collies-ai/collie-agent/internal/selfupdate"
 	"github.com/collies-ai/collie-agent/internal/service"
 	"github.com/collies-ai/collie-agent/internal/session"
 	"github.com/collies-ai/collie-agent/internal/version"
@@ -51,6 +53,7 @@ Usage:
   collie-agent roots add|remove <folder> | roots list
   collie-agent status
   collie-agent run
+  collie-agent update [--version vX.Y.Z]
   collie-agent version
 
 Every command takes --profile NAME (or $COLLIE_AGENT_PROFILE) to work on a separate
@@ -79,6 +82,12 @@ type App struct {
 	MachineAPI func(server, token string) agent.Heartbeater
 	// RunSleep, when set, replaces the heartbeat loop's sleep (tests).
 	RunSleep func(ctx context.Context, d time.Duration) error
+	// Argv is the process's command line (os.Args): `run` starts the updated binary with it after a self-update.
+	Argv []string
+	// Exec replaces the process with another program (syscall.Exec); tests replace it.
+	Exec func(argv0 string, argv, envv []string) error
+	// NewUpdater, when set, replaces the updater of the binary at exe (tests).
+	NewUpdater func(exe string) *selfupdate.Updater
 }
 
 // Main runs collie-agent with args and returns the exit code.
@@ -90,7 +99,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		Stdin: os.Stdin, IsTerminal: stdinIsTerminal,
 		Stdout: stdout, Stderr: stderr, Getenv: os.Getenv, GOOS: runtime.GOOS, Home: home, UID: os.Getuid(),
 		Commander: service.ExecCommander, Executable: os.Executable, OpenBrowser: browser.Open, Hostname: os.Hostname,
-		Context: ctx,
+		Context: ctx, Argv: os.Args, Exec: syscall.Exec,
 	}
 	return app.Run(args)
 }
@@ -138,6 +147,8 @@ func (a *App) Run(args []string) int {
 		return a.service(profile, append([]string{cmd}, cmdArgs...))
 	case "roots":
 		return a.roots(profile, cmdArgs)
+	case "update":
+		return a.update(profile, cmdArgs)
 	default:
 		fmt.Fprintf(a.Stderr, "collie-agent: unknown command %q\n\n%s", cmd, usage)
 		return exitUsage
@@ -349,11 +360,15 @@ func (a *App) run(p config.Profile, args []string) int {
 	if *asService {
 		stopped = exitOK
 	}
-	unlock, err := agent.Lock(p)
+	// The binary a self-update replaces and restarts on: resolved now, before anything can rename it.
+	exe := a.executable()
+	lockRelease, err := agent.Lock(p)
 	if err != nil {
 		logger.Print(err)
 		return exitError
 	}
+	var unlockOnce sync.Once
+	unlock := func() { unlockOnce.Do(lockRelease) }
 	defer unlock()
 	creds, err := p.LoadCredentials()
 	if errors.Is(err, config.ErrNotPaired) {
@@ -377,6 +392,11 @@ func (a *App) run(p config.Profile, args []string) int {
 	r := &agent.Runner{Profile: p, MachineID: creds.MachineID, API: api, Settings: settings, Log: logger, Sleep: a.RunSleep}
 	r.Discover = func(roots, sources []string) []discovery.Repo { return discovery.Discover(a.Home, sources, roots) }
 	r.ReloadSettings = p.LoadSettings
+	if exe != "" {
+		r.Updater = a.updater(exe)
+	} else {
+		r.Updater = unsupportedUpdater("the path of the running binary is unknown")
+	}
 	// The full machine API turns on discovery, bindings and dispatches; the cable is the push channel for them.
 	if remote, ok := api.(agent.Remote); ok {
 		r.Remote = remote
@@ -392,6 +412,21 @@ func (a *App) run(p config.Profile, args []string) int {
 	}
 	logger.Printf("collie-agent %s running as machine #%s with %s (profile %q, %d root folders, discovery %v)", version.Version, creds.MachineID, creds.Server, p.Name, len(settings.RootFolders), settings.DiscoverFrom())
 	if err := r.Loop(a.ctx()); err != nil {
+		if errors.Is(err, agent.ErrRestartForUpdate) {
+			// The sessions are suspended: start the new binary in this process, with the same PID, arguments,
+			// environment and profile, whether launchd, systemd or a terminal runs it. The profile's lock is released
+			// first (the new binary takes it again).
+			unlock()
+			argv := []string{exe, "run"}
+			if len(a.Argv) > 1 {
+				argv = append([]string{exe}, a.Argv[1:]...)
+			}
+			logger.Printf("starting %s", exe)
+			err := a.Exec(exe, argv, os.Environ())
+			// Only reached when exec failed: exit with an error so the service manager starts the new binary.
+			logger.Printf("could not start the updated collie-agent: %v", err)
+			return exitError
+		}
 		if errors.Is(err, machine.ErrRevoked) {
 			return stopped
 		}
@@ -709,4 +744,82 @@ func (a *App) roots(p config.Profile, args []string) int {
 		fmt.Fprintf(a.Stderr, "collie-agent: unknown roots command %q (add, remove or list)\n", args[0])
 		return exitUsage
 	}
+}
+
+// executable is the running binary's path with its symlinks resolved, "" when it cannot be told.
+func (a *App) executable() string {
+	if a.Executable == nil {
+		return ""
+	}
+	exe, err := a.Executable()
+	if err != nil {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	return exe
+}
+
+// updater replaces the binary at exe with a release (COLLIE_AGENT_RELEASES_URL points it at another release server).
+func (a *App) updater(exe string) *selfupdate.Updater {
+	if a.NewUpdater != nil {
+		return a.NewUpdater(exe)
+	}
+	return &selfupdate.Updater{Exe: exe, Current: version.Version, GOOS: a.GOOS, GOARCH: runtime.GOARCH, ReleasesURL: a.Getenv("COLLIE_AGENT_RELEASES_URL")}
+}
+
+// unsupportedUpdater tells collie this agent cannot update itself.
+type unsupportedUpdater string
+
+func (u unsupportedUpdater) Support() (bool, string) { return false, string(u) }
+func (u unsupportedUpdater) Install(context.Context, string) (selfupdate.Result, error) {
+	return selfupdate.Result{}, &selfupdate.Error{Reason: selfupdate.ReasonReplace, Err: errors.New(string(u))}
+}
+
+// update installs a release over this binary: the latest one, or --version. A running service keeps the old code until
+// it restarts (collie-agent restart).
+func (a *App) update(p config.Profile, args []string) int {
+	fs := a.newFlagSet("update")
+	tag := fs.String("version", "", "release tag to install, e.g. v0.16.0 (default: the latest release)")
+	if err := fs.Parse(args); err != nil {
+		return exitUsage
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(a.Stderr, "collie-agent update: unexpected argument %q\n", fs.Arg(0))
+		return exitUsage
+	}
+	exe := a.executable()
+	u := a.updater(exe)
+	if ok, reason := u.Support(); !ok {
+		return a.fail(fmt.Errorf("cannot update %s: %s", exe, reason))
+	}
+	want := *tag
+	if want == "" {
+		latest, err := u.Latest(a.ctx())
+		if err != nil {
+			return a.fail(err)
+		}
+		want = latest
+	}
+	if want == version.Version {
+		fmt.Fprintf(a.Stdout, "collie-agent %s is already the installed version.\n", want)
+		return exitOK
+	}
+	fmt.Fprintf(a.Stdout, "Updating collie-agent %s to %s (%s)...\n", version.Version, want, exe)
+	res, err := u.Install(a.ctx(), want)
+	if err != nil {
+		return a.fail(err)
+	}
+	if res.AlreadyInstalled {
+		fmt.Fprintf(a.Stdout, "%s already is collie-agent %s.\n", exe, want)
+	} else {
+		fmt.Fprintf(a.Stdout, "Installed collie-agent %s to %s (the previous binary is kept as %s.prev).\n", want, exe, exe)
+	}
+	restart := "collie-agent restart"
+	if !p.IsDefault() {
+		restart += " --profile " + p.Name
+	}
+	fmt.Fprintf(a.Stdout, "A running service keeps the old version until it restarts: %s\n", restart)
+	return exitOK
 }

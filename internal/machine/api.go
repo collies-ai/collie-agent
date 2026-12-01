@@ -300,3 +300,26 @@ func (c *Client) SessionResumeFailed(ctx context.Context, sessionID int64, reaso
 func (c *Client) sessionEvent(ctx context.Context, sessionID int64, body map[string]any) error {
 	return sessionError(c.do(ctx, http.MethodPost, fmt.Sprintf("/machine/v1/sessions/%d/events", sessionID), body, nil))
 }
+
+// ErrStaleUpdate means collie answered 409 to an update report: that update is no longer the machine's current one
+// (a newer request replaced it). Stop working on it.
+var ErrStaleUpdate = errors.New("collie says this update is no longer the machine's current one")
+
+// UpdateReport is one step of a self-update (POST /machine/v1/updates/:id): status downloading, installed or failed
+// (with Error, "<reason>: <what happened>").
+type UpdateReport struct {
+	Status      string `json:"status"`
+	Error       string `json:"error,omitempty"`
+	FromVersion string `json:"from_version"`
+	ToVersion   string `json:"to_version"`
+}
+
+// ReportUpdate tells collie how the update it asked for is going. A 409 is ErrStaleUpdate.
+func (c *Client) ReportUpdate(ctx context.Context, id int64, r UpdateReport) error {
+	err := c.do(ctx, http.MethodPost, "/machine/v1/updates/"+strconv.FormatInt(id, 10), r, nil)
+	var se *StatusError
+	if errors.As(err, &se) && se.Status == http.StatusConflict {
+		return ErrStaleUpdate
+	}
+	return err
+}
