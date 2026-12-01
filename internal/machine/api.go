@@ -67,6 +67,12 @@ type Dispatch struct {
 	Codebase    string          `json:"codebase"`
 	MCPURL      string          `json:"mcp_url"`
 	AckDeadline time.Time       `json:"ack_deadline"`
+	// LoopWorkspace says where a loop session runs (kind and purpose loop): "codebase" in a fresh checkout of the
+	// codebase's default branch, with shell and files; "repoless" or absent (an older collie) in a scratch dir with
+	// collie's MCP only. RepoFullName and DefaultBranch come with "codebase".
+	LoopWorkspace string `json:"loop_workspace,omitempty"`
+	RepoFullName  string `json:"repo_full_name,omitempty"`
+	DefaultBranch string `json:"default_branch,omitempty"`
 }
 
 // Ref is a dispatch's reference: collie sends it as a number (a goal or task id), older or hand-made messages as a

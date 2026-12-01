@@ -162,11 +162,17 @@ func (d *Dispatcher) Handle(ctx context.Context, m machine.Dispatch) error {
 
 	// The folder was checked when the bindings synced; check it again now, so a folder (or an ancestor) swapped for
 	// a symlink since then cannot send the session outside the root folders. The roots are pinned to where they
-	// resolved at sync: a redirected root no longer counts. The session gets the fresh path. A coordinator or loop
-	// session has no folder, even on a code binding: it runs in a scratch dir and touches no repo.
-	if bindings.RepolessPurpose(m.Purpose) {
+	// resolved at sync: a redirected root no longer counts. The session gets the fresh path. A coordinator or repoless
+	// loop session has no folder, even on a code binding: it runs in a scratch dir and touches no repo. A loop that
+	// targets a codebase runs in a checkout of the binding's folder, like a build: a binding without one (a loop
+	// binding) cannot take it.
+	switch {
+	case bindings.RepolessDispatch(m.Purpose, m.LoopWorkspace):
 		b.Folder = ""
-	} else {
+	case bindings.IsRepoless(b.Binding):
+		d.release(key)
+		return d.decline(ctx, key, m, "a loop that targets a codebase needs a code binding of that codebase, not a "+b.Purpose+" binding")
+	default:
 		folder, err := bindings.WithinPinned(b.Folder, d.allowedFolders())
 		if err != nil {
 			d.release(key)

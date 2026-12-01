@@ -580,8 +580,8 @@ func TestALoopRunsWithoutAFolderAndIsCapped(t *testing.T) {
 	}
 }
 
-// A loop targeted at a codebase comes to that codebase's code binding: it runs there on the binding's loop agent, or
-// on its code agent when it names none, and still without a folder.
+// A loop from a collie that sends no loop_workspace (or "repoless") can still come to a code binding: it runs there on
+// the binding's loop agent, or on its code agent when it names none, and without a folder.
 func TestACodeBindingTakesLoopsWithoutItsFolder(t *testing.T) {
 	api := &fakeAPI{}
 	sess := &fakeSessions{}
@@ -607,6 +607,44 @@ func TestACodeBindingTakesLoopsWithoutItsFolder(t *testing.T) {
 	}
 	if s := sess.started[1]; s.Agent != "codex" || s.Binding.Folder != "" {
 		t.Errorf("loop on a code binding with a loop agent: agent %q, folder %q", s.Agent, s.Binding.Folder)
+	}
+}
+
+// A loop whose loop_workspace is "codebase" (collie's goal #188) runs in a checkout of the code binding's folder, like
+// a build: it keeps the folder, checked against the root folders. A loop binding has no folder and declines it, and a
+// folder outside the root folders is refused the same way as for a build.
+func TestACodebaseLoopRunsInTheCodeBindingsFolder(t *testing.T) {
+	api := &fakeAPI{}
+	sess := &fakeSessions{}
+	d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 4}
+	root := setBindings(t, d, []bindings.Binding{binding(1, "/code/collie", 2), loopBinding(2), binding(3, "/etc", 2)})
+	ctx := context.Background()
+	codebaseLoop := func(id, runner int64) machine.Dispatch {
+		m := loopRun(id, runner)
+		m.Codebase, m.LoopWorkspace, m.RepoFullName, m.DefaultBranch = "collie", "codebase", "collies-ai/collie", "main"
+		return m
+	}
+
+	_ = d.Handle(ctx, codebaseLoop(1, 1))
+	_ = d.Handle(ctx, codebaseLoop(2, 2))
+	_ = d.Handle(ctx, codebaseLoop(3, 3))
+
+	if len(api.acks) != 3 || !api.acks[0].Accept || api.acks[1].Accept || api.acks[2].Accept {
+		t.Fatalf("acks = %+v", api.acks)
+	}
+	if r := api.acks[1].Reason; r != "a loop that targets a codebase needs a code binding of that codebase, not a loop binding" {
+		t.Errorf("codebase loop on a loop binding declined with %q", r)
+	}
+	if r := api.acks[2].Reason; !strings.HasPrefix(r, "binding refused by the machine:") {
+		t.Errorf("codebase loop outside the root folders declined with %q", r)
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if len(sess.started) != 1 {
+		t.Fatalf("started = %+v", sess.started)
+	}
+	if s := sess.started[0]; s.Agent != "claude" || s.Binding.Folder != filepath.Join(root, "collie") || s.Dispatch.LoopWorkspace != "codebase" {
+		t.Errorf("codebase loop: agent %q, folder %q, workspace %q", s.Agent, s.Binding.Folder, s.Dispatch.LoopWorkspace)
 	}
 }
 

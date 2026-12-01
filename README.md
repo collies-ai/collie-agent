@@ -161,17 +161,34 @@ instead.
   Coordinator sessions are never resumed after a restart: a stop reports them finished and collie runs the
   coordinator again. `session_setup` runs for them too, under the `coordinator` purpose, in the scratch dir.
 - **Loops.** A collie loop (a recurring job a person sets up: on a schedule or on a collie event) can run on this
-  machine. collie dispatches each run as `collie loop #<run>` (kind and purpose `loop`) either to a binding with the
-  purpose `loop` (a loop targeted at the machine: like the coordinator's, it has no codebase and no folder, needs no
-  root folders and ignores a pinned `folder`; it takes loops only) or to a codebase's `code` binding (a loop targeted
-  at that codebase: it runs on the binding's `loop` agent, or on its `code` agent when it names none). Either way
-  collie-agent runs it exactly like a coordinator session, see **Coordinator** above: in an empty scratch dir, never
-  in the repo, headless with no Remote Control, with collie's MCP tools only and isolated from your agent setup.
-  Its prompt is collie's loop prompt: it calls `get_loop_run`, reports with `report_loop_progress`, can create goals
-  (in planning) and store memories, never claims tasks, changes code or opens pull requests, and closes with
-  `finish_loop_run`. Unlike the coordinator, a loop run counts against the machine-wide `max_concurrency`. Loop
-  sessions are never resumed after a restart. `session_setup` runs for them under the `loop` purpose, in the scratch
-  dir. A coordinator, reviewer or other binding declines loops, and a loop binding declines everything else.
+  machine. collie dispatches each run as `collie loop #<run>` (kind and purpose `loop`), and its `loop_workspace` says
+  where the session runs:
+  - **A loop targeted at the machine** (`loop_workspace` `"repoless"`, or none from an older collie) goes to a binding
+    with the purpose `loop` (like the coordinator's, it has no codebase and no folder, needs no root folders and
+    ignores a pinned `folder`; it takes loops only). collie-agent runs it exactly like a coordinator session, see
+    **Coordinator** above: in an empty scratch dir, never in a repo, headless with no Remote Control, with collie's MCP
+    tools only and isolated from your agent setup: **no repo, no shell, no files**. Its prompt is collie's repoless
+    loop prompt (`LOOP_PROMPT_REPOLESS`): it can create goals (in planning) and store memories, and never claims tasks,
+    changes code or opens pull requests.
+  - **A loop targeted at a codebase** (`loop_workspace` `"codebase"`) goes to that codebase's `code` binding and runs
+    there like a build: in its own worktree of the binding's folder on a new `collie/session-<id>` branch from the
+    default branch (see **Sessions** below), **with shell, file reads and writes** and collie's MCP, under the
+    binding's permission mode, on the binding's `loop` agent (or its `code` agent when it names none). It runs
+    headless, with no Remote Control, so it ends when its run is done (Claude Code `-p`, with collie's MCP tools
+    allowed; Codex `exec` under the binding's sandbox), from the default branch collie names in `default_branch`
+    (fetched from `origin`, whatever the clone's `origin/HEAD` says). Headless, nothing can answer a permission
+    prompt: what the mode would ask you about is refused. With `auto` on a Claude Code without auto mode, which falls
+    back to `acceptEdits`, that includes shell commands: allow the scripts the loop runs with a permission rule in your
+    Claude Code settings, or bind the codebase with `full`. Its prompt is collie's codebase loop prompt
+    (`LOOP_PROMPT_CODEBASE`): it reads the files and runs the scripts its instructions ask for, never claims tasks,
+    and commits, pushes or opens pull requests only when its instructions say so. Its worktree and branch are
+    removed when the run ends. A loop binding (no folder) declines it.
+
+  Either way it calls `get_loop_run`, reports with `report_loop_progress` and closes with `finish_loop_run`. Unlike
+  the coordinator, a loop run counts against the machine-wide `max_concurrency`. Loop sessions are never resumed after
+  a restart: a stop reports them finished and removes their worktree, and the loop runs again on its next trigger.
+  `session_setup` runs for them under the `loop` purpose, in the scratch dir or the worktree. A coordinator, reviewer
+  or other binding declines loops, and a loop binding declines everything else.
 - **Sessions.** An accepted dispatch runs as one agent session:
   - a git worktree of the bound repo in `<repo>/.claude/worktrees/collie-session-<id>` (where Claude Code's own
     `--worktree` puts them; collie-agent adds `/.claude/worktrees/` to the repo's `.git/info/exclude` when it is not
@@ -181,7 +198,7 @@ instead.
     `git remote set-head origin --auto`). A `collie/session-<id>` branch that already exists is never reused or
     deleted;
   - the agent CLI runs there with collie's runner prompt for the binding's purpose (worker, `qa-browser` or
-    `reviewer`; a coordinator or loop session runs outside any repo, see **Coordinator** and **Loops** above) and the job reference appended in `<routine-fire-payload>`;
+    `reviewer`; a coordinator or a loop targeted at the machine runs outside any repo, see **Coordinator** and **Loops** above) and the job reference appended in `<routine-fire-payload>`;
   - it reaches collie's MCP server with a short-lived session token (1 hour, renewed 10 minutes before it expires)
     passed only in the `COLLIE_SESSION_TOKEN` environment variable: Claude Code gets an MCP config that references
     the variable, Codex `bearer_token_env_var`;
@@ -250,7 +267,7 @@ instead.
 ```
 
 `session_setup` runs a command in each session's worktree before its agent starts, by the dispatch's purpose (`code`,
-`research`, `reviewer`, `qa-browser`, `coordinator` and `loop`: their scratch dir), with `COLLIE_SESSION_ID`, `COLLIE_PURPOSE`, `COLLIE_PROJECT` and `COLLIE_CODEBASE`
+`research`, `reviewer`, `qa-browser`, `coordinator` and `loop`; a coordinator's or a machine loop's scratch dir), with `COLLIE_SESSION_ID`, `COLLIE_PURPOSE`, `COLLIE_PROJECT` and `COLLIE_CODEBASE`
 set: for example, a script of yours that gives the reviewer its own git and GitHub identity in that worktree. Its output
 goes to the session's log; if it fails (or runs past two minutes) the session stops before the agent starts. collie-agent
 knows nothing about what the command does.

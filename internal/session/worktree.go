@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/collies-ai/collie-agent/internal/bindings"
 	"github.com/collies-ai/collie-agent/internal/machine"
 )
 
@@ -41,10 +42,12 @@ type worktreeMeta struct {
 	Resumes int `json:"resumes,omitempty"`
 }
 
-// resumable reports whether the record has all a resume needs.
+// resumable reports whether the record has all a resume needs. A loop session is never resumed, even one that runs
+// in a worktree (a loop that targets a codebase): the loop runs again on its next trigger, so a shutdown ends it and
+// its worktree is removed.
 func (m worktreeMeta) resumable() bool {
-	return m.SessionID != 0 && m.Dispatch != nil && m.Agent != "" && m.AgentSession != "" && m.Repo != "" &&
-		m.Worktree != "" && m.Branch != ""
+	return m.SessionID != 0 && m.Dispatch != nil && m.Dispatch.Purpose != bindings.LoopPurpose && m.Agent != "" &&
+		m.AgentSession != "" && m.Repo != "" && m.Worktree != "" && m.Branch != ""
 }
 
 // readMeta reads a session's record.
@@ -158,6 +161,27 @@ func defaultBase(ctx context.Context, repo string) (string, error) {
 			return "", fmt.Errorf("cannot tell the default branch of %s: origin/HEAD is not set and origin did not say; run `git remote set-head origin <branch>` there", repo)
 		}
 	}
+	return fetchBase(ctx, repo, branch)
+}
+
+// namedBase is where a session's branch starts when collie names the default branch (a codebase loop's
+// default_branch): origin/<branch>, fetched first, whatever origin/HEAD says locally. A clone made before the default
+// branch was renamed keeps the old origin/HEAD; collie knows the current one. Empty means defaultBase.
+func namedBase(ctx context.Context, repo, branch string) (string, error) {
+	if branch == "" {
+		return defaultBase(ctx, repo)
+	}
+	if strings.HasPrefix(branch, "-") || strings.Contains(branch, ":") {
+		return "", fmt.Errorf("collie named %q as the default branch: not a branch name", branch)
+	}
+	if _, err := git(ctx, repo, "check-ref-format", "--branch", branch); err != nil {
+		return "", fmt.Errorf("collie named %q as the default branch: not a branch name", branch)
+	}
+	return fetchBase(ctx, repo, branch)
+}
+
+// fetchBase fetches origin's branch, best effort (offline it starts from the last fetch), and returns origin/<branch>.
+func fetchBase(ctx context.Context, repo, branch string) (string, error) {
 	fctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	_, _ = git(fctx, repo, "fetch", "--quiet", "origin", "+refs/heads/"+branch+":refs/remotes/origin/"+branch)
@@ -181,14 +205,15 @@ func remoteHead(out string) string {
 	return ""
 }
 
-// addWorktree creates wt as a worktree of repo on a new branch from the default branch, and records it in sessionDir
+// addWorktree creates wt as a worktree of repo on a new branch from the default branch (base when collie names it, see
+// namedBase; else defaultBase), and records it in sessionDir
 // so a sweep can remove it if collie-agent dies. A branch that already exists is an error, never reused or deleted;
 // so is a taken path.
 //
 // The branch is created on its own first (`git branch` refuses one that exists, atomically) and recorded as the
 // session's right away, so cleanup deletes it whatever happens to the checkout after: a stop, a failing hook. That
 // step runs on its own short context, so a stop cannot leave a branch created but not recorded.
-func addWorktree(ctx context.Context, repo, sessionDir, wt, branch string) error {
+func addWorktree(ctx context.Context, repo, sessionDir, wt, branch, base string) error {
 	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
 		return err
 	}
@@ -196,7 +221,7 @@ func addWorktree(ctx context.Context, repo, sessionDir, wt, branch string) error
 	if err := updateMeta(sessionDir, func(m *worktreeMeta) { m.Repo, m.Worktree, m.Branch = repo, wt, "" }); err != nil {
 		return err
 	}
-	base, err := defaultBase(ctx, repo)
+	base, err := namedBase(ctx, repo, base)
 	if err != nil {
 		return err
 	}

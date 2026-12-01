@@ -50,10 +50,26 @@ const CoordinatorPurpose = "coordinator"
 // instead, and still runs without a repo.
 const LoopPurpose = "loop"
 
-// RepolessPurpose reports whether sessions of this purpose run outside any repo, in a scratch dir of their own, with
-// collie's MCP only: the coordinator and loops (collie's Runner::REPOLESS_PURPOSES).
+// RepolessPurpose reports whether bindings of this purpose are project-level, with no codebase and no folder: the
+// coordinator and loops (collie's Runner::REPOLESS_PURPOSES). Their sessions run outside any repo. A loop that targets
+// a codebase comes through that codebase's code binding instead and runs in a checkout (RepolessDispatch).
 func RepolessPurpose(purpose string) bool {
 	return purpose == CoordinatorPurpose || purpose == LoopPurpose
+}
+
+// CodebaseWorkspace is the loop_workspace of a loop dispatch whose loop targets a codebase: its session runs in a
+// checkout of the binding's folder, like a build. Any other value, or none, is a repoless loop.
+const CodebaseWorkspace = "codebase"
+
+// RepolessDispatch reports whether a dispatch's session runs outside any repo: a coordinator, or a loop whose
+// loop_workspace is not "codebase" (a loop that targets a machine, or one from a collie that does not send it).
+func RepolessDispatch(purpose, loopWorkspace string) bool {
+	return purpose == CoordinatorPurpose || (purpose == LoopPurpose && loopWorkspace != CodebaseWorkspace)
+}
+
+// CodebaseLoop reports whether a dispatch is a loop run in a checkout of its codebase (loop_workspace "codebase").
+func CodebaseLoop(purpose, loopWorkspace string) bool {
+	return purpose == LoopPurpose && loopWorkspace == CodebaseWorkspace
 }
 
 // IsRepoless reports whether the binding is project-level, with no codebase and no folder: a coordinator or a loop

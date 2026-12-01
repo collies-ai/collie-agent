@@ -11,7 +11,7 @@ import (
 )
 
 // The fixed prompts, copied word for word from collie's Runner::WORKER_PROMPT, QA_PROMPT, REVIEWER_PROMPT,
-// COORDINATOR_PROMPT and LOOP_PROMPT (jfromaniello/collie, app/models/runner.rb). The prompt lives on the machine: collie only ever
+// COORDINATOR_PROMPT, LOOP_PROMPT_REPOLESS and LOOP_PROMPT_CODEBASE (jfromaniello/collie, app/models/runner.rb). The prompt lives on the machine: collie only ever
 // sends a job reference. Keep them in sync with collie when they change.
 var (
 	//go:embed prompts/worker.txt
@@ -22,8 +22,10 @@ var (
 	reviewerPrompt string
 	//go:embed prompts/coordinator.txt
 	coordinatorPrompt string
-	//go:embed prompts/loop.txt
-	loopPrompt string
+	//go:embed prompts/loop_repoless.txt
+	loopRepolessPrompt string
+	//go:embed prompts/loop_codebase.txt
+	loopCodebasePrompt string
 	// resumePrompt is what a session resumed after a restart is told: continue, once collie confirms the work is
 	// still its own.
 	//go:embed prompts/resume.txt
@@ -34,9 +36,10 @@ var (
 )
 
 // PromptFor returns the fixed prompt for a purpose (code and research share the worker prompt, which handles
-// "collie work_goal" and "collie research"), followed by the job reference in the <routine-fire-payload> block the
+// "collie work_goal" and "collie research"; a loop's prompt goes by its loop_workspace, as collie's Runner.loop_prompt
+// does: absent or unknown is repoless), followed by the job reference in the <routine-fire-payload> block the
 // prompt waits for.
-func PromptFor(purpose, payload string) string {
+func PromptFor(purpose, loopWorkspace, payload string) string {
 	var p string
 	switch purpose {
 	case "qa-browser":
@@ -46,7 +49,10 @@ func PromptFor(purpose, payload string) string {
 	case bindings.CoordinatorPurpose:
 		p = coordinatorPrompt
 	case bindings.LoopPurpose:
-		p = loopPrompt
+		p = loopRepolessPrompt
+		if bindings.CodebaseLoop(purpose, loopWorkspace) {
+			p = loopCodebasePrompt
+		}
 	default:
 		p = workerPrompt
 	}
