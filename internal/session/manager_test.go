@@ -1522,7 +1522,7 @@ func suspend(t *testing.T, m *Manager, s dispatch.Session, ready func() bool) {
 // restart is a new collie-agent run on the same sessions directory: it resumes what the last one left and waits for it.
 func restart(t *testing.T, old *Manager, api *fakeAPI) (*Manager, *adopter, map[int64][]string) {
 	t.Helper()
-	m := &Manager{API: api, Dir: old.Dir, MaxConcurrency: 2, RemoteControl: old.RemoteControl, KillGrace: 200 * time.Millisecond, RetryWait: time.Millisecond,
+	m := &Manager{API: old.API, Dir: old.Dir, MaxConcurrency: 2, RemoteControl: old.RemoteControl, KillGrace: 200 * time.Millisecond, RetryWait: time.Millisecond,
 		AnswerSettle: 10 * time.Millisecond, AnswerKeyGap: 10 * time.Millisecond, ResumeURLWait: 5 * time.Second}
 	ad := &adopter{}
 	var mu sync.Mutex

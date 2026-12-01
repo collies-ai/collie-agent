@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -241,8 +242,8 @@ func TestShipperExactlyOnceAcrossRetriesGapAndRestart(t *testing.T) {
 	if fc.conflicts == 0 {
 		t.Error("collie never answered 409: the resend was not exercised")
 	}
-	if _, err := os.Stat(filepath.Join(dir, StateFile)); err != nil {
-		t.Fatalf("no state saved: %v", err)
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("the outbox of a finished session with everything acked is still there: %v", err)
 	}
 }
 
@@ -288,18 +289,23 @@ func TestShipperStopsOnGone(t *testing.T) {
 			return false
 		}
 	})
-	s.Close(Finished, time.Second)
 	b, _ := os.ReadFile(filepath.Join(dir, StateFile))
 	if !strings.Contains(string(b), `"gone":true`) {
 		t.Fatalf("state does not say gone: %s", b)
 	}
-	// A restart does not try again.
+	// A restart (the session resumed) does not try again.
 	posts := fc.posts
 	s = newShipper(t, srv, dir, tf.path)
 	s.Start(Resumed)
 	s.Close(Finished, time.Second)
 	if fc.posts != posts {
 		t.Fatalf("posted %d more times after a 410", fc.posts-posts)
+	}
+	// Once the session finishes there is nothing left to keep.
+	s2 := newShipper(t, srv, dir, tf.path)
+	s2.Drain(context.Background())
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("outbox left after a 410 and the end: %v", err)
 	}
 }
 
@@ -334,5 +340,151 @@ func TestShipperBatchLimits(t *testing.T) {
 		if len(b) > 256*1024 {
 			t.Errorf("request %d is %d bytes", i+1, len(b))
 		}
+	}
+}
+
+// assistantBlock is a Claude Code assistant line: one content block of message id, with the message's usage so far.
+func assistantBlock(id, text string, out int) string {
+	b, _ := json.Marshal(map[string]any{"type": "assistant", "timestamp": "2026-12-01T17:00:00Z", "message": map[string]any{
+		"id": id, "role": "assistant", "content": []any{map[string]any{"type": "text", "text": text}},
+		"usage": map[string]any{"input_tokens": 1, "output_tokens": out}}})
+	return string(b) + "\n"
+}
+
+// A restart between two blocks of one message: the adapter is brought back to where it was, so the message's usage
+// (unchanged) is not sent again.
+func TestShipperRestartKeepsTheAdapterState(t *testing.T) {
+	fc := &fakeCollie{}
+	srv := httptest.NewServer(fc)
+	defer srv.Close()
+	dir := t.TempDir()
+	path := filepath.Join(t.TempDir(), "uuid.jsonl")
+	if err := os.WriteFile(path, []byte(assistantBlock("msg_1", "one", 5)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := newShipper(t, srv, dir, path)
+	s.Start(Started)
+	s.Close(Suspended, 2*time.Second)
+	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	fmt.Fprint(f, assistantBlock("msg_1", "two", 5)+assistantBlock("msg_1", "three", 9))
+	f.Close()
+	s = newShipper(t, srv, dir, path)
+	s.Start(Resumed)
+	s.Close(Finished, 2*time.Second)
+
+	var got []string
+	for _, e := range fc.events() {
+		switch e["type"] {
+		case AssistantMessage:
+			got = append(got, e["text"].(string))
+		case Usage:
+			got = append(got, fmt.Sprint("usage:", e["output_tokens"]))
+		case Lifecycle:
+			got = append(got, "lifecycle:"+e["state"].(string))
+		}
+	}
+	want := []string{"lifecycle:started", "one", "usage:5", "lifecycle:suspended", "two", "three", "usage:9", "lifecycle:resumed", "lifecycle:finished"}
+	if !equal(got, want) {
+		t.Fatalf("collie holds\n %v\nwant\n %v", got, want)
+	}
+}
+
+// collie loses batches holding lifecycle events (the first one, then the closing one): they are sent again as they
+// were cut, lifecycle events included.
+func TestShipperResendsLifecycleEventsAfterAGap(t *testing.T) {
+	fc := &fakeCollie{fail: map[int]int{}, store: map[int]bool{}}
+	srv := httptest.NewServer(fc)
+	defer srv.Close()
+	dir := t.TempDir()
+	tf := &testFile{t: t, path: filepath.Join(t.TempDir(), "uuid.jsonl")}
+	tf.add(1)
+	s := newShipper(t, srv, dir, tf.path)
+	s.Start(Started)
+	waitFor(t, "the first batch", func() bool { return len(fc.labels()) >= 2 })
+	// The batch with lifecycle:started is lost.
+	fc.mu.Lock()
+	fc.forget = fc.posts + 1
+	fc.mu.Unlock()
+	tf.add(1)
+	waitFor(t, "the resend", func() bool { return len(fc.labels()) >= 3 && fc.conflicts > 0 })
+	// While closing, the last acked batch is lost too: the closing post gets a 409.
+	fc.mu.Lock()
+	fc.forget = fc.posts + 1
+	fc.mu.Unlock()
+	tf.add(1)
+	s.Close(Finished, 3*time.Second)
+
+	want := []string{"lifecycle:started", "msg 1", "msg 2", "msg 3", "lifecycle:finished"}
+	if got := fc.labels(); !equal(got, want) || fc.conflicts < 2 {
+		t.Fatalf("collie holds %v (%d conflicts), want %v", got, fc.conflicts, want)
+	}
+}
+
+// The session finishes while collie cannot be reached: Close leaves the batches in the outbox (finished event
+// included) and Drain, later, delivers them and removes it.
+func TestAFinishedSessionsOutboxIsDrainedLater(t *testing.T) {
+	fc := &fakeCollie{fail: map[int]int{}, store: map[int]bool{}}
+	srv := httptest.NewServer(fc)
+	defer srv.Close()
+	dir := filepath.Join(t.TempDir(), "outbox")
+	tf := &testFile{t: t, path: filepath.Join(t.TempDir(), "uuid.jsonl")}
+	tf.add(3)
+	for i := 1; i <= 1000; i++ {
+		fc.fail[i] = 503
+	}
+	s := newShipper(t, srv, dir, tf.path)
+	s.Start(Started)
+	if !s.Close(Finished, 100*time.Millisecond) {
+		t.Fatal("Close says everything was sent")
+	}
+	if len(fc.events()) != 0 {
+		t.Fatal("collie got events while down")
+	}
+	tf.add(1) // written after the end: never read
+	fc.mu.Lock()
+	fc.fail = map[int]int{}
+	fc.mu.Unlock()
+	d := &Shipper{SessionID: 7, Dir: dir, API: s.API, Logf: t.Logf, RetryMin: time.Millisecond}
+	d.Drain(context.Background())
+
+	want := []string{"lifecycle:started", "msg 1", "msg 2", "msg 3", "lifecycle:finished"}
+	if got := fc.labels(); !equal(got, want) {
+		t.Fatalf("collie holds %v, want %v", got, want)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("outbox left: %v", err)
+	}
+}
+
+// A crash right after a batch is written to the outbox, before the state is saved: the batch is not cut again.
+func TestABatchWrittenBeforeACrashIsNotCutAgain(t *testing.T) {
+	fc := &fakeCollie{fail: map[int]int{1: 503, 2: 503, 3: 503}, store: map[int]bool{}}
+	srv := httptest.NewServer(fc)
+	defer srv.Close()
+	dir := t.TempDir()
+	tf := &testFile{t: t, path: filepath.Join(t.TempDir(), "uuid.jsonl")}
+	tf.add(2)
+	s := newShipper(t, srv, dir, tf.path)
+	s.RetryMin, s.RetryMax = time.Hour, time.Hour
+	s.Start(Started)
+	waitFor(t, "a post", func() bool { fc.mu.Lock(); defer fc.mu.Unlock(); return fc.posts >= 1 })
+	s.kill()
+	// The state as it was before the batch with the messages was cut.
+	if err := os.WriteFile(filepath.Join(dir, StateFile), []byte(`{"acked_seq":0}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// And a half-written batch at the end of the log.
+	f, _ := os.OpenFile(filepath.Join(dir, LogFile), os.O_APPEND|os.O_WRONLY, 0o600)
+	fmt.Fprint(f, `{"seq":9,"end":{"offs`)
+	f.Close()
+	fc.mu.Lock()
+	fc.fail = map[int]int{}
+	fc.mu.Unlock()
+	s = newShipper(t, srv, dir, tf.path)
+	s.Start(Resumed)
+	s.Close(Finished, 2*time.Second)
+	want := []string{"lifecycle:started", "msg 1", "msg 2", "lifecycle:resumed", "lifecycle:finished"}
+	if got := fc.labels(); !equal(got, want) {
+		t.Fatalf("collie holds %v, want %v", got, want)
 	}
 }

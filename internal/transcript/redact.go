@@ -33,12 +33,13 @@ type secretPattern struct {
 
 // secretPatterns are secrets of a known shape, whoever's they are.
 var secretPatterns = []secretPattern{
-	// collie's own session (cms_) and machine (cm_) tokens, whatever session they belong to (a resumed session's earlier
-	// token is no longer known).
-	{regexp.MustCompile(`\bcms?_[A-Za-z0-9_-]{43}`), []string{"cm_", "cms_"}},
+	// collie's own session (cms_) and machine (cm_) tokens, whatever session they belong to: after a resume only the
+	// current session token is known, so an earlier one is only found by its shape. Matched anywhere, even glued to
+	// other characters (TOKEN=x$TOKEN, a JSON key, a URL): redacting a little too much is fine, missing one is not.
+	{regexp.MustCompile(`cms?_[A-Za-z0-9_-]{43}`), []string{"cm_", "cms_"}},
 	// GitHub tokens.
-	{regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{36,}`), []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_"}},
-	{regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{22,}`), []string{"github_pat_"}},
+	{regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{36,}`), []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_"}},
+	{regexp.MustCompile(`github_pat_[A-Za-z0-9_]{22,}`), []string{"github_pat_"}},
 	// AWS access key ids, and secret keys given by name.
 	{regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`), []string{"akia", "asia"}},
 	{regexp.MustCompile(`(?i)(?P<keep>aws_secret_access_key["']?\s*[:=]\s*["']?)[A-Za-z0-9/+=]{40}`), []string{"aws_secret_access_key"}},
@@ -141,16 +142,56 @@ func (r *Redactor) Prepare(e Event) Event {
 		out["output"] = cut
 		out["truncated"] = len(output) > MaxToolOutput || len(cut) < len(redacted)
 	}
-	if b, err := json.Marshal(out); err == nil && len(b) > MaxEventBytes {
-		for k, v := range out {
-			if k == "v" || k == "ts" || k == "type" {
-				continue
-			}
-			out[k] = shorten(v, maxStringInBigEvent)
+	return bound(out)
+}
+
+// eventKeys are kept whole by bound: what the event is and what it belongs to.
+var eventKeys = map[string]bool{"v": true, "ts": true, "type": true, "call_id": true, "name": true, "message_id": true,
+	"state": true, "is_error": true, "bytes": true, "truncated": true}
+
+// bound makes sure an event encodes to at most MaxEventBytes, whatever its shape, keeping what it is (eventKeys): its
+// long strings are cut first; a field still big after that (a structured input with many smaller strings) becomes a
+// cut copy of its JSON; and if the event is still too big, only eventKeys are left. A bounded event is marked
+// truncated.
+func bound(e Event) Event {
+	size := func() int {
+		b, err := json.Marshal(e)
+		if err != nil {
+			return MaxEventBytes + 1
 		}
-		out["truncated"] = true
+		return len(b)
 	}
-	return out
+	if size() <= MaxEventBytes {
+		return e
+	}
+	e["truncated"] = true
+	for k, v := range e {
+		if !eventKeys[k] {
+			e[k] = shorten(v, maxStringInBigEvent)
+		}
+	}
+	if size() <= MaxEventBytes {
+		return e
+	}
+	for k, v := range e {
+		if eventKeys[k] {
+			continue
+		}
+		if b, err := json.Marshal(v); err != nil || len(b) > maxStringInBigEvent {
+			e[k] = truncate(string(b), maxStringInBigEvent)
+		}
+	}
+	if size() <= MaxEventBytes {
+		return e
+	}
+	for k := range e {
+		if !eventKeys[k] {
+			delete(e, k)
+		} else if s, ok := e[k].(string); ok {
+			e[k] = truncate(s, 256)
+		}
+	}
+	return e
 }
 
 // normalize turns a value an adapter built (any Go value) into its decoded JSON form, so every string in it is

@@ -100,9 +100,12 @@ type Manager struct {
 	// out without one (default 30 seconds).
 	ResumeURLWait time.Duration
 	// Secrets are redacted from every transcript shipped to collie, besides the session's own token: the machine
-	// token. TranscriptFlush is how long a session that ends gets to ship the rest of its transcript (default 5s).
+	// token. TranscriptFlush is how long a session that ends waits for the rest of its transcript to ship (default 5s)
+	// before that goes on in the background. TranscriptDir holds each session's transcript outbox, outside its session
+	// dir so it outlives the session (default: "transcripts" next to Dir).
 	Secrets         []string
 	TranscriptFlush time.Duration
+	TranscriptDir   string
 
 	mu         sync.Mutex
 	running    map[int64]bool // session id → whether it counts against MaxConcurrency
@@ -236,6 +239,7 @@ func (m *Manager) Resume(ctx context.Context, adopt Adopter, note ResumeNote) {
 	m.mu.Lock()
 	m.resumeNote = note
 	m.mu.Unlock()
+	defer m.drainOutboxes(ctx) // once the sessions that resume are running: their outboxes are theirs
 	entries, err := os.ReadDir(m.Dir)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
@@ -856,7 +860,9 @@ loop:
 	if suspend {
 		end = transcript.Suspended
 	}
-	ship.Close(end, m.transcriptFlush())
+	if ship.Close(end, m.transcriptFlush()) && end == transcript.Finished {
+		m.drainOutbox(ctx, s.ID) // collie could not take it all in time: it goes on, apart from the session
+	}
 	return exitCode(cmd, waitErr), obs, suspend, nil
 }
 
@@ -870,7 +876,7 @@ func (m *Manager) shipTranscript(s dispatch.Session, a Adapter, dir string, resu
 		return nil
 	}
 	sh := &transcript.Shipper{
-		SessionID: s.ID, Dir: dir, API: poster, NewAdapter: src.TranscriptAdapter, Logf: m.logf,
+		SessionID: s.ID, Dir: m.outboxDir(s.ID), API: poster, NewAdapter: src.TranscriptAdapter, Logf: m.logf,
 		Redactor: transcript.NewRedactor(append([]string{s.Accepted.SessionToken}, m.Secrets...)...),
 		// The agent's session id is read from the record each time: an agent that names its own (codex) tells it later.
 		Locate: func() string {
@@ -887,6 +893,47 @@ func (m *Manager) shipTranscript(s dispatch.Session, a Adapter, dir string, resu
 	}
 	sh.Start(state)
 	return sh
+}
+
+func (m *Manager) transcriptDir() string {
+	if m.TranscriptDir != "" {
+		return m.TranscriptDir
+	}
+	return filepath.Join(filepath.Dir(m.Dir), "transcripts")
+}
+
+func (m *Manager) outboxDir(id int64) string {
+	return filepath.Join(m.transcriptDir(), strconv.FormatInt(id, 10))
+}
+
+// drainOutbox sends what a session's transcript outbox still holds, in the background, until collie has it all (the
+// outbox is then removed) or collie-agent stops (it stays for the next run).
+func (m *Manager) drainOutbox(ctx context.Context, id int64) {
+	poster, ok := m.API.(transcript.Poster)
+	if !ok {
+		return
+	}
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		(&transcript.Shipper{SessionID: id, Dir: m.outboxDir(id), API: poster, Logf: m.logf}).Drain(ctx)
+	}()
+}
+
+// drainOutboxes drains, at startup, the transcript outboxes a previous run left for sessions that are not running
+// again: sessions that finished while collie could not be reached, or that could not be resumed.
+func (m *Manager) drainOutboxes(ctx context.Context) {
+	entries, err := os.ReadDir(m.transcriptDir())
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		id, err := strconv.ParseInt(e.Name(), 10, 64)
+		if !e.IsDir() || err != nil || id <= 0 || m.isRunning(e.Name()) {
+			continue
+		}
+		m.drainOutbox(ctx, id)
+	}
 }
 
 func (m *Manager) transcriptFlush() time.Duration {

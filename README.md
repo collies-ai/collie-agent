@@ -297,23 +297,27 @@ instead.
       and lifecycle events (`started`, `suspended`, `resumed`, `finished`), as collie's agent-agnostic event schema v1
       (`{v, ts, type, ...}`). Claude Code's own bookkeeping (file history, titles, request shapes, meta messages) is
       not.
-    - **What is redacted**, before anything leaves the machine, in every text, tool input and tool output: the session
-      token (and the token a resume reissues), the machine token, any collie token by its shape (`cms_…`, `cm_…`: a
-      resumed session's earlier tokens), GitHub tokens, AWS access keys and `aws_secret_access_key` values, Anthropic,
-      OpenAI and Slack keys, `Bearer`/`Basic`/`token` credentials and private key blocks, each replaced with
-      `[REDACTED]`. A tool result's output is cut to 4 KB (`truncated: true`, the original size in `bytes`), and any
-      event over 64 KB has its long strings cut to 8 KB.
-    - **How it is shipped**: in ordered batches (`seq` from 1) of at most 500 events and 256 KB, at least every 2
-      seconds while events arrive. One batch is on its way at a time, retried with backoff (1 s doubling to 30 s);
-      collie stores a `seq` once, so a batch sent twice is not duplicated. A 409 (collie is missing an earlier batch)
-      makes collie-agent read the transcript again from that batch and resend from there; a 410 stops shipping that
-      session for good. When the session ends or is suspended it ships what is left (up to 5 seconds) with the
-      lifecycle event last.
-    - **Where its state lives**: `<profile dir>/sessions/<id>/transcript.json` (0600), next to `session.json`: the
-      transcript's path, how far it was read and shipped, the last `seq` collie acked, the batch on its way (already
-      redacted, saved before it is sent) and where recent batches started. Never a token. After a restart or a
-      suspend/resume the session continues from there: the saved batch is sent again with its `seq`, then the
-      transcript from where it was left, so collie gets every event once and in order.
+    - **What is redacted**, before anything leaves the machine or is written to disk, in every text, tool input and
+      tool output (keys included): the session token (and the token a resume reissues), the machine token, any collie
+      token by its shape (`cms_…`, `cm_…`, matched anywhere, even glued to other characters: a resumed session's
+      earlier tokens are only known that way), GitHub tokens, AWS access keys and `aws_secret_access_key` values,
+      Anthropic, OpenAI and Slack keys, `Bearer`/`Basic`/`token` credentials and private key blocks, each replaced with
+      `[REDACTED]`. A tool result's output is cut to 4 KB (`truncated: true`, the original size in `bytes`). No event
+      is over 64 KB: a bigger one has its long strings cut to 8 KB, then its big fields replaced by a cut copy of their
+      JSON, and at worst only what identifies it (`type`, `ts`, `call_id`, `name`…) is kept, marked `truncated`.
+    - **How it is shipped**: the events are cut into ordered batches (`seq` from 1) of at most 500 events and 256 KB,
+      at least every 2 seconds while events arrive and at once for a lifecycle event, and each batch is written to the
+      session's outbox before it is sent. Batches go out one at a time, oldest first, retried with backoff (1 s
+      doubling to 30 s); collie stores a `seq` once. A batch is always sent again exactly as it was cut, lifecycle
+      events included: after a lost answer, a restart, or a 409 (collie is missing earlier batches: they are sent again
+      from the outbox, which keeps the last 64 acked ones). A 410 stops shipping that session for good.
+    - **Where its state lives**: the outbox, `<profile dir>/transcripts/<id>/` (0700, files 0600), apart from the
+      session's own dir so it outlives it: `batches.jsonl` (every batch cut, already redacted) and `state.json` (the
+      transcript's path, how far it was read, the last `seq` collie acked). Never a token. After a restart or a
+      suspend/resume the session continues from there, with the adapter brought back to the state it had at that
+      point (the lines before it are parsed again), so collie gets every event once and in order. When a session
+      finishes, what collie has not acked within 5 seconds (an outage) is sent in the background, and by the next run
+      of collie-agent if it stops first; the outbox is removed once collie has it all.
     - Shipping never touches the agent: when collie cannot be reached the session goes on and the transcript waits.
   - The agent runs as your OS user, with your access: bind only repos you trust collie's work in.
 - A 401 anywhere, session endpoints included, means the machine was revoked: everything stops.
@@ -445,7 +449,8 @@ collie-agent talks to collie over HTTPS:
 - `POST /machine/v1/sessions/:id/transcript {seq, events}`: a batch of a session's transcript (see **Transcripts**).
   collie answers `{acked_seq}`; a `seq` it already holds is not stored again; 409 `{acked_seq}` means a batch is
   missing (resend from `acked_seq + 1`); 410 means the session takes no more transcript; 404 is another machine's
-  session; 413 and 422 refuse the batch.
+  session; 413 and 422 refuse the batch (events are bounded and batches cut under the limits, so a refused batch is
+  dropped and the next ones are renumbered).
 
 The full contract is in collie's docs.
 
