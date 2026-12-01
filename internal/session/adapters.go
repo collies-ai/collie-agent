@@ -16,6 +16,7 @@ import (
 
 	"github.com/collies-ai/collie-agent/internal/bindings"
 	"github.com/collies-ai/collie-agent/internal/machine"
+	"github.com/collies-ai/collie-agent/internal/transcript"
 )
 
 // Launch is everything an adapter needs to build the agent's command.
@@ -108,6 +109,16 @@ type Adapter interface {
 	NewSessionID() string
 	// HasTranscript says whether the agent kept the session with this id on disk, so it can be resumed.
 	HasTranscript(id string) bool
+}
+
+// TranscriptSource is an Adapter whose agent keeps a transcript of the session on disk that collie-agent ships to
+// collie (collie goal #192), with no change or flag on the agent. Adding an agent to the session viewer is
+// implementing it.
+type TranscriptSource interface {
+	// TranscriptPath is the transcript file of the agent's session with this id, or "" while there is none.
+	TranscriptPath(agentSession string) string
+	// TranscriptAdapter turns that file's lines into transcript events.
+	TranscriptAdapter() transcript.Adapter
 }
 
 // MCPServerName is the name collie's MCP server gets in every session, for every agent: its tools are
@@ -562,13 +573,23 @@ func mainModel(models map[string]json.RawMessage) string {
 func (Claude) NewSessionID() string { return newUUID() }
 
 // HasTranscript looks for the session's transcript, <claude config dir>/projects/<project>/<uuid>.jsonl.
-func (Claude) HasTranscript(id string) bool {
+func (c Claude) HasTranscript(id string) bool { return c.TranscriptPath(id) != "" }
+
+// TranscriptPath is the session's transcript, <claude config dir>/projects/<project>/<uuid>.jsonl, or "" while Claude
+// Code has not written it.
+func (Claude) TranscriptPath(id string) string {
 	if id == "" || strings.ContainsAny(id, `/\*?[`) {
-		return false
+		return ""
 	}
 	m, _ := filepath.Glob(filepath.Join(claudeConfigDir(), "projects", "*", id+".jsonl"))
-	return len(m) > 0
+	if len(m) == 0 {
+		return ""
+	}
+	return m[0]
 }
+
+// TranscriptAdapter reads Claude Code's transcript lines.
+func (Claude) TranscriptAdapter() transcript.Adapter { return transcript.NewClaude() }
 
 // Codex runs `codex exec --json` headless with collie's MCP (streamable HTTP, bearer token from the environment). It
 // never goes through Claude, and it has no session view, so it reports lifecycle and usage only.

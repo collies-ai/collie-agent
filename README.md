@@ -280,6 +280,34 @@ instead.
     Remote Control, with the new claude.ai link once it shows, waiting up to 30 seconds for it). A session that
     cannot be resumed is reported as *resume_failed* with the reason and cleaned up; one collie no longer holds is only
     cleaned up. Resumed sessions count against `max_concurrency`. `collie-agent status` lists them (`Restored:`).
+  - **Transcripts.** collie-agent streams what each Claude Code session does to collie, where its task shows it live
+    and replays it for 7 days. It needs no change or flag on the agent: collie-agent follows the transcript Claude
+    Code already writes, `<claude config dir>/projects/<project>/<session uuid>.jsonl` (waiting for it to exist and
+    reading only complete lines), for every session it runs: interactive, headless (coordinator, loops) and resumed.
+    Codex sessions are not streamed yet.
+    - **What is streamed**: the user and assistant messages, thinking, each tool call with its input, each tool result,
+      the token usage of every assistant message (sent again when it grows, with its `message_id`: the last one counts)
+      and lifecycle events (`started`, `suspended`, `resumed`, `finished`), as collie's agent-agnostic event schema v1
+      (`{v, ts, type, ...}`). Claude Code's own bookkeeping (file history, titles, request shapes, meta messages) is
+      not.
+    - **What is redacted**, before anything leaves the machine, in every text, tool input and tool output: the session
+      token (and the token a resume reissues), the machine token, any collie token by its shape (`cms_…`, `cm_…`: a
+      resumed session's earlier tokens), GitHub tokens, AWS access keys and `aws_secret_access_key` values, Anthropic,
+      OpenAI and Slack keys, `Bearer`/`Basic`/`token` credentials and private key blocks, each replaced with
+      `[REDACTED]`. A tool result's output is cut to 4 KB (`truncated: true`, the original size in `bytes`), and any
+      event over 64 KB has its long strings cut to 8 KB.
+    - **How it is shipped**: in ordered batches (`seq` from 1) of at most 500 events and 256 KB, at least every 2
+      seconds while events arrive. One batch is on its way at a time, retried with backoff (1 s doubling to 30 s);
+      collie stores a `seq` once, so a batch sent twice is not duplicated. A 409 (collie is missing an earlier batch)
+      makes collie-agent read the transcript again from that batch and resend from there; a 410 stops shipping that
+      session for good. When the session ends or is suspended it ships what is left (up to 5 seconds) with the
+      lifecycle event last.
+    - **Where its state lives**: `<profile dir>/sessions/<id>/transcript.json` (0600), next to `session.json`: the
+      transcript's path, how far it was read and shipped, the last `seq` collie acked, the batch on its way (already
+      redacted, saved before it is sent) and where recent batches started. Never a token. After a restart or a
+      suspend/resume the session continues from there: the saved batch is sent again with its `seq`, then the
+      transcript from where it was left, so collie gets every event once and in order.
+    - Shipping never touches the agent: when collie cannot be reached the session goes on and the transcript waits.
   - The agent runs as your OS user, with your access: bind only repos you trust collie's work in.
 - A 401 anywhere, session endpoints included, means the machine was revoked: everything stops.
 
@@ -405,6 +433,10 @@ collie-agent talks to collie over HTTPS:
   `POST /machine/v1/sessions/:id/token/reissue` (a new token for a session resumed after a restart; 409 when collie no
   longer holds it) and `POST /machine/v1/sessions/:id/events` (`started` with the session URL, `finished` with the exit
   code and, when collie-agent knows why the session failed, a `reason`, `suspended`, `resumed` with the session URL, `resume_failed` with the reason).
+- `POST /machine/v1/sessions/:id/transcript {seq, events}`: a batch of a session's transcript (see **Transcripts**).
+  collie answers `{acked_seq}`; a `seq` it already holds is not stored again; 409 `{acked_seq}` means a batch is
+  missing (resend from `acked_seq + 1`); 410 means the session takes no more transcript; 404 is another machine's
+  session; 413 and 422 refuse the batch.
 
 The full contract is in collie's docs.
 

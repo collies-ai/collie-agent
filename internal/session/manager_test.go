@@ -151,6 +151,8 @@ if [ "$name" = claude ]; then
     if [ "$prev" = "--settings" ]; then sdir=$(dirname "$a"); fi
     if [ "$prev" = "--session-id" ] && [ -n "$CLAUDE_CONFIG_DIR" ]; then
       mkdir -p "$CLAUDE_CONFIG_DIR/projects/p"; echo '{}' > "$CLAUDE_CONFIG_DIR/projects/p/$a.jsonl"
+      # FAKE_TRANSCRIPT is a transcript line to write, with TOKEN replaced by the session token.
+      if [ -n "$FAKE_TRANSCRIPT" ]; then printf '%s\n' "$FAKE_TRANSCRIPT" | sed "s/TOKEN/$COLLIE_SESSION_TOKEN/" >> "$CLAUDE_CONFIG_DIR/projects/p/$a.jsonl"; fi
     fi
     prev="$a"
   done

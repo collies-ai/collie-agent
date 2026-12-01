@@ -26,6 +26,7 @@ import (
 	"github.com/collies-ai/collie-agent/internal/bindings"
 	"github.com/collies-ai/collie-agent/internal/dispatch"
 	"github.com/collies-ai/collie-agent/internal/machine"
+	"github.com/collies-ai/collie-agent/internal/transcript"
 )
 
 // ReviewFile is where a review agent that takes an output schema writes its answer, in the session dir.
@@ -95,6 +96,10 @@ type Manager struct {
 	// ResumeURLWait is how long a resumed interactive agent gets to show its session link before the resumed event goes
 	// out without one (default 30 seconds).
 	ResumeURLWait time.Duration
+	// Secrets are redacted from every transcript shipped to collie, besides the session's own token: the machine
+	// token. TranscriptFlush is how long a session that ends gets to ship the rest of its transcript (default 5s).
+	Secrets         []string
+	TranscriptFlush time.Duration
 
 	mu         sync.Mutex
 	running    map[int64]bool // session id → whether it counts against MaxConcurrency
@@ -656,6 +661,7 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		out = r
 	}
 	started := time.Now()
+	ship := m.shipTranscript(s, a, dir, resume != nil)
 	// A resumed session sends one resumed event (collie counts each one): with the session link when the agent shows
 	// one soon enough, else without it.
 	var resumedOnce sync.Once
@@ -836,7 +842,48 @@ loop:
 		r, err := readMeta(dir)
 		suspend = err == nil && r.resumable() && a.HasTranscript(r.AgentSession)
 	}
+	end := transcript.Finished
+	if suspend {
+		end = transcript.Suspended
+	}
+	ship.Close(end, m.transcriptFlush())
 	return exitCode(cmd, waitErr), obs, suspend, nil
+}
+
+// shipTranscript starts shipping the session's transcript to collie, when its agent keeps one (TranscriptSource) and
+// the machine API takes it. The shipper runs on its own: whatever happens to it, the agent's session goes on. A resumed
+// session continues from what its last run shipped (transcript.StateFile in its dir).
+func (m *Manager) shipTranscript(s dispatch.Session, a Adapter, dir string, resumed bool) *transcript.Shipper {
+	src, ok := a.(TranscriptSource)
+	poster, pok := m.API.(transcript.Poster)
+	if !ok || !pok {
+		return nil
+	}
+	sh := &transcript.Shipper{
+		SessionID: s.ID, Dir: dir, API: poster, NewAdapter: src.TranscriptAdapter, Logf: m.logf,
+		Redactor: transcript.NewRedactor(append([]string{s.Accepted.SessionToken}, m.Secrets...)...),
+		// The agent's session id is read from the record each time: an agent that names its own (codex) tells it later.
+		Locate: func() string {
+			r, err := readMeta(dir)
+			if err != nil {
+				return ""
+			}
+			return src.TranscriptPath(r.AgentSession)
+		},
+	}
+	state := transcript.Started
+	if resumed {
+		state = transcript.Resumed
+	}
+	sh.Start(state)
+	return sh
+}
+
+func (m *Manager) transcriptFlush() time.Duration {
+	if m.TranscriptFlush > 0 {
+		return m.TranscriptFlush
+	}
+	return 5 * time.Second
 }
 
 // checkResumable checks that what a resume needs is still there: the worktree (a session worktree, still on the
