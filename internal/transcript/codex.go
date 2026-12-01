@@ -19,6 +19,9 @@ import (
 // item, are read too.
 type Codex struct {
 	total string // the last cumulative usage sent: Codex repeats token_count events
+	// shell holds the ids of the shell calls seen: only their results are read as shell results (exit codes). The
+	// shipper brings an adapter back to where it was after a restart, so a call before the restart is known too.
+	shell map[string]bool
 }
 
 // NewCodex is a Codex adapter for one rollout.
@@ -101,6 +104,7 @@ func (c *Codex) Parse(line []byte) []Event {
 		}
 		return []Event{NewEvent(Thinking, ts, map[string]any{"text": text})}
 	case "function_call":
+		c.noteCall(callID(it), codexShellTools[it.Name])
 		var input any = it.Arguments
 		var parsed any
 		if json.Unmarshal([]byte(it.Arguments), &parsed) == nil {
@@ -114,6 +118,7 @@ func (c *Codex) Parse(line []byte) []Event {
 		}
 		return []Event{NewEvent(ToolCall, ts, map[string]any{"call_id": callID(it), "name": it.Name, "input": input})}
 	case "local_shell_call":
+		c.noteCall(callID(it), true)
 		var action any
 		_ = json.Unmarshal(it.Action, &action)
 		return []Event{NewEvent(ToolCall, ts, map[string]any{"call_id": callID(it), "name": "local_shell", "input": action})}
@@ -122,10 +127,24 @@ func (c *Codex) Parse(line []byte) []Event {
 		_ = json.Unmarshal(it.Action, &action)
 		return []Event{NewEvent(ToolCall, ts, map[string]any{"call_id": callID(it), "name": "web_search", "input": action})}
 	case "function_call_output", "custom_tool_call_output":
-		output, isError := codexOutput(it.Output)
+		output, isError := codexOutput(it.Output, c.shell[it.CallID])
 		return []Event{NewEvent(ToolResult, ts, map[string]any{"call_id": it.CallID, "output": output, "is_error": isError})}
 	}
 	return nil
+}
+
+// codexShellTools are the function tools that run commands: their results carry an exit code.
+var codexShellTools = map[string]bool{"shell": true, "shell_command": true, "exec_command": true, "write_stdin": true,
+	"container.exec": true, "local_shell": true}
+
+func (c *Codex) noteCall(id string, shell bool) {
+	if !shell || id == "" {
+		return
+	}
+	if c.shell == nil {
+		c.shell = map[string]bool{}
+	}
+	c.shell[id] = true
 }
 
 func callID(it codexItem) string {
@@ -203,10 +222,11 @@ func (c *Codex) event(ts time.Time, payload json.RawMessage) []Event {
 //     wait) results;
 //   - an object {content, success}, where content is a string or such a list.
 //
-// The text of a shell result is often JSON itself, {output, exit_code} or {output, metadata: {exit_code}}: it is
-// unwrapped to its output, and a non-zero exit code is a failure. So is a plain-text result that starts with
-// "Exit code: N" (N not 0), as newer Codex versions write it.
-func codexOutput(raw json.RawMessage) (string, bool) {
+// Any result is a failure when it says success: false. The result of a shell call (shell) is also read as one: its text
+// is often JSON itself, {output, exit_code} or {output, metadata: {exit_code}}, unwrapped to its output, or plain text
+// starting with "Exit code: N", as newer Codex versions write it; a non-zero exit code is a failure. Other tools'
+// text is kept whole, whatever it looks like.
+func codexOutput(raw json.RawMessage, shell bool) (string, bool) {
 	text, failed := "", false
 	var s string
 	var obj struct {
@@ -225,6 +245,9 @@ func codexOutput(raw json.RawMessage) (string, bool) {
 		failed = obj.Success != nil && !*obj.Success
 	default:
 		return string(raw), false
+	}
+	if !shell {
+		return text, failed
 	}
 	out, code, ok := codexShellResult(text)
 	if !ok {

@@ -25,8 +25,13 @@ func TestCodexAdapterFixture(t *testing.T) {
 		{"v": 1.0, "ts": "2026-12-01T17:00:03.8Z", "type": "tool_call", "call_id": "call_4", "name": "exec_command", "input": map[string]any{"cmd": "make test"}},
 		// Current rollouts: a list of content items whose text is {output, exit_code}.
 		{"v": 1.0, "ts": "2026-12-01T17:00:03.9Z", "type": "tool_result", "call_id": "call_4", "output": "boom\n", "is_error": true},
+		{"v": 1.0, "ts": "2026-12-01T17:00:03.905Z", "type": "tool_call", "call_id": "call_5", "name": "write_stdin", "input": map[string]any{"session_id": 1.0}},
 		{"v": 1.0, "ts": "2026-12-01T17:00:03.91Z", "type": "tool_result", "call_id": "call_5", "output": "ok\n", "is_error": false},
-		{"v": 1.0, "ts": "2026-12-01T17:00:03.92Z", "type": "tool_result", "call_id": "call_6", "output": "Exit code: 1\nWall time: 0.2 seconds\nOutput:\nnope\n", "is_error": true},
+		{"v": 1.0, "ts": "2026-12-01T17:00:03.92Z", "type": "tool_result", "call_id": "call_4", "output": "Exit code: 1\nWall time: 0.2 seconds\nOutput:\nnope\n", "is_error": true},
+		// Not a shell call: its text is kept whole, and only its own success says whether it failed.
+		{"v": 1.0, "ts": "2026-12-01T17:00:03.93Z", "type": "tool_call", "call_id": "call_7", "name": "mcp__collie_agent__get_goal", "input": map[string]any{}},
+		{"v": 1.0, "ts": "2026-12-01T17:00:03.94Z", "type": "tool_result", "call_id": "call_7", "output": "{\"output\":\"ready\",\"record_id\":42}", "is_error": false},
+		{"v": 1.0, "ts": "2026-12-01T17:00:03.95Z", "type": "tool_result", "call_id": "call_7", "output": "Exit code: 3 is what the tool documents", "is_error": false},
 		// The repeated token_count is sent once; cached input apart.
 		{"v": 1.0, "ts": "2026-12-01T17:00:04Z", "type": "usage", "input_tokens": 1000.0, "output_tokens": 300.0, "cache_read_tokens": 200.0, "cache_creation_tokens": 0.0},
 		{"v": 1.0, "ts": "2026-12-01T17:00:05Z", "type": "assistant_message", "text": "Fixed the login bug."},
