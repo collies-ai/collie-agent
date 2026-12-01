@@ -174,6 +174,10 @@ func TestPrepareBoundsStructuredInputs(t *testing.T) {
 // A lease token as collie's claim_task returns it: 32 hex characters, a shape too common to redact by itself.
 const leaseToken = "5f0c9a1b2d3e4f5061728394a5b6c7d8"
 
+// An upload token as collie's UploadToken issues it (urlsafe_base64(32): 43 url-safe characters), the credential of
+// <origin>/uploads/<token>.
+const uploadTok = "Zq3_x-9Lm2Pw8Rt5Yv1Bn4Kc7Hd0Jf6Gs2Ae8Uo3Wi5"
+
 // Lease tokens (and every credential collie hands the agent) are found by their key: in a structured tool input, in
 // JSON embedded in a tool output's text (escaped or not), and from then on anywhere in the same or later events.
 func TestLeaseTokensAreNeverShipped(t *testing.T) {
@@ -182,7 +186,7 @@ func TestLeaseTokensAreNeverShipped(t *testing.T) {
 	defer srv.Close()
 	path := filepath.Join(t.TempDir(), "uuid.jsonl")
 	claimed := `{"lease_token":"` + leaseToken + `","lease_expires_at":"2026-12-01T16:49:16-03:00","task":{"id":1430}}`
-	upload := `{"upload_url":"https://collies.sh/rails/active_storage/disk/eyJfcmFpbHMiOnsiZGF0YSI6MX19--abc?sig=s3cr3tSignature","attachment_id":7}`
+	upload := `{"upload_url":"https://collies.sh/uploads/` + uploadTok + `","expires_at":"2026-12-01T16:59:00-03:00"}`
 	escaped, _ := json.Marshal(claimed) // JSON inside a JSON string: \"lease_token\":\"...\"
 	lines := jsonlLine(t, "assistant", []any{map[string]any{"type": "tool_use", "id": "c1", "name": "mcp__collie__claim_task",
 		"input": map[string]any{"task_id": 1430, "agent": "Claude Code"}}}) +
@@ -194,6 +198,10 @@ func TestLeaseTokensAreNeverShipped(t *testing.T) {
 		jsonlLine(t, "assistant", []any{map[string]any{"type": "tool_use", "id": "c3", "name": "Bash",
 			"input": map[string]any{"command": "echo " + leaseToken + " && curl -F file=@a.png 'https://collies.sh/up?token=tk_0123456789abcdef'"}}}) +
 		jsonlLine(t, "user", []any{map[string]any{"type": "tool_result", "tool_use_id": "c3", "content": upload}}) +
+		// Copies of the upload token without the whole URL: the route alone, and the bare token.
+		jsonlLine(t, "assistant", []any{map[string]any{"type": "tool_use", "id": "c4", "name": "Bash",
+			"input": map[string]any{"command": "curl -F file=@shot.png http://localhost:3000/uploads/" + uploadTok}}}) +
+		jsonlLine(t, "user", []any{map[string]any{"type": "tool_result", "tool_use_id": "c4", "content": "posted to token " + uploadTok}}) +
 		jsonlLine(t, "assistant", []any{map[string]any{"type": "text", "text": "I keep lease " + leaseToken + " for later"}})
 	if err := os.WriteFile(path, []byte(lines), 0o600); err != nil {
 		t.Fatal(err)
@@ -203,7 +211,7 @@ func TestLeaseTokensAreNeverShipped(t *testing.T) {
 	s.Close(Finished, 2*time.Second)
 
 	payload := strings.Join(fc.bodies, "\n")
-	for _, secret := range []string{leaseToken, "s3cr3tSignature", "eyJfcmFpbHMiOnsiZGF0YSI6MX19", "tk_0123456789abcdef"} {
+	for _, secret := range []string{leaseToken, uploadTok, "tk_0123456789abcdef"} {
 		if strings.Contains(payload, secret) {
 			t.Errorf("%s was shipped: %s", secret, payload)
 		}
@@ -226,7 +234,10 @@ func TestLeaseTokensAreNeverShipped(t *testing.T) {
 			}
 		}
 	}
-	if calls != 3 || results != 3 {
+	if !strings.Contains(payload, "localhost:3000/uploads/[REDACTED]") {
+		t.Errorf("the upload route was not kept: %s", payload)
+	}
+	if calls != 4 || results != 4 {
 		t.Errorf("got %d calls and %d results", calls, results)
 	}
 }
@@ -308,6 +319,36 @@ func TestLeaseTokenLearnedBeforeARestartStaysRedacted(t *testing.T) {
 
 	payload := strings.Join(fc.bodies, "\n")
 	if strings.Contains(payload, leaseToken) || !strings.Contains(payload, "my lease is [REDACTED]") {
+		t.Fatalf("payload: %s", payload)
+	}
+}
+
+// A batch can end partway through a line (a saved Skip): after a restart the events of that line before the Skip were
+// shipped already and are not prepared again, but the credentials they carried are still learned before the rest of
+// the line is.
+func TestLeaseTokenInTheSkippedPartOfALineStaysRedacted(t *testing.T) {
+	fc := &fakeCollie{fail: map[int]int{}, store: map[int]bool{}}
+	srv := httptest.NewServer(fc)
+	defer srv.Close()
+	dir := t.TempDir()
+	path := filepath.Join(t.TempDir(), "uuid.jsonl")
+	line := jsonlLine(t, "user", []any{
+		map[string]any{"type": "tool_result", "tool_use_id": "c1", "content": `{"lease_token":"` + leaseToken + `"}`},
+		map[string]any{"type": "text", "text": "my lease is " + leaseToken},
+	})
+	if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := fmt.Sprintf(`{"path":%q,"pos":{"offset":0,"skip":1},"acked_seq":0}`, path)
+	if err := os.WriteFile(filepath.Join(dir, StateFile), []byte(st), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := newShipper(t, srv, dir, path)
+	s.Start(Resumed)
+	s.Close(Finished, 2*time.Second)
+
+	payload := strings.Join(fc.bodies, "\n")
+	if strings.Contains(payload, leaseToken) || !strings.Contains(payload, "my lease is [REDACTED]") || strings.Contains(payload, `"call_id":"c1"`) {
 		t.Fatalf("payload: %s", payload)
 	}
 }

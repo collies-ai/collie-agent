@@ -50,9 +50,16 @@ var secretPatterns = []secretPattern{
 	{regexp.MustCompile(`(?i)(?P<keep>\b(?:bearer|basic|token)\s+)[A-Za-z0-9._~+/=-]{8,}`), []string{"bearer", "basic", "token"}},
 	// Private key blocks, and the start of one cut before its end.
 	{regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?s:.*?)(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)`), []string{"private key-----"}},
+	// collie's one-time upload URLs (create_upload_url): <origin>/uploads/<token>, the token 43 url-safe characters
+	// (urlsafe_base64(32)) and the credential itself. The token is also learned (uploadToken), so a copy of it without
+	// the route is redacted too.
+	{uploadToken, []string{"/uploads/"}},
 	// Credentials in a URL's query: tokens, signatures of signed (upload) URLs, keys.
 	{regexp.MustCompile(`(?i)(?P<keep>[?&](?:[a-z0-9_.-]*token|sig|signature|x-amz-signature|x-amz-credential|key|api_key|secret)=)(?P<value>[^&\s"'#\\]+)`), []string{"token=", "sig", "key=", "secret="}},
 }
+
+// uploadToken is the token of a collie upload URL, in its value group.
+var uploadToken = regexp.MustCompile(`(?P<keep>/uploads/)(?P<value>[A-Za-z0-9_-]{40,})`)
 
 // secretKey is the name of a field whose value is a credential, whatever its shape: collie's lease_token (32 hex
 // characters, the shape of any md5, so it is only known by its key), session_token, machine_token, the upload_url of a
@@ -105,6 +112,9 @@ func (r *Redactor) Add(secret string) {
 	}
 }
 
+// learnedPatterns have a value group that learn remembers: the keyed ones and collie's upload token.
+var learnedPatterns = append([]secretPattern{{uploadToken, []string{"/uploads/"}}}, keyedPatterns...)
+
 // learnable says whether a value found under a secretKey is redacted everywhere from then on: long enough and of
 // one word, so a placeholder ("null", "undefined", a sentence) never is.
 func learnable(v string) bool {
@@ -118,7 +128,7 @@ func (r *Redactor) learn(v any) {
 	switch t := v.(type) {
 	case string:
 		lower := strings.ToLower(t)
-		for _, p := range keyedPatterns {
+		for _, p := range learnedPatterns {
 			if !slices.ContainsFunc(p.hints, func(h string) bool { return strings.Contains(lower, h) }) {
 				continue
 			}

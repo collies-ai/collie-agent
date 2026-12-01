@@ -424,6 +424,11 @@ func (s *Shipper) read() bool {
 		}
 		start, end := s.readPos.Offset, s.readPos.Offset+int64(len(line))
 		events := s.adapter.Parse(bytes.TrimRight(line, "\r\n"))
+		// Learn the credentials of every event of the line first, the ones a saved Skip passes over included (shipped
+		// before a restart): a later event of the line that repeats one in plain text is redacted too.
+		for _, e := range events {
+			s.Redactor.Learn(e)
+		}
 		for i := s.readPos.Skip; i < len(events); i++ {
 			s.readPos = Position{Offset: start, Skip: i + 1}
 			if i == len(events)-1 {
