@@ -307,7 +307,14 @@ instead.
       token by its shape (`cms_…`, `cm_…`, matched anywhere, even glued to other characters: a resumed session's
       earlier tokens are only known that way), GitHub tokens, AWS access keys and `aws_secret_access_key` values,
       Anthropic, OpenAI and Slack keys, `Bearer`/`Basic`/`token` credentials and private key blocks, each replaced with
-      `[REDACTED]`. A tool result's output is cut to 4 KB (`truncated: true`, the original size in `bytes`). No event
+      `[REDACTED]`. Credentials of no telling shape are found by their key: the value of a field named `lease_token`
+      (collie's lease tokens are 32 hex characters, like any md5, so never matched by shape), `session_token`,
+      `machine_token`, `upload_url`, `token`, `secret`, `password`, `authorization`, `api_key` or any `*_token`,
+      `*_secret`, `*_password`, `*_api_key`, in a structured tool input or output and in JSON written inside a text
+      (escaped or not); `key=value`/`key: value` for the compound names; and `token`, `sig`, `signature`, `key`,
+      `secret` and `X-Amz-*` query parameters of URLs. Counters such as `input_tokens`, call ids and what identifies an
+      event are kept. A credential found by its key (16 characters or more, one word) is then redacted wherever it
+      shows up, in that event and every later one of the session, after a restart too (the lines read again teach it). A tool result's output is cut to 4 KB (`truncated: true`, the original size in `bytes`). No event
       is over 64 KB: a bigger one has its long strings cut to 8 KB, then its big fields replaced by a cut copy of their
       JSON, and at worst only what identifies it (`type`, `ts`, `call_id`, `name`…) is kept, marked `truncated`.
     - **How it is shipped**: the events are cut into ordered batches (`seq` from 1) of at most 500 events and 256 KB,
