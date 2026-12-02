@@ -286,7 +286,9 @@ func setup(t *testing.T, f *fakeCollie) (*Runner, *recSessions, string) {
 		Settings:   &config.Settings{RootFolders: []string{root}, MaxConcurrency: 3},
 		Sleep:      shortSleep,
 		FindAgents: func(context.Context) []machine.Agent { return []machine.Agent{{Name: "claude", Version: "2.1.0"}} },
-		Discover:   func(roots, _ []string) []discovery.Repo { return discovery.Discover("", nil, roots) },
+		Discover: func(roots, _ []string) ([]discovery.Repo, []discovery.Skipped) {
+			return discovery.DiscoverAll("", nil, roots)
+		},
 	}
 	return r, sess, repo
 }
@@ -637,13 +639,13 @@ func TestDiscoveredReposAreAllowedOnlyWithDiscover(t *testing.T) {
 		if on {
 			r.Settings.Discover = &[]string{"claude"}
 		}
-		r.Discover = func(roots, sources []string) []discovery.Repo {
+		r.Discover = func(roots, sources []string) ([]discovery.Repo, []discovery.Skipped) {
 			if len(sources) == 0 {
-				return nil
+				return nil, nil
 			}
 			found, _ := discovery.ResolveRepo(repo)
 			found.Source = discovery.SourceClaude
-			return []discovery.Repo{found}
+			return []discovery.Repo{found}, nil
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)

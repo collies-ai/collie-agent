@@ -99,7 +99,9 @@ type Runner struct {
 	// FindAgents and Discover are replaced by tests. Discover finds the repos under the root folders and, for each of
 	// the sources the person allowed (config.json discover), the ones Claude Code or Codex trust.
 	FindAgents func(ctx context.Context) []machine.Agent
-	Discover   func(roots, sources []string) []discovery.Repo
+	Discover   func(roots, sources []string) ([]discovery.Repo, []discovery.Skipped)
+	// CheckGit checks git as the sessions will run it, before every inventory; nil is discovery.CheckGit.
+	CheckGit func(ctx context.Context) discovery.GitCheck
 	// ReloadSettings rereads config.json; every heartbeat calls it, so a change applies without a restart. Nil keeps
 	// the Settings given at start.
 	ReloadSettings func() (*config.Settings, error)
@@ -332,6 +334,9 @@ func (r *Runner) Loop(ctx context.Context) error {
 	st.Connection = ""
 	st.Running = nil
 	st.Resumed = nil
+	// Checked again by this run, which logs what it finds.
+	st.Git = nil
+	st.Skipped = nil
 	r.state = st
 	r.updateState(func(*config.State) {})
 
@@ -631,12 +636,14 @@ func (r *Runner) waitSignal(ctx context.Context, d time.Duration, ch <-chan stru
 func (r *Runner) reportInventory(ctx context.Context) error {
 	discover := r.Discover
 	if discover == nil {
-		discover = func(roots, sources []string) []discovery.Repo {
+		discover = func(roots, sources []string) ([]discovery.Repo, []discovery.Skipped) {
 			home, _ := os.UserHomeDir()
-			return discovery.Discover(home, sources, roots)
+			return discovery.DiscoverAll(home, sources, roots)
 		}
 	}
-	repos := discover(r.settings().RootFolders, r.settings().DiscoverFrom())
+	r.checkGit(ctx)
+	repos, skipped := discover(r.settings().RootFolders, r.settings().DiscoverFrom())
+	r.noteSkipped(skipped)
 	// Discovered folders are allowed binding folders. When they change, the dispatcher's boundary changes right away
 	// (a repo no longer trusted is refused from the next offer, whatever collie answers), and the bindings are synced
 	// again so the ones refused for lack of a folder are checked again. A failed sync is retried by the next heartbeat

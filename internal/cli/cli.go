@@ -390,7 +390,9 @@ func (a *App) run(p config.Profile, args []string) int {
 		api = a.MachineAPI(creds.Server, creds.MachineToken)
 	}
 	r := &agent.Runner{Profile: p, MachineID: creds.MachineID, API: api, Settings: settings, Log: logger, Sleep: a.RunSleep}
-	r.Discover = func(roots, sources []string) []discovery.Repo { return discovery.Discover(a.Home, sources, roots) }
+	r.Discover = func(roots, sources []string) ([]discovery.Repo, []discovery.Skipped) {
+		return discovery.DiscoverAll(a.Home, sources, roots)
+	}
 	r.ReloadSettings = p.LoadSettings
 	if exe != "" {
 		r.Updater = a.updater(exe)
