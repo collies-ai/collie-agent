@@ -456,14 +456,28 @@ pull requests from forks, and the release workflow only runs on `main` and `v*` 
 
 | Secret | Value |
 | --- | --- |
-| `MACOS_SIGN_P12` | The **Developer ID Application** certificate with its private key, exported from Keychain Access as `.p12`, base64-encoded (`base64 -i cert.p12`). |
+| `MACOS_SIGN_P12` | The **Developer ID Application** certificate with its private key **and its whole chain** (the Developer ID G2 intermediate and Apple Root CA) as `.p12`, base64-encoded (`base64 -i cert.p12`). Without the root, quill writes a designated requirement that the binary does not satisfy (`certificate root[...]` instead of `certificate 1[...]`), and macOS permissions would not carry over between releases. |
 | `MACOS_SIGN_PASSWORD` | The password given to that `.p12` export. |
 | `MACOS_NOTARY_ISSUER_ID` | App Store Connect > Users and Access > Integrations > App Store Connect API: the Issuer ID. |
 | `MACOS_NOTARY_KEY_ID` | The Key ID of a team API key with the Developer role, created there. |
 | `MACOS_NOTARY_KEY` | That key's `AuthKey_<id>.p8`, base64-encoded. |
 
-It needs a membership in the Apple Developer Program (the certificate is created in Xcode > Settings > Accounts >
-Manage Certificates, or at developer.apple.com with a certificate signing request from Keychain Access). Then:
+It needs a membership in the Apple Developer Program. The certificate can be made without Keychain Access: create a
+key and a certificate signing request with openssl, upload the request at developer.apple.com > Certificates >
+Developer ID Application, download the `.cer`, and build the `.p12` with the chain (GoReleaser's quill module ships
+both Apple certificates, under `quill/pki/apple/certs`):
+
+```sh
+openssl genrsa -out developer-id.key 2048
+openssl req -new -key developer-id.key -out developer-id.csr -subj "/CN=collie-agent Developer ID"
+# upload developer-id.csr, download developerID_application.cer
+openssl x509 -inform DER -in developerID_application.cer -out developer-id.pem
+cat DeveloperIDG2CA.pem AppleIncRootCertificate.pem > chain.pem
+openssl pkcs12 -export -inkey developer-id.key -in developer-id.pem -certfile chain.pem -out cert.p12
+```
+
+`codesign -d -r- collie-agent` on a signed binary must show `certificate 1[field.1.2.840.113635.100.6.2.6]`, and
+`codesign --verify --strict` must pass. Then:
 
 ```sh
 gh secret set MACOS_SIGN_P12 --body "$(base64 -i cert.p12)"
