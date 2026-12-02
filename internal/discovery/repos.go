@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"bufio"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -37,6 +38,7 @@ type Repo struct {
 	LastUsed time.Time
 
 	commonDir string // the git dir holding config and refs (the main .git of a worktree)
+	configErr error  // why the git config could not be read (nil when it was, or when there is none)
 }
 
 // ScanRepos walks the root folders (up to MaxDepth) and returns the git repos it finds, resolved with ResolveRepo:
@@ -45,43 +47,101 @@ type Repo struct {
 // dependency folders, and does not follow symlinks below a root. A repo resolved outside its root (a worktree of a
 // clone kept elsewhere) is not reported.
 func ScanRepos(roots []string) []Repo {
+	return scanRepos(roots, SourceRoot, nil)
+}
+
+// scanRepos is ScanRepos telling c which folders it skipped (a root that is missing or blocks, a repo that blocks or
+// whose git config cannot be read), as found through source.
+func scanRepos(roots []string, source string, c *collector) []Repo {
 	var out []Repo
 	seen := map[string]bool{}
 	for _, root := range roots {
 		root = filepath.Clean(root)
-		realRoot, err := filepath.EvalSymlinks(root)
-		if err != nil {
-			continue
+		found, reason := probe(root, RootTimeout, func() []Repo { return walkRoot(root, source, c) })
+		if reason != "" {
+			c.skip(root, source, reason)
 		}
-		base := strings.Count(root, string(filepath.Separator))
-		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				if path == root {
-					return filepath.SkipDir
-				}
-				return nil // unreadable entry: skip it, keep walking
+		for _, r := range found {
+			if !seen[r.Path] {
+				seen[r.Path] = true
+				out = append(out, r)
 			}
-			if !d.IsDir() {
-				return nil
-			}
-			if path != root && (strings.HasPrefix(d.Name(), ".") || skipDirs[d.Name()]) {
-				return filepath.SkipDir
-			}
-			if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
-				// A worktree whose main checkout lies outside the root is left out: a binding there would be refused.
-				if r, ok := ResolveRepo(path); ok && !seen[r.Path] && within(r.Path, realRoot) {
-					seen[r.Path] = true
-					out = append(out, r)
-				}
-				return filepath.SkipDir
-			}
-			if strings.Count(path, string(filepath.Separator))-base >= MaxDepth {
-				return filepath.SkipDir
-			}
-			return nil
-		})
+		}
 	}
 	return out
+}
+
+// walkRoot returns the repos under one root folder (see ScanRepos). Each repo is read with probe, so one that blocks is
+// skipped and the walk goes on.
+func walkRoot(root, source string, c *collector) []Repo {
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		c.skip(root, source, "cannot open it: "+errText(err))
+		return nil
+	}
+	var out []Repo
+	seen := map[string]bool{}
+	base := strings.Count(root, string(filepath.Separator))
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if path == root {
+				c.skip(root, source, "cannot read it: "+errText(err))
+				return filepath.SkipDir
+			}
+			return nil // unreadable entry: skip it, keep walking
+		}
+		if !d.IsDir() {
+			return nil
+		}
+		if path != root && (strings.HasPrefix(d.Name(), ".") || skipDirs[d.Name()]) {
+			return filepath.SkipDir
+		}
+		if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
+			// A worktree whose main checkout lies outside the root is left out: a binding there would be refused.
+			r, ok := resolveProbed(path, source, c)
+			if ok && !seen[r.Path] && within(r.Path, realRoot) {
+				seen[r.Path] = true
+				out = append(out, r)
+			}
+			return filepath.SkipDir
+		}
+		if strings.Count(path, string(filepath.Separator))-base >= MaxDepth {
+			return filepath.SkipDir
+		}
+		return nil
+	})
+	return out
+}
+
+// resolveProbed is ResolveRepo bounded by FolderTimeout. A folder that blocks, or a repo whose git config cannot be
+// read (its remotes are unknown, so it can match no codebase), is told to c and left out.
+func resolveProbed(path, source string, c *collector) (Repo, bool) {
+	type result struct {
+		repo Repo
+		ok   bool
+	}
+	res, reason := probe(path, FolderTimeout, func() result {
+		r, ok := ResolveRepo(path)
+		return result{r, ok}
+	})
+	if reason != "" {
+		c.skip(path, source, reason)
+		return Repo{}, false
+	}
+	if res.ok && res.repo.configErr != nil {
+		c.skip(res.repo.Path, source, "cannot read its git config: "+errText(res.repo.configErr))
+		return Repo{}, false
+	}
+	return res.repo, res.ok
+}
+
+// errText is err without the path os errors repeat (the path is already told next to the reason).
+func errText(err error) string {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err.Error()
+	}
+	return err.Error()
 }
 
 // within tells whether path is root or under it (both symlink-free).
@@ -173,12 +233,14 @@ func readPointer(file, prefix, base string) string {
 
 // newRepo reads the repo at path: remotes from the common git dir's config, the branch from headDir's HEAD.
 func newRepo(path, headDir, commonDir string, worktree bool) Repo {
+	remotes, err := readRemotes(filepath.Join(commonDir, "config"))
 	return Repo{
 		Path:      path,
-		Remotes:   readRemotes(filepath.Join(commonDir, "config")),
+		Remotes:   remotes,
 		Worktree:  worktree,
 		Branch:    readHeadBranch(filepath.Join(headDir, "HEAD")),
 		commonDir: commonDir,
+		configErr: err,
 	}
 }
 
@@ -229,11 +291,15 @@ var (
 	urlRe     = regexp.MustCompile(`^url\s*=\s*(.+)$`)
 )
 
-// readRemotes reads the name and url of every [remote "..."] section of a git config file, without running git.
-func readRemotes(path string) []Remote {
+// readRemotes reads the name and url of every [remote "..."] section of a git config file, without running git. A
+// missing file has no remotes; any other error opening it is returned.
+func readRemotes(path string) ([]Remote, error) {
 	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer f.Close()
 	var out []Remote
@@ -256,5 +322,5 @@ func readRemotes(path string) []Remote {
 			}
 		}
 	}
-	return out
+	return out, nil
 }
