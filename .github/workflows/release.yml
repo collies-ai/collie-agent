@@ -53,6 +53,14 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_COMMITS: ${{ github.ref_type == 'branch' }}
           PUBLISHED_FILE: ${{ runner.temp }}/published
+          # Developer ID signing and notarization of the macOS binaries (.goreleaser.yaml, README "Signing the macOS
+          # binary"). Unset: they keep the ad-hoc signature. Secrets never reach pull requests from forks, and this
+          # workflow only runs on main and v* tags.
+          MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
+          MACOS_SIGN_PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -80,6 +88,17 @@ jobs:
           curl -fsSL "https://github.com/collies-ai/collie-agent/releases/download/$TAG/install.sh" \
             | COLLIE_AGENT_VERSION="$TAG" sh
           "$COLLIE_AGENT_INSTALL_DIR/collie-agent" version | grep -F "$TAG"
+      - name: the macOS binary carries a Developer ID signature
+        if: runner.os == 'macOS'
+        env:
+          SIGNED: ${{ secrets.MACOS_SIGN_P12 != '' }}
+          BIN: ${{ runner.temp }}/bin/collie-agent
+        run: |
+          codesign -dv "$BIN" 2>&1 | tee "$RUNNER_TEMP/codesign.txt"
+          if [ "$SIGNED" = true ]; then
+            codesign --verify --strict "$BIN"
+            grep -q '^TeamIdentifier=[A-Z0-9]' "$RUNNER_TEMP/codesign.txt"
+          fi
       - name: releases/latest points at it
         env:
           TAG: ${{ needs.release.outputs.latest }}

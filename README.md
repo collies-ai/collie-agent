@@ -443,6 +443,40 @@ To pick a version by hand, push the tag yourself:
 git tag v1.0.0 && git push origin v1.0.0
 ```
 
+### Signing the macOS binary
+
+Without a signing identity, the macOS binaries carry the ad-hoc signature Go's linker adds (`Identifier=a.out`,
+`Signature=adhoc`). macOS then knows the binary only by its exact hash, so a permission granted to it (Full Disk Access,
+needed when a repo or the git config lives on an external disk or in a protected folder) is lost with every update.
+With a Developer ID signature the identity is the team and the identifier, which every release keeps.
+
+GoReleaser signs and notarizes the darwin binaries (`notarize` in `.goreleaser.yaml`, with quill, on the Linux runner)
+when the repository has these Actions secrets; without `MACOS_SIGN_P12` it skips the step. Secrets are not exposed to
+pull requests from forks, and the release workflow only runs on `main` and `v*` tags, so a public repo is fine.
+
+| Secret | Value |
+| --- | --- |
+| `MACOS_SIGN_P12` | The **Developer ID Application** certificate with its private key, exported from Keychain Access as `.p12`, base64-encoded (`base64 -i cert.p12`). |
+| `MACOS_SIGN_PASSWORD` | The password given to that `.p12` export. |
+| `MACOS_NOTARY_ISSUER_ID` | App Store Connect > Users and Access > Integrations > App Store Connect API: the Issuer ID. |
+| `MACOS_NOTARY_KEY_ID` | The Key ID of a team API key with the Developer role, created there. |
+| `MACOS_NOTARY_KEY` | That key's `AuthKey_<id>.p8`, base64-encoded. |
+
+It needs a membership in the Apple Developer Program (the certificate is created in Xcode > Settings > Accounts >
+Manage Certificates, or at developer.apple.com with a certificate signing request from Keychain Access). Then:
+
+```sh
+gh secret set MACOS_SIGN_P12 --body "$(base64 -i cert.p12)"
+gh secret set MACOS_SIGN_PASSWORD
+gh secret set MACOS_NOTARY_ISSUER_ID
+gh secret set MACOS_NOTARY_KEY_ID
+gh secret set MACOS_NOTARY_KEY --body "$(base64 -i AuthKey_XXXXXXXXXX.p8)"
+```
+
+The next release is signed, and the macOS smoke test checks it (`codesign --verify --strict` and a `TeamIdentifier`).
+A machine that granted Full Disk Access to an ad-hoc signed collie-agent has to grant it once more after the first
+signed update; from then on it holds across updates.
+
 ## Protocol
 
 collie-agent talks to collie over HTTPS:
