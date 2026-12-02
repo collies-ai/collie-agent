@@ -81,8 +81,11 @@ func (l *Launchd) Render(s Spec) (string, error) {
 	b.WriteString("\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n")
 	key(&b, "ThrottleInterval")
 	b.WriteString("\t<integer>10</integer>\n")
+	// Standard, not Background: macOS keeps a Background job and everything it starts (the agent sessions, their test
+	// suites and builds) on the efficiency cores with throttled I/O. A collie Rails suite took 238 s that way instead of
+	// 27 s, and vitest tests timed out at random. The sessions do work a person asked for.
 	key(&b, "ProcessType")
-	str(&b, "Background")
+	str(&b, "Standard")
 	key(&b, "StandardOutPath")
 	str(&b, l.LogPath())
 	key(&b, "StandardErrorPath")
