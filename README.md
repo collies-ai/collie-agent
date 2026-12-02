@@ -451,7 +451,9 @@ needed when a repo or the git config lives on an external disk or in a protected
 With a Developer ID signature the identity is the team and the identifier, which every release keeps.
 
 GoReleaser signs and notarizes the darwin binaries (`notarize` in `.goreleaser.yaml`, with quill, on the Linux runner)
-when the repository has these Actions secrets; without `MACOS_SIGN_P12` it skips the step. Secrets are not exposed to
+when the repository has these Actions secrets; without `MACOS_SIGN_P12` it skips the step. The three `MACOS_NOTARY_*`
+are optional: without them the binaries are signed but not notarized, which is enough for permissions to survive
+updates (notarization matters to Gatekeeper, and `install.sh` downloads with curl, which sets no quarantine). Secrets are not exposed to
 pull requests from forks, and the release workflow only runs on `main` and `v*` tags, so a public repo is fine.
 
 | Secret | Value |
