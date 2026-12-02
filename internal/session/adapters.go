@@ -603,6 +603,32 @@ func (Codex) Binary() string { return "codex" }
 // on), full has no sandbox, plan is read-only. Anything else is auto.
 var codexSandbox = map[string]string{"auto": "workspace-write", "full": "danger-full-access", "plan": "read-only"}
 
+// AgentGithubCache is where agent-github (the runner's GitHub App identity per role, see the install-runner skill)
+// caches its installation tokens, relative to the home directory.
+const AgentGithubCache = ".cache/agent-github"
+
+// codexWritableRoots are the directories a workspace-write codex may write besides its worktree: the session's own
+// dir, where a review writes its answer (COLLIE_REVIEW_FILE), and agent-github's token cache when the runner has one.
+// Without the cache a reviewer whose App token had expired could not mint a new one, so gh fell back to the person's
+// login and its review counted as theirs (collie goal #202). Passed as config, which `codex exec resume` takes too.
+func codexWritableRoots(l Launch) []string {
+	var roots []string
+	if l.SessionDir != "" {
+		roots = append(roots, l.SessionDir)
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		if cache := filepath.Join(home, AgentGithubCache); isDir(cache) {
+			roots = append(roots, cache)
+		}
+	}
+	return roots
+}
+
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
 // codexCoordinatorIsolation keeps a coordinator session (its scratch dir is no repo: --skip-git-repo-check) away from
 // the person's own Codex setup and from anything but collie's MCP:
 //   - --ignore-user-config skips $CODEX_HOME/config.toml (their MCP servers, profiles, hooks, model settings); sign-in
@@ -643,6 +669,10 @@ func (Codex) Command(l Launch) (Command, error) {
 		// workspace-write cuts the network by default, and with approval_policy never nothing can ask for it: tests that
 		// listen on localhost and gh (a review's comment on the PR) fail. Writes stay inside the worktree.
 		network = []string{"-c", "sandbox_workspace_write.network_access=true"}
+		if roots := codexWritableRoots(l); len(roots) > 0 {
+			list, _ := json.Marshal(roots)
+			network = append(network, "-c", "sandbox_workspace_write.writable_roots="+string(list))
+		}
 	}
 	// A review answers with the review itself (ReviewFile), in the shape collie takes: codex enforces it. Any agent is
 	// also told where to write it (COLLIE_REVIEW_FILE, set by the manager).
