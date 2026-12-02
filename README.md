@@ -387,7 +387,8 @@ instead.
 `research`, `reviewer`, `qa-browser`, `coordinator` and `loop`; a coordinator's or a machine loop's scratch dir), with `COLLIE_SESSION_ID`, `COLLIE_PURPOSE`, `COLLIE_PROJECT` and `COLLIE_CODEBASE`
 set: for example, a script of yours that gives the reviewer its own git and GitHub identity in that worktree. Its output
 goes to the session's log; if it fails (or runs past two minutes) the session stops before the agent starts. collie-agent
-knows nothing about what the command does.
+knows nothing about what the command does. The agent gets the same four variables, so a tool it runs (a `gh` wrapper
+that picks the GitHub identity by purpose) knows its session even outside the worktree.
 
 ```json
 { "session_setup": { "reviewer": "~/bin/use-review-identity" } }

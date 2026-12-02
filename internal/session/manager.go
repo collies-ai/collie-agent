@@ -665,6 +665,9 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 	cmd.Dir = worktree
 	cmd.Env = append(os.Environ(), spec.Env...)
 	cmd.Env = append(cmd.Env, TokenEnv+"="+s.Accepted.SessionToken, "COLLIE_MCP_URL="+mcpURL(s))
+	// The agent gets the session's details too, as session_setup does: a tool of the person's (a gh wrapper that picks
+	// the GitHub identity) can tell which session and purpose it runs for from any directory, not only the worktree.
+	cmd.Env = append(cmd.Env, sessionEnv(s)...)
 	if s.Dispatch.Purpose == "reviewer" {
 		// Whatever the agent, a review can answer in collie's review shape: collie's review steps tell it to write the
 		// verdict to COLLIE_REVIEW_FILE (codex is also held to it by --output-schema), and readReview sends it.
@@ -1154,9 +1157,7 @@ func (m *Manager) setup(ctx context.Context, s dispatch.Session, worktree string
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 	cmd.Dir = worktree
-	cmd.Env = append(os.Environ(),
-		"COLLIE_SESSION_ID="+strconv.FormatInt(s.ID, 10), "COLLIE_PURPOSE="+s.Dispatch.Purpose,
-		"COLLIE_PROJECT="+s.Dispatch.Project, "COLLIE_CODEBASE="+s.Dispatch.Codebase)
+	cmd.Env = append(os.Environ(), sessionEnv(s)...)
 	out, err := cmd.CombinedOutput()
 	m.logf("session %d: session_setup (%s): %s", s.ID, s.Dispatch.Purpose, strings.TrimSpace(string(out)))
 	if err != nil {
@@ -1167,6 +1168,14 @@ func (m *Manager) setup(ctx context.Context, s dispatch.Session, worktree string
 		return fmt.Errorf("session_setup for %s failed: %v: %s", s.Dispatch.Purpose, err, tail)
 	}
 	return nil
+}
+
+// sessionEnv is what session_setup and the agent learn about their session.
+func sessionEnv(s dispatch.Session) []string {
+	return []string{
+		"COLLIE_SESSION_ID=" + strconv.FormatInt(s.ID, 10), "COLLIE_PURPOSE=" + s.Dispatch.Purpose,
+		"COLLIE_PROJECT=" + s.Dispatch.Project, "COLLIE_CODEBASE=" + s.Dispatch.Codebase,
+	}
 }
 
 // writeReviewSchema writes the review shape to the session dir and returns its path.
