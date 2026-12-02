@@ -286,6 +286,9 @@ func setup(t *testing.T, f *fakeCollie) (*Runner, *recSessions, string) {
 		Settings:   &config.Settings{RootFolders: []string{root}, MaxConcurrency: 3},
 		Sleep:      shortSleep,
 		FindAgents: func(context.Context) []machine.Agent { return []machine.Agent{{Name: "claude", Version: "2.1.0"}} },
+		CheckGit: func(context.Context) discovery.GitCheck {
+			return discovery.GitCheck{Path: "/usr/bin/git", Version: "git version 2.50.0"}
+		},
 		Discover: func(roots, _ []string) ([]discovery.Repo, []discovery.Skipped) {
 			return discovery.DiscoverAll("", nil, roots)
 		},
@@ -352,6 +355,10 @@ func TestDispatchesOverTheCable(t *testing.T) {
 	f.offer(offerFor(3, 12))
 	waitFor(t, "three acks", func() bool { return len(f.snapshotAcks()) == 3 })
 	checkAcks(t, f, sess, repo)
+	// The inventory is reported by its own loop, concurrently with the dispatches: wait for it and for the state it
+	// leaves behind instead of assuming it beat the acks.
+	waitFor(t, "the inventory", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return len(f.inventory) > 0 })
+	waitFor(t, "the repos count in the state", func() bool { st, _ := r.Profile.LoadState(); return st.Repos == 1 })
 
 	f.mu.Lock()
 	polls := f.polls
