@@ -5,9 +5,11 @@ package session
 
 import (
 	_ "embed"
+	"strconv"
 	"strings"
 
 	"github.com/collies-ai/collie-agent/internal/bindings"
+	"github.com/collies-ai/collie-agent/internal/machine"
 )
 
 // The fixed prompts, copied word for word from collie's Runner::WORKER_PROMPT, QA_PROMPT, REVIEWER_PROMPT,
@@ -28,6 +30,9 @@ var (
 	loopCodebasePrompt string
 	// resumePrompt is what a session resumed after a restart is told: continue, once collie confirms the work is
 	// still its own.
+	// prHeadPrompt tells a reviewer its worktree is already at the PR's head (collie-agent's own, not collie's).
+	//go:embed prompts/reviewer_pr_head.txt
+	prHeadPrompt string
 	//go:embed prompts/resume.txt
 	resumePrompt string
 	// reviewSchema is the shape of a review agent's final answer, for agents that take one (codex --output-schema).
@@ -40,6 +45,17 @@ var (
 // does: absent or unknown is repoless), followed by the job reference in the <routine-fire-payload> block the
 // prompt waits for.
 func PromptFor(purpose, loopWorkspace, payload string) string {
+	return promptWithNote(purpose, loopWorkspace, payload, "")
+}
+
+// prHeadNote is what a reviewer whose worktree starts at the PR's head is told: which PR, commit and branch.
+func prHeadNote(pr machine.PullRequest, commit, branch string) string {
+	return strings.NewReplacer("{repo}", pr.Repo, "{number}", strconv.Itoa(pr.Number), "{sha}", commit, "{branch}", branch).
+		Replace(prHeadPrompt)
+}
+
+// promptWithNote is PromptFor with note, when not empty, as a paragraph between the prompt and the payload.
+func promptWithNote(purpose, loopWorkspace, payload, note string) string {
 	var p string
 	switch purpose {
 	case "qa-browser":
@@ -56,5 +72,9 @@ func PromptFor(purpose, loopWorkspace, payload string) string {
 	default:
 		p = workerPrompt
 	}
-	return strings.TrimRight(p, "\n") + "\n\n<routine-fire-payload>\n" + payload + "\n</routine-fire-payload>\n"
+	p = strings.TrimRight(p, "\n")
+	if note = strings.TrimSpace(note); note != "" {
+		p += "\n" + note
+	}
+	return p + "\n\n<routine-fire-payload>\n" + payload + "\n</routine-fire-payload>\n"
 }

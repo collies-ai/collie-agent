@@ -560,13 +560,31 @@ func (m *Manager) revokedNow() bool {
 	return m.isRevoked
 }
 
+// reviewHead is the commit a review session's worktree starts at: the head of the PR collie sent (prHead), or "" to
+// start from the default branch as any session does: no PR (another purpose, an older collie), or it could not be
+// fetched or checked, which is logged and never fails the session.
+func (m *Manager) reviewHead(ctx context.Context, s dispatch.Session, dir string) string {
+	pr := s.Dispatch.PullRequest
+	if s.Dispatch.Purpose != "reviewer" || pr == nil {
+		return ""
+	}
+	commit, err := prHead(ctx, s.Binding.Folder, dir, s.Binding.RepoFullName, s.ID, *pr)
+	if err != nil {
+		m.logf("session %d: cannot start at the head of %s#%d (%v); starting from the default branch", s.ID, pr.Repo, pr.Number, err)
+		return ""
+	}
+	m.logf("session %d: starting at the head of %s#%d, %s", s.ID, pr.Repo, pr.Number, commit)
+	return commit
+}
+
 // execute prepares the worktree, runs the agent until it exits (or ctx ends, its token dies or it sits idle) and
 // returns its exit code (-1 when it never ran or was killed), the usage its output reported and whether it was stopped
 // by a graceful shutdown with what it needs to be resumed (suspend). An error from before the agent started is a
 // notStarted. A resumed session (resume) runs again in its worktree, on the resume prompt.
 func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, binary, dir, worktree string, resume *worktreeMeta, emit func(string, func(context.Context) error)) (int, Observed, bool, error) {
 	fail := func(err error) (int, Observed, bool, error) { return -1, Observed{}, false, notStarted{err} }
-	var agentSession, prompt string
+	var agentSession, prompt, note string
+	prCheckout := false // the worktree is an unvetted PR head: the agent starts without the repo's own configuration
 	payload := payloadText(s.Dispatch)
 	if resume == nil {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -596,14 +614,24 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 			if bindings.CodebaseLoop(s.Dispatch.Purpose, s.Dispatch.LoopWorkspace) {
 				base = s.Dispatch.DefaultBranch
 			}
-			if err := addWorktree(ctx, s.Binding.Folder, dir, worktree, branch, base); err != nil {
+			// A review with a PR starts at the PR's head, fetched here so the agent never has to (a sandboxed one cannot
+			// write the repo's refs); whatever goes wrong there, it starts from the default branch as any session.
+			commit := m.reviewHead(ctx, s, dir)
+			if err := addWorktreeAt(ctx, s.Binding.Folder, dir, worktree, branch, base, commit); err != nil {
 				return fail(fmt.Errorf("creating the worktree: %w", err))
+			}
+			dropFetchRef(ctx, s.Binding.Folder, dir)
+			if commit != "" {
+				if err := updateMeta(dir, func(r *worktreeMeta) { r.PRHead = commit }); err != nil {
+					return fail(fmt.Errorf("writing the session record: %w", err))
+				}
+				note, prCheckout = prHeadNote(*s.Dispatch.PullRequest, commit, branch), true
 			}
 		}
 		if err := m.setup(ctx, s, worktree); err != nil {
 			return fail(err)
 		}
-		prompt = PromptFor(s.Dispatch.Purpose, s.Dispatch.LoopWorkspace, payload)
+		prompt = promptWithNote(s.Dispatch.Purpose, s.Dispatch.LoopWorkspace, payload, note)
 	} else {
 		if err := checkResumable(ctx, *resume, dir, a); err != nil {
 			return fail(err)
@@ -614,13 +642,14 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		if err := updateMeta(dir, func(r *worktreeMeta) { r.Resumes++ }); err != nil {
 			return fail(fmt.Errorf("writing the session record: %w", err))
 		}
-		agentSession, prompt = resume.AgentSession, resumePrompt
+		agentSession, prompt, prCheckout = resume.AgentSession, resumePrompt, resume.PRHead != ""
 	}
 	name := fmt.Sprintf("collie %s #%d", s.Dispatch.Project, s.ID)
 	spec, err := a.Command(Launch{
 		Name: name, Worktree: worktree, Prompt: prompt, MCPURL: mcpURL(s),
 		PermissionMode: s.Binding.PermissionMode, Purpose: s.Dispatch.Purpose, LoopWorkspace: s.Dispatch.LoopWorkspace, Binary: binary, TokenEnv: TokenEnv, SessionDir: dir,
 		PhoneNotifications: m.PhoneNotifications, RemoteControl: m.RemoteControl, AgentSession: agentSession, Resume: resume != nil,
+		PRCheckout: prCheckout, Repo: s.Binding.Folder,
 	})
 	if err != nil {
 		return fail(err)

@@ -73,6 +73,16 @@ type Dispatch struct {
 	LoopWorkspace string `json:"loop_workspace,omitempty"`
 	RepoFullName  string `json:"repo_full_name,omitempty"`
 	DefaultBranch string `json:"default_branch,omitempty"`
+	// PullRequest is what a review session reviews (purpose reviewer): collie-agent starts the session's worktree at
+	// its head. Absent for other purposes, when collie knows no PR, and from an older collie.
+	PullRequest *PullRequest `json:"pull_request,omitempty"`
+}
+
+// PullRequest names a pull request: its repo ("owner/name"), number and, when collie knows it, its head commit.
+type PullRequest struct {
+	Repo    string `json:"repo"`
+	Number  int    `json:"number"`
+	HeadSHA string `json:"head_sha,omitempty"`
 }
 
 // Ref is a dispatch's reference: collie sends it as a number (a goal or task id), older or hand-made messages as a

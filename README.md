@@ -235,6 +235,24 @@ instead.
     never the branch the repo happens to be on. When neither tells, the session fails with that reason (fix it with
     `git remote set-head origin --auto`). A `collie/session-<id>` branch that already exists is never reused or
     deleted;
+  - a review whose dispatch names its pull request (`pull_request`: `repo`, `number` and, when collie knows it,
+    `head_sha`) starts its `collie/session-<id>` branch at the PR's head instead. collie-agent fetches
+    `pull/<number>/head` itself, outside any agent sandbox (so it works for a branch this machine never had, a stale
+    one or a fork's), from the remote whose configured URL is the PR's repo: `origin` when it is, else another one
+    (the `upstream` of a fork's clone); the binding's repo, when collie names it, must be the PR's too. It lands in a
+    temporary ref, `refs/collie-agent/session-<id>/pr-head`, deleted as soon as the branch exists (and by cleanup and
+    the startup sweep, if a crash came in between): no lasting ref per PR. The fetched commit must be `head_sha` or a
+    descendant of it (the PR moved on); with no `head_sha` it is taken as it is. The reviewer's prompt then says its
+    worktree is already at that PR and commit, and that for that PR at that commit it must review and post from there
+    without fetching or cloning; any other PR the session reviews (a stack's, the next review it is handed) is not
+    checked out. A PR head is code nobody vetted yet, so the agent starts without the repo's own agent configuration,
+    on a resume too: Claude Code with `--setting-sources user` (no project or local settings, so none of the PR's
+    hooks; its `.mcp.json` is already ignored), Codex with the repo and the worktree marked untrusted for that run (no
+    project `.codex/config.toml`) and `--ignore-rules`. Your own configuration, collie-agent's and `session_setup`
+    still apply (a `reviewer` setup command runs in the PR's checkout: keep it to identity setup). Everything else
+    (record, cleanup, sweep, resume) is a code session's. When the dispatch has no `pull_request` (an older collie),
+    no remote is the PR's repo, or the fetch or the sha check fails, the review starts from the default branch
+    with the usual prompt, and the reason is logged: the session never fails for it;
   - the agent CLI runs there with collie's runner prompt for the binding's purpose (worker, `qa-browser` or
     `reviewer`; a coordinator or a loop targeted at the machine runs outside any repo, see **Coordinator** and **Loops** above) and the job reference appended in `<routine-fire-payload>`;
   - it reaches collie's MCP server with a short-lived session token (1 hour, renewed 10 minutes before it expires)
