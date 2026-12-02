@@ -28,7 +28,7 @@ release or `COLLIE_AGENT_INSTALL_DIR` for another directory. Running it again up
 collie-agent pair               # shows a code and opens collie in the browser; approve it there
 collie-agent roots add ~/code   # optional: more folders to look for repos in (see Discovery below)
 collie-agent service install    # launchd user agent on macOS, systemd user unit on Linux
-collie-agent status             # pairing, connection, roots, bindings and service
+collie-agent status             # pairing, connection, roots, repos, git, bindings and service: what is wrong and how to fix it
 ```
 
 `pair` uses the OAuth device flow (RFC 8628): it prints a code and a link, opens the browser when there is one
@@ -57,7 +57,7 @@ without retrying. To pair again, run `collie-agent pair --force`.
 | `service status` | What launchd or systemd says about it (exit 0 when running). |
 | `service start\|stop\|restart` (or `start`, `stop`, `restart`) | Starts, stops or restarts the installed service. A stopped service starts again at the next login. |
 | `roots add\|remove <folder>`, `roots list` | Manages the root folders. A running agent picks the change up within a minute. |
-| `status` | Pairing, last heartbeat, how dispatches arrive, the sessions restored at startup, roots, discovery, repos, bindings, last error and the service. |
+| `status` | Pairing, last heartbeat, how dispatches arrive, the sessions restored at startup, roots, discovery, repos, the folders the last scan skipped and why, whether git works for the sessions, bindings, last error and the service, with a `fix:` line where there is one. |
 | `run` | Runs in the foreground: what the service runs. |
 | `update [--version vX.Y.Z]` | Installs the latest release (or that one) over this binary. A running service keeps the old version until `restart`. |
 | `version` | Prints the version. |
@@ -129,7 +129,11 @@ instead.
     nothing.
 
   Missing folders, temp dirs (`/tmp`, `/var/folders`) and worktrees (`*/.claude/worktrees/*`) are skipped, and repos
-  without a remote are ignored. It then asks collie for the codebases of the projects granted to this machine, and
+  without a remote are ignored. Each folder is read with a 10-second limit (2 minutes for the walk of a root folder):
+  a folder the OS keeps collie-agent from reading can block instead of failing (on macOS, privacy protection on an
+  external disk or a protected folder), and one such folder must not stall the rest. A folder that blocks, a repo
+  whose `.git/config` cannot be read and a root folder that does not exist are logged and listed by `status`
+  (`Skipped:`); one still blocked from an earlier scan is skipped right away. It then asks collie for the codebases of the projects granted to this machine, and
   reports only the repos whose remote matches one. A remote matches when it is a github.com repo with the codebase's `owner/name` (https, `ssh://` or `git@host:`
   remotes; for ssh remotes the host is resolved through `~/.ssh/config` as ssh does, so an alias whose `HostName` is
   github.com counts and a `Host github.com` sent elsewhere does not): a gitlab.com remote with the same `owner/name`
@@ -144,6 +148,13 @@ instead.
   or its repo changed): over the cable (`codebases_changed`), or through a newer `codebases_version` in the heartbeat
   answer while the cable is down. A burst of changes makes one rescan, and a report that fails is retried after 5
   seconds, doubling up to 2 minutes, instead of waiting for the next interval.
+- **Git check.** Before every scan it checks git as its sessions will run it, with the service's PATH and
+  permissions: git is in PATH, the global config files (`GIT_CONFIG_GLOBAL`, or `~/.gitconfig` and
+  `$XDG_CONFIG_HOME/git/config`) can be opened (git skips one it cannot read without a word), and `git --version` and
+  `git config --list --show-origin` work (an `include.path` git cannot read makes every git command fail). A failure is
+  logged with what to do, and `status` shows the agent's last check (`Git:`). On macOS a session runs git with
+  collie-agent's permissions, not the terminal's: a git config on an external disk needs Full Disk Access for the
+  collie-agent binary.
 - **Bindings.** In collie you bind a codebase found on this machine to an agent. collie-agent fetches the bindings
   whenever collie's `bindings_version` changes. **The machine has the last word**: a binding whose folder is outside
   the root folders (after resolving symlinks) is refused whatever collie says, unless discovery is on and the folder is
