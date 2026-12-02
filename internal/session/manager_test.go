@@ -1348,6 +1348,54 @@ func TestCodexGetsTheNetworkInsideItsWorkspaceSandbox(t *testing.T) {
 	}
 }
 
+// A workspace-write codex may also write its session dir (a review's COLLIE_REVIEW_FILE) and agent-github's token
+// cache: without it a reviewer with an expired App token posted its review as the person (collie goal #202). Resume
+// gets them too, as config. Full has no sandbox and plan stays read-only: neither gets them.
+func TestCodexCanWriteItsSessionDirAndTheAgentGithubCache(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	sessionDir := filepath.Join(t.TempDir(), "93")
+	rootsFor := func(l Launch) string {
+		c, err := (Codex{}).Command(l)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, a := range c.Args {
+			if strings.HasPrefix(a, "sandbox_workspace_write.writable_roots=") && i > 0 && c.Args[i-1] == "-c" {
+				return strings.TrimPrefix(a, "sandbox_workspace_write.writable_roots=")
+			}
+		}
+		return ""
+	}
+	launch := Launch{PermissionMode: "auto", TokenEnv: TokenEnv, Prompt: "p", SessionDir: sessionDir}
+
+	// No agent-github on this runner: only the session dir.
+	if got, want := rootsFor(launch), `["`+sessionDir+`"]`; got != want {
+		t.Errorf("writable roots = %s, want %s", got, want)
+	}
+
+	cache := filepath.Join(home, AgentGithubCache)
+	if err := os.MkdirAll(cache, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	want := `["` + sessionDir + `","` + cache + `"]`
+	if got := rootsFor(launch); got != want {
+		t.Errorf("writable roots = %s, want %s", got, want)
+	}
+	resume := launch
+	resume.Resume, resume.AgentSession = true, "thread-1"
+	if got := rootsFor(resume); got != want {
+		t.Errorf("resume: writable roots = %s, want %s", got, want)
+	}
+	for _, mode := range []string{"full", "plan"} {
+		l := launch
+		l.PermissionMode = mode
+		if got := rootsFor(l); got != "" {
+			t.Errorf("mode %s: writable roots %s, want none", mode, got)
+		}
+	}
+}
+
 func reviewSession(id int64, agent, repo string) dispatch.Session {
 	s := session(id, agent, repo, "auto")
 	s.Dispatch.Purpose, s.Dispatch.Kind = "reviewer", "review"
