@@ -28,7 +28,7 @@ release or `COLLIE_AGENT_INSTALL_DIR` for another directory. Running it again up
 collie-agent pair               # shows a code and opens collie in the browser; approve it there
 collie-agent roots add ~/code   # optional: more folders to look for repos in (see Discovery below)
 collie-agent service install    # launchd user agent on macOS, systemd user unit on Linux
-collie-agent status             # pairing, connection, roots, bindings and service
+collie-agent status             # pairing, connection, roots, repos, git, bindings and service: what is wrong and how to fix it
 ```
 
 `pair` uses the OAuth device flow (RFC 8628): it prints a code and a link, opens the browser when there is one
@@ -57,7 +57,7 @@ without retrying. To pair again, run `collie-agent pair --force`.
 | `service status` | What launchd or systemd says about it (exit 0 when running). |
 | `service start\|stop\|restart` (or `start`, `stop`, `restart`) | Starts, stops or restarts the installed service. A stopped service starts again at the next login. |
 | `roots add\|remove <folder>`, `roots list` | Manages the root folders. A running agent picks the change up within a minute. |
-| `status` | Pairing, last heartbeat, how dispatches arrive, the sessions restored at startup, roots, discovery, repos, bindings, last error and the service. |
+| `status` | Pairing, last heartbeat, how dispatches arrive, the sessions restored at startup, roots, discovery, repos, the folders the last scan skipped and why, whether git works for the sessions, bindings, last error and the service, with a `fix:` line where there is one. |
 | `run` | Runs in the foreground: what the service runs. |
 | `update [--version vX.Y.Z]` | Installs the latest release (or that one) over this binary. A running service keeps the old version until `restart`. |
 | `version` | Prints the version. |
@@ -129,7 +129,11 @@ instead.
     nothing.
 
   Missing folders, temp dirs (`/tmp`, `/var/folders`) and worktrees (`*/.claude/worktrees/*`) are skipped, and repos
-  without a remote are ignored. It then asks collie for the codebases of the projects granted to this machine, and
+  without a remote are ignored. Each folder is read with a 10-second limit (2 minutes for the walk of a root folder):
+  a folder the OS keeps collie-agent from reading can block instead of failing (on macOS, privacy protection on an
+  external disk or a protected folder), and one such folder must not stall the rest. A folder that blocks, a repo
+  whose `.git/config` cannot be read and a root folder that does not exist are logged and listed by `status`
+  (`Skipped:`); one still blocked from an earlier scan is skipped right away. It then asks collie for the codebases of the projects granted to this machine, and
   reports only the repos whose remote matches one. A remote matches when it is a github.com repo with the codebase's `owner/name` (https, `ssh://` or `git@host:`
   remotes; for ssh remotes the host is resolved through `~/.ssh/config` as ssh does, so an alias whose `HostName` is
   github.com counts and a `Host github.com` sent elsewhere does not): a gitlab.com remote with the same `owner/name`
@@ -144,6 +148,13 @@ instead.
   or its repo changed): over the cable (`codebases_changed`), or through a newer `codebases_version` in the heartbeat
   answer while the cable is down. A burst of changes makes one rescan, and a report that fails is retried after 5
   seconds, doubling up to 2 minutes, instead of waiting for the next interval.
+- **Git check.** Before every scan it checks git as its sessions will run it, with the service's PATH and
+  permissions: git is in PATH, the global config files (`GIT_CONFIG_GLOBAL`, or `~/.gitconfig` and
+  `$XDG_CONFIG_HOME/git/config`) can be opened (git skips one it cannot read without a word), and `git --version` and
+  `git config --list --show-origin` work (an `include.path` git cannot read makes every git command fail). A failure is
+  logged with what to do, and `status` shows the agent's last check (`Git:`). On macOS a session runs git with
+  collie-agent's permissions, not the terminal's: a git config on an external disk needs Full Disk Access for the
+  collie-agent binary.
 - **Bindings.** In collie you bind a codebase found on this machine to an agent. collie-agent fetches the bindings
   whenever collie's `bindings_version` changes. **The machine has the last word**: a binding whose folder is outside
   the root folders (after resolving symlinks) is refused whatever collie says, unless discovery is on and the folder is
@@ -431,6 +442,56 @@ To pick a version by hand, push the tag yourself:
 ```sh
 git tag v1.0.0 && git push origin v1.0.0
 ```
+
+### Signing the macOS binary
+
+Without a signing identity, the macOS binaries carry the ad-hoc signature Go's linker adds (`Identifier=a.out`,
+`Signature=adhoc`). macOS then knows the binary only by its exact hash, so a permission granted to it (Full Disk Access,
+needed when a repo or the git config lives on an external disk or in a protected folder) is lost with every update.
+With a Developer ID signature the identity is the team and the identifier, which every release keeps.
+
+GoReleaser signs and notarizes the darwin binaries (`notarize` in `.goreleaser.yaml`, with quill, on the Linux runner)
+when the repository has these Actions secrets; without `MACOS_SIGN_P12` it skips the step. The three `MACOS_NOTARY_*`
+are optional: without them the binaries are signed but not notarized, which is enough for permissions to survive
+updates (notarization matters to Gatekeeper, and `install.sh` downloads with curl, which sets no quarantine). Secrets are not exposed to
+pull requests from forks, and the release workflow only runs on `main` and `v*` tags, so a public repo is fine.
+
+| Secret | Value |
+| --- | --- |
+| `MACOS_SIGN_P12` | The **Developer ID Application** certificate with its private key **and its whole chain** (the Developer ID G2 intermediate and Apple Root CA) as `.p12`, base64-encoded (`base64 -i cert.p12`). Without the root, quill writes a designated requirement that the binary does not satisfy (`certificate root[...]` instead of `certificate 1[...]`), and macOS permissions would not carry over between releases. |
+| `MACOS_SIGN_PASSWORD` | The password given to that `.p12` export. |
+| `MACOS_NOTARY_ISSUER_ID` | App Store Connect > Users and Access > Integrations > App Store Connect API: the Issuer ID. |
+| `MACOS_NOTARY_KEY_ID` | The Key ID of a team API key with the Developer role, created there. |
+| `MACOS_NOTARY_KEY` | That key's `AuthKey_<id>.p8`, base64-encoded. |
+
+It needs a membership in the Apple Developer Program. The certificate can be made without Keychain Access: create a
+key and a certificate signing request with openssl, upload the request at developer.apple.com > Certificates >
+Developer ID Application, download the `.cer`, and build the `.p12` with the chain (GoReleaser's quill module ships
+both Apple certificates, under `quill/pki/apple/certs`):
+
+```sh
+openssl genrsa -out developer-id.key 2048
+openssl req -new -key developer-id.key -out developer-id.csr -subj "/CN=collie-agent Developer ID"
+# upload developer-id.csr, download developerID_application.cer
+openssl x509 -inform DER -in developerID_application.cer -out developer-id.pem
+cat DeveloperIDG2CA.pem AppleIncRootCertificate.pem > chain.pem
+openssl pkcs12 -export -inkey developer-id.key -in developer-id.pem -certfile chain.pem -out cert.p12
+```
+
+`codesign -d -r- collie-agent` on a signed binary must show `certificate 1[field.1.2.840.113635.100.6.2.6]`, and
+`codesign --verify --strict` must pass. Then:
+
+```sh
+gh secret set MACOS_SIGN_P12 --body "$(base64 -i cert.p12)"
+gh secret set MACOS_SIGN_PASSWORD
+gh secret set MACOS_NOTARY_ISSUER_ID
+gh secret set MACOS_NOTARY_KEY_ID
+gh secret set MACOS_NOTARY_KEY --body "$(base64 -i AuthKey_XXXXXXXXXX.p8)"
+```
+
+The next release is signed, and the macOS smoke test checks it (`codesign --verify --strict` and a `TeamIdentifier`).
+A machine that granted Full Disk Access to an ad-hoc signed collie-agent has to grant it once more after the first
+signed update; from then on it holds across updates.
 
 ## Protocol
 

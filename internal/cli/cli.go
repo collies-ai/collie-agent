@@ -88,6 +88,8 @@ type App struct {
 	Exec func(argv0 string, argv, envv []string) error
 	// NewUpdater, when set, replaces the updater of the binary at exe (tests).
 	NewUpdater func(exe string) *selfupdate.Updater
+	// CheckGit, when set, replaces the git check `status` runs from the terminal when no agent is running (tests).
+	CheckGit func(ctx context.Context) discovery.GitCheck
 }
 
 // Main runs collie-agent with args and returns the exit code.
@@ -390,7 +392,9 @@ func (a *App) run(p config.Profile, args []string) int {
 		api = a.MachineAPI(creds.Server, creds.MachineToken)
 	}
 	r := &agent.Runner{Profile: p, MachineID: creds.MachineID, API: api, Settings: settings, Log: logger, Sleep: a.RunSleep}
-	r.Discover = func(roots, sources []string) []discovery.Repo { return discovery.Discover(a.Home, sources, roots) }
+	r.Discover = func(roots, sources []string) ([]discovery.Repo, []discovery.Skipped) {
+		return discovery.DiscoverAll(a.Home, sources, roots)
+	}
 	r.ReloadSettings = p.LoadSettings
 	if exe != "" {
 		r.Updater = a.updater(exe)
@@ -502,7 +506,14 @@ func (a *App) status(p config.Profile, args []string) int {
 	}
 	if st != nil && st.Repos > 0 {
 		fmt.Fprintf(w, "Repos:       %d matching a codebase\n", st.Repos)
+	} else if running && st != nil && st.Git != nil {
+		// The agent has scanned at least once (it checks git before every scan).
+		fmt.Fprintln(w, "Repos:       none matching a codebase (are the repos under a root folder, with a github.com remote of a codebase collie granted this machine?)")
 	}
+	if running && st != nil {
+		a.statusSkipped(w, st.Skipped)
+	}
+	a.statusGit(w, running, st)
 	if st != nil {
 		for _, b := range st.Bindings {
 			line := fmt.Sprintf("Binding:     #%d %s/%s", b.RunnerID, b.Project, b.Codebase)
@@ -545,6 +556,53 @@ func (a *App) status(p config.Profile, args []string) int {
 		}
 	}
 	return exitOK
+}
+
+// statusSkipped lists the folders the running agent's last scan left out, with what to do when it is macOS privacy
+// protection.
+func (a *App) statusSkipped(w io.Writer, skipped []config.SkippedFolder) {
+	hint := ""
+	for _, s := range skipped {
+		fmt.Fprintf(w, "Skipped:     %s (%s): %s\n", s.Path, s.Source, s.Reason)
+		if hint == "" {
+			hint = discovery.PrivacyHint(a.GOOS, a.executable(), s.Reason)
+		}
+	}
+	if hint != "" {
+		fmt.Fprintf(w, "             fix: %s\n", hint)
+	}
+}
+
+// statusGit tells whether git works for the sessions. The running agent's own check is the one that counts: a
+// service has its own PATH and, on macOS, its own permissions. Without it (no agent running, or one that has not
+// checked), git is checked from here, and the line says so.
+func (a *App) statusGit(w io.Writer, running bool, st *config.State) {
+	var c discovery.GitCheck
+	var from string
+	switch {
+	case running && st != nil && st.Git != nil:
+		c = discovery.GitCheck{Path: st.Git.Path, Version: st.Git.Version, Error: st.Git.Error}
+		from = fmt.Sprintf("checked by the running agent %s ago", time.Since(st.Git.CheckedAt).Round(time.Second))
+	default:
+		check := a.CheckGit
+		if check == nil {
+			check = discovery.CheckGit
+		}
+		c = check(a.Context)
+		from = "checked from this terminal; the service runs with its own PATH and permissions"
+		if running {
+			// Not checked yet, or an agent from before the check.
+			from = "checked from this terminal: the running agent has not checked it; the service runs with its own PATH and permissions"
+		}
+	}
+	if c.OK() {
+		fmt.Fprintf(w, "Git:         %s at %s (%s)\n", c.Version, c.Path, from)
+		return
+	}
+	fmt.Fprintf(w, "Git:         not working: %s (%s)\n", c.Error, from)
+	if hint := discovery.GitHint(a.GOOS, a.executable(), c); hint != "" {
+		fmt.Fprintf(w, "             fix: %s\n", hint)
+	}
 }
 
 func (a *App) service(p config.Profile, args []string) int {

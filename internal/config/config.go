@@ -200,10 +200,29 @@ type State struct {
 	Bindings []BindingState `json:"bindings,omitempty"`
 	// Repos is how many repos matching a codebase the last inventory reported.
 	Repos int `json:"repos,omitempty"`
+	// Skipped are the folders the last inventory left out and why (blocked, git config unreadable, root missing).
+	Skipped []SkippedFolder `json:"skipped,omitempty"`
+	// Git is the last check of git as the running agent's sessions use it (nil before the first one).
+	Git *GitState `json:"git,omitempty"`
 	// Running are the sessions running now.
 	Running []string `json:"running,omitempty"`
 	// Resumed are the sessions the last run left that this one resumed, or could not.
 	Resumed []ResumedSession `json:"resumed,omitempty"`
+}
+
+// SkippedFolder is a folder discovery left out: Source is where it came from (root, claude, codex, scan).
+type SkippedFolder struct {
+	Path   string `json:"path"`
+	Source string `json:"source,omitempty"`
+	Reason string `json:"reason"`
+}
+
+// GitState is the running agent's last git check: Error is "" when git works.
+type GitState struct {
+	Path      string    `json:"path,omitempty"`
+	Version   string    `json:"version,omitempty"`
+	Error     string    `json:"error,omitempty"`
+	CheckedAt time.Time `json:"checked_at"`
 }
 
 // ResumedSession is a session found at startup: Status is resuming, resumed or failed (with the Reason).

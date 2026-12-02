@@ -225,13 +225,13 @@ func TestCodexRejectsWhatTOMLRejects(t *testing.T) {
 		`[projects."` + good + `\a"]` + "\n" + `trust_level = "trusted"` + "\n",
 	} {
 		writeFile(t, filepath.Join(home, ".codex", "config.toml"), bad)
-		if got := codexFolders(home); len(got) != 0 {
+		if got := codexFolders(home, nil); len(got) != 0 {
 			t.Errorf("invalid TOML %q trusted %v", bad, got)
 		}
 	}
 	// A trust_level that is not a string is not trusted.
 	writeFile(t, filepath.Join(home, ".codex", "config.toml"), `[projects."`+good+`"]`+"\n"+`trust_level = true`+"\n")
-	if got := codexFolders(home); len(got) != 0 {
+	if got := codexFolders(home, nil); len(got) != 0 {
 		t.Errorf("non-string trust_level trusted %v", got)
 	}
 }
@@ -248,7 +248,7 @@ func TestCodexTrustInsideStringsIsNotConfig(t *testing.T) {
 	}
 	paths := func() []string {
 		var out []string
-		for _, f := range codexFolders(home) {
+		for _, f := range codexFolders(home, nil) {
 			out = append(out, f.Path)
 		}
 		return out

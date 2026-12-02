@@ -15,6 +15,25 @@ builds:
     ldflags:
       - -s -w -X github.com/collies-ai/collie-agent/internal/version.Version={{ .Tag }}
 
+# macOS binaries are signed with a Developer ID and notarized when the MACOS_* secrets are set (see "Signing the macOS
+# binary" in README.md); without them the release goes out with the linker's ad-hoc signature, as before. GoReleaser
+# signs with quill, so this runs on the Linux runner. A Developer ID signature gives the binary a stable identity: the
+# Full Disk Access a person grants it on macOS survives updates, which an ad-hoc signature (tied to the exact binary)
+# does not.
+notarize:
+  macos:
+    - enabled: '{{ isEnvSet "MACOS_SIGN_P12" }}'
+      ids: [collie-agent]
+      sign:
+        certificate: "{{ .Env.MACOS_SIGN_P12 }}"
+        password: "{{ .Env.MACOS_SIGN_PASSWORD }}"
+      notarize:
+        issuer_id: "{{ .Env.MACOS_NOTARY_ISSUER_ID }}"
+        key_id: "{{ .Env.MACOS_NOTARY_KEY_ID }}"
+        key: "{{ .Env.MACOS_NOTARY_KEY }}"
+        wait: true
+        timeout: 20m
+
 archives:
   - id: collie-agent
     formats: [tar.gz]

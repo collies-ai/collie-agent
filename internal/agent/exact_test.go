@@ -63,7 +63,7 @@ func TestALostRepoIsRefusedEvenWhenTheBindingsSyncFails(t *testing.T) {
 		Profile:  testProfile(t, ""),
 		Remote:   remote,
 		Settings: &config.Settings{Discover: &[]string{"claude"}},
-		Discover: func(_, _ []string) []discovery.Repo { return found },
+		Discover: func(_, _ []string) ([]discovery.Repo, []discovery.Skipped) { return found, nil },
 		state:    &config.State{},
 	}
 	r.dispatcher = &dispatch.Dispatcher{API: remote, Sessions: &recSessions{}, MaxConcurrency: 5}

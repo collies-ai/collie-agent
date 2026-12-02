@@ -18,6 +18,7 @@ import (
 
 	"github.com/collies-ai/collie-agent/internal/agent"
 	"github.com/collies-ai/collie-agent/internal/config"
+	"github.com/collies-ai/collie-agent/internal/discovery"
 	"github.com/collies-ai/collie-agent/internal/pairing"
 )
 
@@ -56,6 +57,9 @@ func newHarness(t *testing.T, goos string) *harness {
 			return c
 		},
 		RunSleep: func(context.Context, time.Duration) error { return nil },
+		CheckGit: func(context.Context) discovery.GitCheck {
+			return discovery.GitCheck{Path: "/usr/bin/git", Version: "git version 2.50.1"}
+		},
 	}
 	return h
 }
@@ -706,5 +710,56 @@ func TestServiceStatusWarnsWhenLingerIsOff(t *testing.T) {
 	h.run("status")
 	if !strings.Contains(h.out.String(), "warning: lingering is off") {
 		t.Errorf("status:\n%s", h.out)
+	}
+}
+
+func TestStatusShowsWhyTheRunningAgentCannotUseGitOrReadAFolder(t *testing.T) {
+	h := newHarness(t, "darwin")
+	p, err := config.Resolve("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.EnsureDir(); err != nil {
+		t.Fatal(err)
+	}
+	_ = p.SaveState(&config.State{
+		Connection: "cable",
+		Git: &config.GitState{Path: "/usr/bin/git", CheckedAt: time.Now(),
+			Error: "`git --version` failed: fatal: unable to access '/Volumes/Ext/gitconfig': Operation not permitted"},
+		Skipped: []config.SkippedFolder{{Path: "/Users/m/.openclaw/workspace", Source: "claude", Reason: "blocked: reading it did not finish in 10s"}},
+	})
+	unlock, err := agent.Lock(p) // a run holds the profile
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	// The terminal's own check would pass: what counts is the running agent's.
+	h.run("status")
+	for _, want := range []string{
+		"Repos:       none matching a codebase",
+		"Skipped:     /Users/m/.openclaw/workspace (claude): blocked: reading it did not finish in 10s",
+		"Git:         not working: `git --version` failed: fatal: unable to access '/Volumes/Ext/gitconfig': Operation not permitted (checked by the running agent",
+		"fix: macOS is probably keeping collie-agent from reading it: add /usr/local/bin/collie-agent in System Settings > Privacy & Security > Full Disk Access",
+	} {
+		if !strings.Contains(h.out.String(), want) {
+			t.Errorf("status lacks %q:\n%s", want, h.out)
+		}
+	}
+}
+
+func TestStatusChecksGitFromTheTerminalWhenNoAgentRuns(t *testing.T) {
+	h := newHarness(t, "linux")
+	h.run("status")
+	if want := "Git:         git version 2.50.1 at /usr/bin/git (checked from this terminal; the service runs with its own PATH and permissions)"; !strings.Contains(h.out.String(), want) {
+		t.Errorf("status lacks %q:\n%s", want, h.out)
+	}
+	h.app.CheckGit = func(context.Context) discovery.GitCheck {
+		return discovery.GitCheck{Error: "git is not installed, or not in collie-agent's PATH"}
+	}
+	h.run("status")
+	for _, want := range []string{"Git:         not working: git is not installed", "fix: install git, then run `collie-agent service install`"} {
+		if !strings.Contains(h.out.String(), want) {
+			t.Errorf("status lacks %q:\n%s", want, h.out)
+		}
 	}
 }
