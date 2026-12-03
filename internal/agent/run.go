@@ -102,6 +102,9 @@ type Runner struct {
 	Discover   func(roots, sources []string) ([]discovery.Repo, []discovery.Skipped)
 	// CheckGit checks git as the sessions will run it, before every inventory; nil is discovery.CheckGit.
 	CheckGit func(ctx context.Context) discovery.GitCheck
+	// CheckGh checks gh and its stack extension as the sessions will find them, before every inventory; nil is
+	// discovery.CheckGh.
+	CheckGh func(ctx context.Context) discovery.GhCheck
 	// ReloadSettings rereads config.json; every heartbeat calls it, so a change applies without a restart. Nil keeps
 	// the Settings given at start.
 	ReloadSettings func() (*config.Settings, error)
@@ -642,6 +645,7 @@ func (r *Runner) reportInventory(ctx context.Context) error {
 		}
 	}
 	r.checkGit(ctx)
+	r.checkGh(ctx)
 	repos, skipped := discover(r.settings().RootFolders, r.settings().DiscoverFrom())
 	r.noteSkipped(skipped)
 	// Discovered folders are allowed binding folders. When they change, the dispatcher's boundary changes right away

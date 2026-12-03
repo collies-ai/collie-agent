@@ -66,3 +66,32 @@ func TestSkippedFoldersAreRecordedAndLoggedOnce(t *testing.T) {
 		t.Fatalf("state skipped = %+v, want none", st.Skipped)
 	}
 }
+
+func TestCheckGhIsRecordedAndLoggedOnChange(t *testing.T) {
+	var buf bytes.Buffer
+	result := discovery.GhCheck{Path: "/opt/homebrew/bin/gh", Version: "gh version 2.83.0"}
+	p := testProfile(t, "")
+	r := &Runner{Profile: p, Log: log.New(&buf, "", 0), state: &config.State{},
+		CheckGh: func(context.Context) discovery.GhCheck { return result }}
+
+	r.checkGh(context.Background())
+	r.checkGh(context.Background())
+	if n := strings.Count(buf.String(), "gh is not ready for the sessions collie-agent starts: the github/gh-stack extension is not installed (gh extension install github/gh-stack"); n != 1 {
+		t.Fatalf("logged the missing extension %d times:\n%s", n, buf.String())
+	}
+	st, _ := p.LoadState()
+	if st.Gh == nil || st.Gh.Stack || st.Gh.Version != result.Version || st.Gh.CheckedAt.IsZero() {
+		t.Fatalf("state gh = %+v", st.Gh)
+	}
+
+	result.Stack = true
+	r.checkGh(context.Background())
+	r.checkGh(context.Background())
+	if n := strings.Count(buf.String(), "gh is ready again: gh version 2.83.0 with gh-stack"); n != 1 {
+		t.Fatalf("logged the recovery %d times:\n%s", n, buf.String())
+	}
+	st, _ = p.LoadState()
+	if !st.Gh.Stack {
+		t.Fatalf("state gh = %+v", st.Gh)
+	}
+}

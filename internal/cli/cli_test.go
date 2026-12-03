@@ -60,6 +60,9 @@ func newHarness(t *testing.T, goos string) *harness {
 		CheckGit: func(context.Context) discovery.GitCheck {
 			return discovery.GitCheck{Path: "/usr/bin/git", Version: "git version 2.50.1"}
 		},
+		CheckGh: func(context.Context) discovery.GhCheck {
+			return discovery.GhCheck{Path: "/opt/homebrew/bin/gh", Version: "gh version 2.83.0 (2026-11-20)", Stack: true}
+		},
 	}
 	return h
 }
@@ -758,6 +761,47 @@ func TestStatusChecksGitFromTheTerminalWhenNoAgentRuns(t *testing.T) {
 	}
 	h.run("status")
 	for _, want := range []string{"Git:         not working: git is not installed", "fix: install git, then run `collie-agent service install`"} {
+		if !strings.Contains(h.out.String(), want) {
+			t.Errorf("status lacks %q:\n%s", want, h.out)
+		}
+	}
+}
+
+func TestStatusShowsWhetherGhHasTheStackExtension(t *testing.T) {
+	h := newHarness(t, "linux")
+	h.run("status")
+	if want := "GitHub CLI:  gh version 2.83.0 (2026-11-20) at /opt/homebrew/bin/gh, with gh-stack (checked from this terminal"; !strings.Contains(h.out.String(), want) {
+		t.Errorf("status lacks %q:\n%s", want, h.out)
+	}
+	h.app.CheckGh = func(context.Context) discovery.GhCheck {
+		return discovery.GhCheck{Path: "/opt/homebrew/bin/gh", Version: "gh version 2.83.0 (2026-11-20)"}
+	}
+	h.run("status")
+	for _, want := range []string{"GitHub CLI:  gh version 2.83.0 (2026-11-20) at /opt/homebrew/bin/gh, without the gh-stack extension", "fix: gh extension install github/gh-stack"} {
+		if !strings.Contains(h.out.String(), want) {
+			t.Errorf("status lacks %q:\n%s", want, h.out)
+		}
+	}
+}
+
+func TestStatusShowsTheRunningAgentsGhCheck(t *testing.T) {
+	h := newHarness(t, "darwin")
+	p, err := config.Resolve("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.EnsureDir(); err != nil {
+		t.Fatal(err)
+	}
+	_ = p.SaveState(&config.State{Connection: "cable", Gh: &config.GhState{Error: "gh is not installed, or not in collie-agent's PATH", CheckedAt: time.Now()}})
+	unlock, err := agent.Lock(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	// The terminal's own check would pass: what counts is the running agent's.
+	h.run("status")
+	for _, want := range []string{"GitHub CLI:  not working: gh is not installed, or not in collie-agent's PATH (checked by the running agent", "fix: install the GitHub CLI"} {
 		if !strings.Contains(h.out.String(), want) {
 			t.Errorf("status lacks %q:\n%s", want, h.out)
 		}

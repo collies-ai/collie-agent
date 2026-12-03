@@ -34,6 +34,40 @@ func (r *Runner) checkGit(ctx context.Context) {
 	}
 }
 
+// checkGh checks gh and its stack extension as this process's sessions will find them (discovery.CheckGh) and records
+// the result for `collie-agent status`. What is missing is logged when it starts or changes, a recovery once.
+func (r *Runner) checkGh(ctx context.Context) {
+	check := r.CheckGh
+	if check == nil {
+		check = discovery.CheckGh
+	}
+	c := check(ctx)
+	var prev *config.GhState
+	r.updateState(func(st *config.State) {
+		prev = st.Gh
+		st.Gh = &config.GhState{Path: c.Path, Version: c.Version, Stack: c.Stack, Error: c.Error, CheckedAt: r.now()}
+	})
+	wasOK := prev != nil && prev.Error == "" && prev.Stack
+	switch {
+	case !c.OK() && (prev == nil || prev.Error != c.Error || prev.Stack != c.Stack):
+		msg := "gh is not ready for the sessions collie-agent starts: " + ghProblem(c)
+		if hint := discovery.GhHint(c); hint != "" {
+			msg += " (" + hint + ")"
+		}
+		r.logger().Print(msg)
+	case c.OK() && prev != nil && !wasOK:
+		r.logger().Printf("gh is ready again: %s with gh-stack", c.Version)
+	}
+}
+
+// ghProblem says what is wrong with a GhCheck that is not OK.
+func ghProblem(c discovery.GhCheck) string {
+	if c.Error != "" {
+		return c.Error
+	}
+	return "the github/gh-stack extension is not installed"
+}
+
 // noteSkipped records the folders discovery skipped, and logs the ones skipped for the first time and the ones that
 // are back.
 func (r *Runner) noteSkipped(skipped []discovery.Skipped) {
