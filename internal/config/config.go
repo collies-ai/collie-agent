@@ -204,6 +204,9 @@ type State struct {
 	Skipped []SkippedFolder `json:"skipped,omitempty"`
 	// Git is the last check of git as the running agent's sessions use it (nil before the first one).
 	Git *GitState `json:"git,omitempty"`
+	// Gh is the last check of gh and its stack extension, as the running agent's sessions use them (nil before the
+	// first one).
+	Gh *GhState `json:"gh,omitempty"`
 	// Running are the sessions running now.
 	Running []string `json:"running,omitempty"`
 	// Resumed are the sessions the last run left that this one resumed, or could not.
@@ -221,6 +224,15 @@ type SkippedFolder struct {
 type GitState struct {
 	Path      string    `json:"path,omitempty"`
 	Version   string    `json:"version,omitempty"`
+	Error     string    `json:"error,omitempty"`
+	CheckedAt time.Time `json:"checked_at"`
+}
+
+// GhState is the running agent's last gh check: Error is "" when gh runs, Stack whether github/gh-stack is installed.
+type GhState struct {
+	Path      string    `json:"path,omitempty"`
+	Version   string    `json:"version,omitempty"`
+	Stack     bool      `json:"stack,omitempty"`
 	Error     string    `json:"error,omitempty"`
 	CheckedAt time.Time `json:"checked_at"`
 }

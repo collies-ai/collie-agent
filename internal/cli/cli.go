@@ -90,6 +90,8 @@ type App struct {
 	NewUpdater func(exe string) *selfupdate.Updater
 	// CheckGit, when set, replaces the git check `status` runs from the terminal when no agent is running (tests).
 	CheckGit func(ctx context.Context) discovery.GitCheck
+	// CheckGh, when set, replaces the gh check `status` runs from the terminal when no agent is running (tests).
+	CheckGh func(ctx context.Context) discovery.GhCheck
 }
 
 // Main runs collie-agent with args and returns the exit code.
@@ -514,6 +516,7 @@ func (a *App) status(p config.Profile, args []string) int {
 		a.statusSkipped(w, st.Skipped)
 	}
 	a.statusGit(w, running, st)
+	a.statusGh(w, running, st)
 	if st != nil {
 		for _, b := range st.Bindings {
 			line := fmt.Sprintf("Binding:     #%d %s/%s", b.RunnerID, b.Project, b.Codebase)
@@ -601,6 +604,40 @@ func (a *App) statusGit(w io.Writer, running bool, st *config.State) {
 	}
 	fmt.Fprintf(w, "Git:         not working: %s (%s)\n", c.Error, from)
 	if hint := discovery.GitHint(a.GOOS, a.executable(), c); hint != "" {
+		fmt.Fprintf(w, "             fix: %s\n", hint)
+	}
+}
+
+// statusGh tells whether gh and its stack extension are ready for the sessions, from the running agent's check like
+// statusGit, or from this terminal without one.
+func (a *App) statusGh(w io.Writer, running bool, st *config.State) {
+	var c discovery.GhCheck
+	var from string
+	switch {
+	case running && st != nil && st.Gh != nil:
+		c = discovery.GhCheck{Path: st.Gh.Path, Version: st.Gh.Version, Stack: st.Gh.Stack, Error: st.Gh.Error}
+		from = fmt.Sprintf("checked by the running agent %s ago", time.Since(st.Gh.CheckedAt).Round(time.Second))
+	default:
+		check := a.CheckGh
+		if check == nil {
+			check = discovery.CheckGh
+		}
+		c = check(a.Context)
+		from = "checked from this terminal; the service runs with its own PATH and permissions"
+		if running {
+			from = "checked from this terminal: the running agent has not checked it; the service runs with its own PATH and permissions"
+		}
+	}
+	switch {
+	case c.OK():
+		fmt.Fprintf(w, "GitHub CLI:  %s at %s, with gh-stack (%s)\n", c.Version, c.Path, from)
+		return
+	case c.Error != "":
+		fmt.Fprintf(w, "GitHub CLI:  not working: %s (%s)\n", c.Error, from)
+	default:
+		fmt.Fprintf(w, "GitHub CLI:  %s at %s, without the gh-stack extension (%s)\n", c.Version, c.Path, from)
+	}
+	if hint := discovery.GhHint(c); hint != "" {
 		fmt.Fprintf(w, "             fix: %s\n", hint)
 	}
 }

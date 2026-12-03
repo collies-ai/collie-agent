@@ -64,13 +64,13 @@ func CheckGit(ctx context.Context) GitCheck {
 			return c
 		}
 	}
-	out, err := runGit(ctx, path, "--version")
+	out, err := runTool(ctx, path, "--version")
 	if err != nil {
 		c.Error = "`git --version` failed: " + err.Error()
 		return c
 	}
 	c.Version = firstLine(out)
-	if _, err := runGit(ctx, path, "config", "--list", "--show-origin"); err != nil {
+	if _, err := runTool(ctx, path, "config", "--list", "--show-origin"); err != nil {
 		c.Error = "`git config --list` failed: " + err.Error()
 	}
 	return c
@@ -93,12 +93,12 @@ func globalGitConfigs() []string {
 	return []string{filepath.Join(home, ".gitconfig"), filepath.Join(xdg, "git", "config")}
 }
 
-// runGit runs git with args outside any repo (in the temp dir), for at most GitTimeout. The error is the first line of
-// what git printed on stderr, or how it ended.
-func runGit(ctx context.Context, git string, args ...string) (string, error) {
+// runTool runs a tool (git, gh) with args outside any repo (in the temp dir), for at most GitTimeout. The error is the
+// first line of what it printed on stderr, or how it ended.
+func runTool(ctx context.Context, bin string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, GitTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, git, args...)
+	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = os.TempDir()
 	cmd.WaitDelay = time.Second
 	var stdout, stderr bytes.Buffer
