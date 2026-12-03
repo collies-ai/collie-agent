@@ -680,6 +680,14 @@ func TestPromptsPerPurpose(t *testing.T) {
 			t.Errorf("%s prompt:\n%s", purpose, p)
 		}
 	}
+	// The ask rule, word for word as collie's McpTools::RunnerRules::ASK_RULE (goal #217), reaches every worker.
+	const askRule = "Never ask in chat or with AskUserQuestion. A product or preference call or an irreversible step " +
+		"becomes ask_decision + report blocked. Everything else, decide and note it in the summary."
+	for _, purpose := range []string{"code", "research"} {
+		if p := PromptFor(purpose, "", "collie work_goal #31"); !strings.Contains(p, askRule) {
+			t.Errorf("%s prompt lacks the ask rule:\n%s", purpose, p)
+		}
+	}
 	if got := payloadText(machine.Dispatch{Kind: "verify", Reference: "212"}); got != "collie verify #212" {
 		t.Errorf("rebuilt payload = %q", got)
 	}

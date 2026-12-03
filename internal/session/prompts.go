@@ -13,8 +13,11 @@ import (
 )
 
 // The fixed prompts, copied word for word from collie's Runner::WORKER_PROMPT, QA_PROMPT, REVIEWER_PROMPT,
-// COORDINATOR_PROMPT, LOOP_PROMPT_REPOLESS and LOOP_PROMPT_CODEBASE (jfromaniello/collie, app/models/runner.rb). The prompt lives on the machine: collie only ever
-// sends a job reference. Keep them in sync with collie when they change.
+// COORDINATOR_PROMPT, LOOP_PROMPT_REPOLESS and LOOP_PROMPT_CODEBASE (collies-ai/collie, app/models/runner.rb, with
+// McpTools::RunnerRules::ASK_RULE interpolated into WORKER_PROMPT). The prompt lives on the machine: collie only ever
+// sends a job reference. Keep them in sync with collie when they change: collie's CI compares these files with its
+// Runner constants (on push and nightly) and opens an issue in collie when they differ. collie is private and this
+// repo is public, so that check lives there, not here.
 var (
 	//go:embed prompts/worker.txt
 	workerPrompt string
