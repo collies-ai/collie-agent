@@ -297,6 +297,9 @@ func (Claude) Command(l Launch) (Command, error) {
 	}
 	settingsPath := filepath.Join(l.SessionDir, "settings.json")
 	settings := claudeSettings(l.SessionDir)
+	if l.Purpose == "code" {
+		settings["permissions"] = map[string]any{"allow": claudeMergeRules}
+	}
 	switch {
 	case isolated(l):
 		settings = claudeCoordinatorSettings
@@ -483,6 +486,12 @@ func claudeSettings(dir string) map[string]any {
 		"Notification":     touch(IdleFile),
 	}}
 }
+
+// claudeMergeRules let a code session merge the PR collie hands it (wait_for_task status merge, collie goal 232).
+// Claude Code's auto mode refuses a merge as a destructive action: the instruction comes from a tool result, not the
+// person. collie checks every condition before it hands a merge out, and the agent pins it to the reviewed head. Only
+// code sessions get them: a reviewer never merges.
+var claudeMergeRules = []string{"Bash(gh pr merge *)", "Bash(gh stack merge *)"}
 
 var claudeURL = regexp.MustCompile(`https://claude\.ai/code/session_[A-Za-z0-9_-]+`)
 

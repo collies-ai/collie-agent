@@ -188,3 +188,33 @@ func TestClaudeObserveMCPNeedsAuth(t *testing.T) {
 		t.Errorf("a later init event replaced the reason: %q", o.MCPUnavailable)
 	}
 }
+
+// collie goal 232: a code session merges the PR collie hands it, which Claude Code's auto mode refuses unless a rule
+// allows it. No other session gets the rule: a reviewer, a research or a QA session never merges.
+func TestOnlyACodeSessionMayMergeAPullRequest(t *testing.T) {
+	for _, purpose := range []string{"code", "research", "qa-browser", "reviewer", "coordinator", "loop"} {
+		dir := t.TempDir()
+		_, err := Claude{}.Command(Launch{Prompt: "p", MCPURL: "https://x/mcp", PermissionMode: "auto", Purpose: purpose,
+			TokenEnv: TokenEnv, SessionDir: dir, Name: "n", AgentSession: "f0c15113-e42f-4e40-bd4f-396fa5f3124e"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var settings struct {
+			Hooks       map[string]any `json:"hooks"`
+			Permissions struct {
+				Allow []string `json:"allow"`
+			} `json:"permissions"`
+		}
+		b, err := os.ReadFile(filepath.Join(dir, "settings.json"))
+		if err != nil || json.Unmarshal(b, &settings) != nil {
+			t.Fatalf("%s: settings.json %q: %v", purpose, b, err)
+		}
+		merges := slices.Contains(settings.Permissions.Allow, "Bash(gh pr merge *)") && slices.Contains(settings.Permissions.Allow, "Bash(gh stack merge *)")
+		if merges != (purpose == "code") || (purpose != "code" && len(settings.Permissions.Allow) > 0) {
+			t.Errorf("%s: allow %q", purpose, settings.Permissions.Allow)
+		}
+		if purpose == "code" && len(settings.Hooks) == 0 {
+			t.Errorf("code: the idle hooks are gone: %s", b)
+		}
+	}
+}
