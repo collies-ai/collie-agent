@@ -965,7 +965,7 @@ func TestClaudeHooksTouchTheIdleFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{"PreToolUse": ActivityFile, "PostToolUse": ActivityFile, "UserPromptSubmit": ActivityFile, "Stop": IdleFile, "Notification": IdleFile}
-	if len(cfg.Hooks) != len(want) {
+	if len(cfg.Hooks) != len(want)+1 { // + SessionStart, the compact note
 		t.Errorf("hooks = %v", cfg.Hooks)
 	}
 	for event, file := range want {
@@ -976,6 +976,36 @@ func TestClaudeHooksTouchTheIdleFiles(t *testing.T) {
 	}
 	if fi, _ := os.Stat(filepath.Join(dir, "settings.json")); fi.Mode().Perm() != 0o600 {
 		t.Errorf("settings.json mode %o", fi.Mode().Perm())
+	}
+}
+
+// A compacted session hears that its summary is not a source of rules (collie goal 250: a summary invented "Never
+// merge PR"). Interactive sessions and headless codebase loops both get it; it fires only on a compaction.
+func TestClaudeCompactionRemindsWhereRulesComeFrom(t *testing.T) {
+	for _, l := range []Launch{{Purpose: "code"}, {Purpose: "loop", LoopWorkspace: "codebase"}} {
+		dir := t.TempDir()
+		l.Name, l.Worktree, l.Prompt, l.MCPURL, l.TokenEnv, l.SessionDir = "n", dir, "p", "https://x/mcp", TokenEnv, dir
+		if _, err := (Claude{}).Command(l); err != nil {
+			t.Fatal(err)
+		}
+		var cfg struct {
+			Hooks map[string][]struct {
+				Matcher string                           `json:"matcher"`
+				Hooks   []struct{ Type, Command string } `json:"hooks"`
+			} `json:"hooks"`
+		}
+		b, _ := os.ReadFile(filepath.Join(dir, "settings.json"))
+		if err := json.Unmarshal(b, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		h := cfg.Hooks["SessionStart"]
+		if len(h) != 1 || h[0].Matcher != "compact" || len(h[0].Hooks) != 1 {
+			t.Fatalf("%s: SessionStart = %+v", l.Purpose, h)
+		}
+		out, err := exec.Command("sh", "-c", h[0].Hooks[0].Command).Output()
+		if err != nil || string(out) != compactNote+"\n" {
+			t.Errorf("%s: the hook printed %q (%v)", l.Purpose, out, err)
+		}
 	}
 }
 
