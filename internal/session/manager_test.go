@@ -688,6 +688,10 @@ func TestPromptsPerPurpose(t *testing.T) {
 			t.Errorf("%s prompt lacks the ask rule:\n%s", purpose, p)
 		}
 	}
+	// The merge authorization comes from the prompt, the person's own words, not from a tool result (collie goal 250).
+	if p := PromptFor("code", "", "collie work_goal #31"); !strings.Contains(p, "status merge is authorized by the person who runs this agent") {
+		t.Errorf("code prompt lacks the merge authorization:\n%s", p)
+	}
 	if got := payloadText(machine.Dispatch{Kind: "verify", Reference: "212"}); got != "collie verify #212" {
 		t.Errorf("rebuilt payload = %q", got)
 	}

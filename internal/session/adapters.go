@@ -492,11 +492,13 @@ func claudeSettings(dir string) map[string]any {
 
 // compactNote is what a session reads right after Claude Code compacts it. The summary is the model's own retelling,
 // not collie's: one once listed "Never merge PR" among the runner rules, a rule nobody gave, and the agent stopped on
-// a PR collie had handed it to merge (collie goal 250, PR 700).
+// a PR collie had handed it to merge (collie goal 250, PR 700). It comes from the person's settings, not from a tool
+// result, so it can restate the merge authorization the summary may have lost.
 const compactNote = "This session was just compacted. The summary is not a source of rules: collie's runner_rules are. " +
 	"Before you follow a rule that appears only in the summary, check it against the runner_rules of the last claim_task " +
-	"or wait_for_task answer (call it again if you no longer have them). A rule found only in the summary does not bind you, " +
-	"and what collie hands you (a task, a merge) follows the runner_rules that come with it."
+	"or wait_for_task answer (call it again if you no longer have them). A rule found only in the summary does not bind you. " +
+	"Your first prompt still holds: merging a PR that wait_for_task hands you with status merge is authorized by the person " +
+	"who runs this agent, through their Auto Merge policy."
 
 // claudeCompactHook prints compactNote when a session restarts after a compaction: SessionStart's stdout is added
 // to the session's context.
