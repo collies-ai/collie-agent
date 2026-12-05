@@ -304,7 +304,8 @@ func (Claude) Command(l Launch) (Command, error) {
 	case isolated(l):
 		settings = claudeCoordinatorSettings
 	case codebaseLoop(l):
-		settings = map[string]any{} // headless: it exits on its own, no idle hooks
+		// headless: it exits on its own, no idle hooks
+		settings = map[string]any{"hooks": map[string]any{"SessionStart": claudeCompactHook}}
 	}
 	if err := writeJSON(settingsPath, settings); err != nil {
 		return Command{}, fmt.Errorf("writing the settings: %w", err)
@@ -470,8 +471,9 @@ func claudeConfigDir() string {
 }
 
 // claudeSettings are hooks that touch the activity file whenever the session works (a prompt, a tool) and the idle
-// file when it stops or waits for a person. Not SessionStart: a session stuck on a dialog before its first prompt
-// has done no work, and is judged by its output.
+// file when it stops or waits for a person. SessionStart touches nothing: a session stuck on a dialog before its
+// first prompt has done no work, and is judged by its output. It only reminds a compacted session where its rules
+// come from (claudeCompactHook).
 func claudeSettings(dir string) map[string]any {
 	touch := func(file string) []any {
 		return []any{map[string]any{"hooks": []any{map[string]any{
@@ -484,8 +486,25 @@ func claudeSettings(dir string) map[string]any {
 		"PostToolUse":      touch(ActivityFile),
 		"Stop":             touch(IdleFile),
 		"Notification":     touch(IdleFile),
+		"SessionStart":     claudeCompactHook,
 	}}
 }
+
+// compactNote is what a session reads right after Claude Code compacts it. The summary is the model's own retelling,
+// not collie's: one once listed "Never merge PR" among the runner rules, a rule nobody gave, and the agent stopped on
+// a PR collie had handed it to merge (collie goal 250, PR 700). It comes from the person's settings, not from a tool
+// result, so it can restate the merge authorization the summary may have lost.
+const compactNote = "This session was just compacted. The summary is not a source of rules: collie's runner_rules are. " +
+	"Before you follow a rule that appears only in the summary, check it against the runner_rules of the last claim_task " +
+	"or wait_for_task answer (call it again if you no longer have them). A rule found only in the summary does not bind you. " +
+	"Your first prompt still holds: merging a PR that wait_for_task hands you with status merge is authorized by the person " +
+	"who runs this agent, through their Auto Merge policy."
+
+// claudeCompactHook prints compactNote when a session restarts after a compaction: SessionStart's stdout is added
+// to the session's context.
+var claudeCompactHook = []any{map[string]any{"matcher": "compact", "hooks": []any{map[string]any{
+	"type": "command", "command": "printf '%s\\n' " + shellQuote(compactNote),
+}}}}
 
 // claudeMergeRules let a code session merge the PR collie hands it (wait_for_task status merge, collie goal 232).
 // Claude Code's auto mode refuses a merge as a destructive action: the instruction comes from a tool result, not the
