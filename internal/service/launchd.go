@@ -21,21 +21,32 @@ type Launchd struct {
 	UID     int
 	Run     Commander
 	Profile config.Profile
+	// Legacy is collie-agent's service from before the rename (LegacyLaunchdLabel, collie-agent.log).
+	Legacy bool
 	// Sleep waits between launchctl retries; nil means time.Sleep. Tests replace it.
 	Sleep func(time.Duration)
 }
 
 // Name is the launchd label.
-func (l *Launchd) Name() string { return LaunchdLabel(l.Profile) }
+func (l *Launchd) Name() string {
+	if l.Legacy {
+		return LegacyLaunchdLabel(l.Profile)
+	}
+	return LaunchdLabel(l.Profile)
+}
 
 // Path is ~/Library/LaunchAgents/<label>.plist.
 func (l *Launchd) Path() string {
 	return filepath.Join(l.Home, "Library", "LaunchAgents", l.Name()+".plist")
 }
 
-// LogPath is where the agent's output goes: ~/Library/Logs/collie-agent[-<profile>].log.
+// LogPath is where the agent's output goes: ~/Library/Logs/poimo-agent[-<profile>].log.
 func (l *Launchd) LogPath() string {
-	return filepath.Join(l.Home, "Library", "Logs", config.AppName+l.Profile.Suffix()+".log")
+	name := config.AppName
+	if l.Legacy {
+		name = config.LegacyAppName
+	}
+	return filepath.Join(l.Home, "Library", "Logs", name+l.Profile.Suffix()+".log")
 }
 
 func (l *Launchd) domain() string { return "gui/" + strconv.Itoa(l.UID) }
@@ -331,4 +342,16 @@ func (l *Launchd) Status() (Status, error) {
 		}
 	}
 	return st, nil
+}
+
+// Retire removes the plist and then boots the job out. When the caller is that job, launchd stops it there, so the
+// plist goes first: launchd never starts it again, whether or not the bootout returns.
+func (l *Launchd) Retire() error {
+	if err := os.Remove(l.Path()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if out, err := l.Run("launchctl", "bootout", l.target()); err != nil && !launchdNotFound(out, err) {
+		return fmt.Errorf("launchctl bootout %s: %v: %s", l.target(), err, out)
+	}
+	return nil
 }

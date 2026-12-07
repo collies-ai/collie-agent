@@ -1,4 +1,4 @@
-// Package service registers `collie-agent run` as a per-user service: a launchd user agent on macOS and a systemd
+// Package service registers `poimo-agent run` as a per-user service: a launchd user agent on macOS and a systemd
 // user unit on Linux. Each profile gets its own service name, so a second profile runs as a second service.
 package service
 
@@ -16,13 +16,13 @@ import (
 // Spec is what a service runs.
 type Spec struct {
 	Profile config.Profile
-	// Executable is the absolute path of the collie-agent binary.
+	// Executable is the absolute path of the poimo-agent binary.
 	Executable string
 	// Env is passed to the service: PATH (so it finds the agent CLIs later) and the config overrides in use.
 	Env map[string]string
 }
 
-// Args are the arguments the service passes to collie-agent.
+// Args are the arguments the service passes to poimo-agent.
 func (s Spec) Args() []string {
 	args := []string{"run", "--service"}
 	if !s.Profile.IsDefault() {
@@ -67,12 +67,15 @@ type Manager interface {
 	// Restart stops the service if it runs and starts it again, so it rereads its config and binary. It does not
 	// rewrite the plist or unit: Install does that.
 	Restart() error
+	// Retire removes the plist or unit first and then stops the service, so it is never started again. Unlike
+	// Uninstall it works from inside the service itself, which stopping it ends.
+	Retire() error
 }
 
 // ErrNotInstalled means start or restart found no plist or unit file.
-var ErrNotInstalled = errors.New("the service is not installed (run `collie-agent service install`)")
+var ErrNotInstalled = errors.New("the service is not installed (run `poimo-agent service install`)")
 
-// ErrUnsupported means the OS has no service manager collie-agent knows.
+// ErrUnsupported means the OS has no service manager poimo-agent knows.
 var ErrUnsupported = errors.New("service install supports macOS (launchd) and Linux (systemd) only")
 
 // Options say where the service manager keeps its files.
@@ -82,6 +85,8 @@ type Options struct {
 	UID     int
 	Run     Commander
 	Profile config.Profile
+	// Legacy is the service collie-agent installed before the rename (sh.collies.collie-agent, collie-agent.service).
+	Legacy bool
 }
 
 // New returns the Manager for opts.GOOS.
@@ -91,23 +96,33 @@ func New(opts Options) (Manager, error) {
 	}
 	switch opts.GOOS {
 	case "darwin":
-		return &Launchd{Home: opts.Home, UID: opts.UID, Run: opts.Run, Profile: opts.Profile}, nil
+		return &Launchd{Home: opts.Home, UID: opts.UID, Run: opts.Run, Profile: opts.Profile, Legacy: opts.Legacy}, nil
 	case "linux":
 		cfg := os.Getenv("XDG_CONFIG_HOME")
 		if cfg == "" || !filepath.IsAbs(cfg) {
 			cfg = filepath.Join(opts.Home, ".config")
 		}
-		return &Systemd{ConfigHome: cfg, UID: opts.UID, Run: opts.Run, Profile: opts.Profile}, nil
+		return &Systemd{ConfigHome: cfg, UID: opts.UID, Run: opts.Run, Profile: opts.Profile, Legacy: opts.Legacy}, nil
 	default:
 		return nil, ErrUnsupported
 	}
 }
 
-// LaunchdLabel is the launchd label of a profile: sh.collies.collie-agent, or sh.collies.collie-agent-<profile>.
-func LaunchdLabel(p config.Profile) string { return "sh.collies." + config.AppName + p.Suffix() }
+// LaunchdLabel is the launchd label of a profile: ai.poimo.poimo-agent, or ai.poimo.poimo-agent-<profile>.
+func LaunchdLabel(p config.Profile) string { return "ai.poimo." + config.AppName + p.Suffix() }
 
-// SystemdUnit is the systemd unit of a profile: collie-agent.service, or collie-agent-<profile>.service.
+// SystemdUnit is the systemd unit of a profile: poimo-agent.service, or poimo-agent-<profile>.service.
 func SystemdUnit(p config.Profile) string { return config.AppName + p.Suffix() + ".service" }
+
+// LegacyLaunchdLabel is the label collie-agent used before the rename: sh.collies.collie-agent[-<profile>].
+func LegacyLaunchdLabel(p config.Profile) string {
+	return "sh.collies." + config.LegacyAppName + p.Suffix()
+}
+
+// LegacySystemdUnit is the unit collie-agent used before the rename: collie-agent[-<profile>].service.
+func LegacySystemdUnit(p config.Profile) string {
+	return config.LegacyAppName + p.Suffix() + ".service"
+}
 
 // exitCode is the exit status of a failed command, or -1 when err is not an exit status.
 func exitCode(err error) int {

@@ -33,7 +33,7 @@ var (
 	loopCodebasePrompt string
 	// resumePrompt is what a session resumed after a restart is told: continue, once collie confirms the work is
 	// still its own.
-	// prHeadPrompt tells a reviewer its worktree is already at the PR's head (collie-agent's own, not collie's).
+	// prHeadPrompt tells a reviewer its worktree is already at the PR's head (poimo-agent's own, not collie's).
 	//go:embed prompts/reviewer_pr_head.txt
 	prHeadPrompt string
 	//go:embed prompts/resume.txt

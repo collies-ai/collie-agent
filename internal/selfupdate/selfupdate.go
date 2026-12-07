@@ -1,7 +1,7 @@
-// Package selfupdate replaces the collie-agent binary with a release from GitHub: what install.sh does, in Go. It
-// downloads collie-agent_<os>_<arch>.tar.gz and checksums.txt of one pinned tag, verifies the SHA-256, stages the binary
+// Package selfupdate replaces the poimo-agent binary with a release from GitHub: what install.sh does, in Go. It
+// downloads poimo-agent_<os>_<arch>.tar.gz and checksums.txt of one pinned tag, verifies the SHA-256, stages the binary
 // next to the running one, checks that the staged binary prints the expected version, keeps the old one as
-// collie-agent.prev and renames the new one over it. Any failure before the rename leaves the old binary in place.
+// poimo-agent.prev and renames the new one over it. Any failure before the rename leaves the old binary in place.
 package selfupdate
 
 import (
@@ -22,12 +22,18 @@ import (
 	"time"
 )
 
-// DefaultReleasesURL is where collie-agent's releases are published. COLLIE_AGENT_RELEASES_URL overrides it (a local
+// DefaultReleasesURL is where poimo-agent's releases are published (the repo kept its collie-agent name).
+// POIMO_AGENT_RELEASES_URL (or COLLIE_AGENT_RELEASES_URL) overrides it (a local
 // test server serving <base>/download/<tag>/<file> and <base>/latest).
 const DefaultReleasesURL = "https://github.com/collies-ai/collie-agent/releases"
 
 // BinaryName is the name of the binary inside the release archive.
-const BinaryName = "collie-agent"
+const BinaryName = "poimo-agent"
+
+// LegacyBinaryName is the binary's name before the rename (goal 255). Releases also publish
+// collie-agent_<os>_<arch>.tar.gz with a collie-agent binary inside, which is what updaters from before the rename
+// download; a binary run under this name prints it in `version`, which is what they check.
+const LegacyBinaryName = "collie-agent"
 
 // Reasons an update fails, as collie's contract names them (POST /machine/v1/updates/:id error).
 const (
@@ -68,14 +74,14 @@ func Support(currentVersion, goos, exe string) (bool, string) {
 	case currentVersion == "" || currentVersion == "dev":
 		return false, "dev build: install a release to update it from collie"
 	case goos != "darwin" && goos != "linux":
-		return false, "collie-agent updates itself only on macOS and Linux"
+		return false, "poimo-agent updates itself only on macOS and Linux"
 	case exe == "":
 		return false, "the path of the running binary is unknown"
 	}
 	if pm := packageManager(exe); pm != "" {
 		return false, "installed by " + pm + ": update it with " + pm
 	}
-	f, err := os.CreateTemp(filepath.Dir(exe), ".collie-agent-probe-*")
+	f, err := os.CreateTemp(filepath.Dir(exe), ".poimo-agent-probe-*")
 	if err != nil {
 		return false, "cannot write to " + filepath.Dir(exe)
 	}
@@ -145,10 +151,11 @@ func (u *Updater) binaryVersion(ctx context.Context, path string) (string, error
 	return string(out), err
 }
 
-// VersionOf reads the tag from `collie-agent version` output ("collie-agent v0.16.0 (linux/amd64)").
+// VersionOf reads the tag from `poimo-agent version` output ("poimo-agent v0.16.0 (linux/amd64)"), or from a binary
+// that still answers as collie-agent.
 func VersionOf(output string) string {
 	fields := strings.Fields(output)
-	if len(fields) >= 2 && fields[0] == BinaryName {
+	if len(fields) >= 2 && (fields[0] == BinaryName || fields[0] == LegacyBinaryName) {
 		return fields[1]
 	}
 	return ""
@@ -176,7 +183,7 @@ func (u *Updater) Install(ctx context.Context, tag string) (Result, error) {
 		return Result{AlreadyInstalled: true}, nil
 	}
 
-	tmp, err := os.MkdirTemp("", "collie-agent-update-")
+	tmp, err := os.MkdirTemp("", "poimo-agent-update-")
 	if err != nil {
 		return Result{}, fail(ReasonDownload, "creating a temporary folder: %v", err)
 	}
@@ -194,7 +201,7 @@ func (u *Updater) Install(ctx context.Context, tag string) (Result, error) {
 		return Result{}, err
 	}
 
-	staged, err := os.CreateTemp(dir, ".collie-agent.*")
+	staged, err := os.CreateTemp(dir, ".poimo-agent.*")
 	if err != nil {
 		return Result{}, fail(ReasonNotWritable, "cannot write to %s: %v", dir, err)
 	}
@@ -236,7 +243,7 @@ func (u *Updater) Install(ctx context.Context, tag string) (Result, error) {
 // lock takes the install folder's update lock, so two profiles sharing the binary never update it at once. The OS
 // releases it if the process dies.
 func (u *Updater) lock(ctx context.Context, dir string) (func(), error) {
-	f, err := os.OpenFile(filepath.Join(dir, ".collie-agent.update.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(filepath.Join(dir, ".poimo-agent.update.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fail(ReasonNotWritable, "cannot write to %s: %v", dir, err)
 	}
@@ -255,7 +262,7 @@ func (u *Updater) lock(ctx context.Context, dir string) (func(), error) {
 		}
 		if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
 			f.Close()
-			return nil, fail(ReasonReplace, "another collie-agent is updating %s: %v", dir, err)
+			return nil, fail(ReasonReplace, "another poimo-agent is updating %s: %v", dir, err)
 		}
 		select {
 		case <-ctx.Done():
@@ -323,7 +330,8 @@ func verify(archive, name, sums string) error {
 	return nil
 }
 
-// extract writes the archive's collie-agent binary (and nothing else) to w.
+// extract writes the archive's poimo-agent binary (and nothing else) to w. An archive with a collie-agent binary
+// instead (a release from before the rename, installed on purpose with --version) works too.
 func extract(archive string, w io.Writer) error {
 	f, err := os.Open(archive)
 	if err != nil {
@@ -343,7 +351,7 @@ func extract(archive string, w io.Writer) error {
 		if err != nil {
 			return fail(ReasonDownload, "reading the archive: %v", err)
 		}
-		if h.Typeflag != tar.TypeReg || filepath.Clean(h.Name) != BinaryName {
+		if name := filepath.Clean(h.Name); h.Typeflag != tar.TypeReg || (name != BinaryName && name != LegacyBinaryName) {
 			continue
 		}
 		if _, err := io.Copy(w, io.LimitReader(tr, 200<<20)); err != nil {
@@ -353,14 +361,14 @@ func extract(archive string, w io.Writer) error {
 	}
 }
 
-// backup copies the running binary to collie-agent.prev (replaced in one step), for a manual rollback.
+// backup copies the running binary to poimo-agent.prev (replaced in one step), for a manual rollback.
 func backup(exe, dir string) error {
 	src, err := os.Open(exe)
 	if err != nil {
 		return fail(ReasonReplace, "reading %s: %v", exe, err)
 	}
 	defer src.Close()
-	tmp, err := os.CreateTemp(dir, ".collie-agent.prev.*")
+	tmp, err := os.CreateTemp(dir, ".poimo-agent.prev.*")
 	if err != nil {
 		return fail(ReasonNotWritable, "cannot write to %s: %v", dir, err)
 	}

@@ -1,4 +1,4 @@
-// Package agent is what `collie-agent run` does: hold the profile's single-instance lock, keep the machine online
+// Package agent is what `poimo-agent run` does: hold the profile's single-instance lock, keep the machine online
 // with a heartbeat, report the repos it finds, keep its bindings in sync and receive dispatches over the cable (or
 // the long-poll while the cable is down), acking each one.
 package agent
@@ -52,8 +52,8 @@ const MaxCableBackoff = time.Minute
 // DefaultMaxConcurrency is the machine-wide limit of sessions when the local config sets none.
 const DefaultMaxConcurrency = 2
 
-// ErrAlreadyRunning means another `collie-agent run` holds this profile's lock.
-var ErrAlreadyRunning = errors.New("collie-agent is already running for this profile (one instance per profile; use --profile for a second one)")
+// ErrAlreadyRunning means another `poimo-agent run` holds this profile's lock.
+var ErrAlreadyRunning = errors.New("poimo-agent is already running for this profile (one instance per profile; use --profile for a second one)")
 
 // Heartbeater is the part of the machine API the heartbeat needs.
 type Heartbeater interface {
@@ -80,7 +80,7 @@ type DoneMarker interface {
 	MarkDone(sessionID int64)
 }
 
-// Runner is `collie-agent run` for one profile.
+// Runner is `poimo-agent run` for one profile.
 type Runner struct {
 	Profile   config.Profile
 	MachineID string
@@ -259,7 +259,7 @@ func (r *Runner) reloadSettings() {
 	startOnly := prev.MaxConcurrency != next.MaxConcurrency || prev.PhoneNotifications != next.PhoneNotifications ||
 		prev.RemoteControl != next.RemoteControl || !maps.Equal(prev.SessionSetup, next.SessionSetup)
 	if startOnly && !r.restartNoted {
-		r.logger().Print("config.json changed max_concurrency, session_setup, phone_notifications or remote_control: they apply after a restart (collie-agent service restart)")
+		r.logger().Print("config.json changed max_concurrency, session_setup, phone_notifications or remote_control: they apply after a restart (poimo-agent service restart)")
 	}
 	r.restartNoted = startOnly
 	next.MaxConcurrency, next.PhoneNotifications, next.SessionSetup = prev.MaxConcurrency, prev.PhoneNotifications, prev.SessionSetup
@@ -393,7 +393,7 @@ func (r *Runner) Loop(ctx context.Context) error {
 
 	if r.Remote != nil {
 		if len(r.settings().RootFolders) == 0 && len(r.settings().DiscoverFrom()) == 0 {
-			r.logger().Print("no root folders configured and discovery is off: no repos are reported and every binding is refused (collie-agent roots add <folder>)")
+			r.logger().Print("no root folders configured and discovery is off: no repos are reported and every binding is refused (poimo-agent roots add <folder>)")
 		}
 		r.agents = r.findAgents(ctx)
 	}
@@ -415,7 +415,7 @@ func (r *Runner) Loop(ctx context.Context) error {
 	select {
 	case err := <-fatal:
 		if errors.Is(err, ErrRestartForUpdate) {
-			r.logger().Print("stopped to restart on the new collie-agent")
+			r.logger().Print("stopped to restart on the new poimo-agent")
 			r.updateState(func(st *config.State) { st.Connection = "" })
 			return err
 		}
@@ -697,7 +697,7 @@ func (r *Runner) connectionLoop(ctx context.Context) error {
 					}
 				}()
 			}, func(version string) { r.codebasesChanged(version, true) }, func() {
-				r.logger().Print("collie asks to update collie-agent: sending a heartbeat now")
+				r.logger().Print("collie asks to update poimo-agent: sending a heartbeat now")
 				r.signalBeat()
 			}, r.markDone)
 			stopCable()

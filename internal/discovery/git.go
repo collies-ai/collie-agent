@@ -16,9 +16,9 @@ import (
 // GitTimeout bounds each step of CheckGit. Tests replace it.
 var GitTimeout = 10 * time.Second
 
-// GitCheck is whether git works for the process that ran CheckGit. Every session collie-agent starts runs git (the
-// worktree, commits, pushes), and runs it with collie-agent's permissions: on macOS the files a session can read are
-// the ones collie-agent may read, whatever the terminal may.
+// GitCheck is whether git works for the process that ran CheckGit. Every session poimo-agent starts runs git (the
+// worktree, commits, pushes), and runs it with poimo-agent's permissions: on macOS the files a session can read are
+// the ones poimo-agent may read, whatever the terminal may.
 type GitCheck struct {
 	Path    string // the git found in PATH ("" when none)
 	Version string // the first line of `git --version`
@@ -42,7 +42,7 @@ func (c GitCheck) OK() bool { return c.Error == "" }
 func CheckGit(ctx context.Context) GitCheck {
 	path, err := LookPath("git")
 	if err != nil {
-		return GitCheck{Error: "git is not installed, or not in collie-agent's PATH"}
+		return GitCheck{Error: "git is not installed, or not in poimo-agent's PATH"}
 	}
 	c := GitCheck{Path: path}
 	// The files first: git reads its config before doing anything, even --version, and would block or fail on them
@@ -126,7 +126,7 @@ func firstLine(s string) string {
 
 // PrivacyHint is what to do when reading a file or folder failed for reason on goos: on macOS, an "Operation not
 // permitted" or a read that blocks is most likely privacy protection (an external disk, Desktop, Documents...), which
-// Full Disk Access for the collie-agent binary at exe lifts. "" when there is nothing to suggest.
+// Full Disk Access for the poimo-agent binary at exe lifts. "" when there is nothing to suggest.
 func PrivacyHint(goos, exe, reason string) string {
 	if goos != "darwin" {
 		return ""
@@ -136,12 +136,12 @@ func PrivacyHint(goos, exe, reason string) string {
 		return ""
 	}
 	if exe == "" {
-		exe = "the collie-agent binary"
+		exe = "the poimo-agent binary"
 	}
-	return fmt.Sprintf("macOS is probably keeping collie-agent from reading it: add %s in System Settings > Privacy & Security > Full Disk Access, then run `collie-agent restart`", exe)
+	return fmt.Sprintf("macOS is probably keeping poimo-agent from reading it: add %s in System Settings > Privacy & Security > Full Disk Access, then run `poimo-agent restart`", exe)
 }
 
-// GitHint is what to do about a failed GitCheck on goos, for the collie-agent binary at exe ("" when nothing better
+// GitHint is what to do about a failed GitCheck on goos, for the poimo-agent binary at exe ("" when nothing better
 // than the error itself).
 func GitHint(goos, exe string, c GitCheck) string {
 	switch {
@@ -149,9 +149,9 @@ func GitHint(goos, exe string, c GitCheck) string {
 		return ""
 	case c.Path == "":
 		if goos == "darwin" {
-			return "install git (xcode-select --install, or brew install git), then run `collie-agent service install` from a shell where `git` works, so the service gets its PATH"
+			return "install git (xcode-select --install, or brew install git), then run `poimo-agent service install` from a shell where `git` works, so the service gets its PATH"
 		}
-		return "install git, then run `collie-agent service install` from a shell where `git` works, so the service gets its PATH"
+		return "install git, then run `poimo-agent service install` from a shell where `git` works, so the service gets its PATH"
 	case goos == "darwin" && (strings.Contains(c.Error, "xcrun") || strings.Contains(c.Error, "xcode-select")):
 		return "install the command line tools (xcode-select --install) or git from Homebrew"
 	}

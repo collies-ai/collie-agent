@@ -204,7 +204,7 @@ func TestShipperExactlyOnceAcrossRetriesGapAndRestart(t *testing.T) {
 	tf.add(2)
 	waitFor(t, "msg 7", func() bool { return len(fc.labels()) >= 8 })
 
-	// The next post is stored but its answer is lost, and collie-agent crashes right then: the batch saved on disk is
+	// The next post is stored but its answer is lost, and poimo-agent crashes right then: the batch saved on disk is
 	// sent again after the restart, and collie does not store it twice.
 	fc.mu.Lock()
 	next := fc.posts + 1
@@ -259,7 +259,7 @@ func TestShipperSuspendKeepsStateForTheResume(t *testing.T) {
 	s.Start(Started)
 	tf.add(1)
 	s.Close(Suspended, 2*time.Second)
-	tf.add(1) // written while collie-agent is down (the agent was stopped, but say it flushed late)
+	tf.add(1) // written while poimo-agent is down (the agent was stopped, but say it flushed late)
 
 	s = newShipper(t, srv, dir, tf.path)
 	s.Start(Resumed)

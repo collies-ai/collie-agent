@@ -45,7 +45,7 @@ func TestServerErrorIsNotRevoked(t *testing.T) {
 func TestDispatchDecodesCollieMessage(t *testing.T) {
 	// Exactly what collie's MachineSession#message sends: reference is the dispatch's bigint column.
 	raw := `{"type":"dispatch","dispatch_id":91,"session_id":7,"runner_id":3,"kind":"work_goal","purpose":"code",
-	"reference":148,"payload":"collie work_goal #148 in collie-agent","project":"collies","codebase":"collie-agent",
+	"reference":148,"payload":"collie work_goal #148 in poimo-agent","project":"collies","codebase":"poimo-agent",
 	"mcp_url":"https://collies.sh/p/collies/mcp","ack_deadline":"2026-11-25T10:00:30Z"}`
 	var d Dispatch
 	if err := json.Unmarshal([]byte(raw), &d); err != nil {

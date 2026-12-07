@@ -10,7 +10,7 @@ import (
 
 // Codex reads a Codex rollout, <codex home>/sessions/YYYY/MM/DD/rollout-<time>-<thread>.jsonl: one JSON object per
 // line, {timestamp, type, payload}. The rollout is the transcript to follow, not the `codex exec --json` stream:
-// it is a file (so a restart of collie-agent picks it up where it left off), it holds the user's prompt (the stream
+// it is a file (so a restart of poimo-agent picks it up where it left off), it holds the user's prompt (the stream
 // does not), and `codex exec resume` appends to the same file, so a resumed session is one transcript.
 //
 // response_item lines are the conversation (messages, reasoning, function and custom tool calls and their outputs);

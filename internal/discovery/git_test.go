@@ -150,7 +150,7 @@ func TestCheckGitGivesUpOnAGlobalConfigThatBlocks(t *testing.T) {
 	if c.OK() || !strings.Contains(c.Error, "blocked") {
 		t.Fatalf("CheckGit = %+v", c)
 	}
-	if h := GitHint("darwin", "/Users/a/.local/bin/collie-agent", c); !strings.Contains(h, "Full Disk Access") || !strings.Contains(h, "/Users/a/.local/bin/collie-agent") {
+	if h := GitHint("darwin", "/Users/a/.local/bin/poimo-agent", c); !strings.Contains(h, "Full Disk Access") || !strings.Contains(h, "/Users/a/.local/bin/poimo-agent") {
 		t.Fatalf("hint = %q", h)
 	}
 	if h := GitHint("linux", "", c); h != "" {

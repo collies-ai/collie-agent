@@ -26,7 +26,7 @@ func profile(t *testing.T, name string) config.Profile {
 }
 
 func spec(p config.Profile) Spec {
-	return Spec{Profile: p, Executable: "/Users/ana/.local/bin/collie-agent", Env: map[string]string{"PATH": "/opt/homebrew/bin:/usr/bin:/bin", "COLLIE_AGENT_CONFIG_DIR": "/tmp/a & b"}}
+	return Spec{Profile: p, Executable: "/Users/ana/.local/bin/poimo-agent", Env: map[string]string{"PATH": "/opt/homebrew/bin:/usr/bin:/bin", "COLLIE_AGENT_CONFIG_DIR": "/tmp/a & b"}}
 }
 
 // fakeRun records commands and answers from a script keyed by the command line.
@@ -184,11 +184,11 @@ func TestLaunchdPlist(t *testing.T) {
 		t.Error("missing XML declaration or plist doctype")
 	}
 	v := decodePlist(t, doc)
-	if v["Label"] != "sh.collies.collie-agent" {
+	if v["Label"] != "ai.poimo.poimo-agent" {
 		t.Errorf("Label = %v", v["Label"])
 	}
 	args := fmt.Sprint(v["ProgramArguments"])
-	if args != "[/Users/ana/.local/bin/collie-agent run --service]" {
+	if args != "[/Users/ana/.local/bin/poimo-agent run --service]" {
 		t.Errorf("ProgramArguments = %s", args)
 	}
 	if v["RunAtLoad"] != true {
@@ -205,10 +205,10 @@ func TestLaunchdPlist(t *testing.T) {
 	if env["PATH"] != "/opt/homebrew/bin:/usr/bin:/bin" || env["COLLIE_AGENT_CONFIG_DIR"] != "/tmp/a & b" {
 		t.Errorf("EnvironmentVariables = %v", env)
 	}
-	if v["StandardOutPath"] != "/Users/ana/Library/Logs/collie-agent.log" {
+	if v["StandardOutPath"] != "/Users/ana/Library/Logs/poimo-agent.log" {
 		t.Errorf("StandardOutPath = %v", v["StandardOutPath"])
 	}
-	if l.Path() != "/Users/ana/Library/LaunchAgents/sh.collies.collie-agent.plist" {
+	if l.Path() != "/Users/ana/Library/LaunchAgents/ai.poimo.poimo-agent.plist" {
 		t.Errorf("Path = %s", l.Path())
 	}
 
@@ -225,12 +225,12 @@ func TestLaunchdPlist(t *testing.T) {
 func TestSystemdUnit(t *testing.T) {
 	p := profile(t, "")
 	d := &Systemd{ConfigHome: "/home/ana/.config", Profile: p}
-	unit, err := d.Render(Spec{Profile: p, Executable: "/home/ana/.local/bin/collie-agent", Env: map[string]string{"PATH": "/usr/bin:/bin", "X": `50% "$HOME"`}})
+	unit, err := d.Render(Spec{Profile: p, Executable: "/home/ana/.local/bin/poimo-agent", Env: map[string]string{"PATH": "/usr/bin:/bin", "X": `50% "$HOME"`}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	sections := parseUnit(t, unit)
-	if got := sections["Service"]["ExecStart"]; len(got) != 1 || got[0] != `"/home/ana/.local/bin/collie-agent" "run" "--service"` {
+	if got := sections["Service"]["ExecStart"]; len(got) != 1 || got[0] != `"/home/ana/.local/bin/poimo-agent" "run" "--service"` {
 		t.Errorf("ExecStart = %q", got)
 	}
 	if got := sections["Service"]["Restart"]; len(got) != 1 || got[0] != "on-failure" {
@@ -243,17 +243,17 @@ func TestSystemdUnit(t *testing.T) {
 	if len(envs) != 2 || envs[0] != `"PATH=/usr/bin:/bin"` || envs[1] != `"X=50%% \"$$HOME\""` {
 		t.Errorf("Environment = %q", envs)
 	}
-	if d.Path() != "/home/ana/.config/systemd/user/collie-agent.service" {
+	if d.Path() != "/home/ana/.config/systemd/user/poimo-agent.service" {
 		t.Errorf("Path = %s", d.Path())
 	}
 
 	// Where systemd is installed, let it check the unit too.
 	if analyze, err := exec.LookPath("systemd-analyze"); err == nil {
 		dir := t.TempDir()
-		exe := filepath.Join(dir, "collie-agent")
+		exe := filepath.Join(dir, "poimo-agent")
 		_ = os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755)
 		u, _ := d.Render(Spec{Profile: p, Executable: exe})
-		f := filepath.Join(dir, "collie-agent.service")
+		f := filepath.Join(dir, "poimo-agent.service")
 		_ = os.WriteFile(f, []byte(u), 0o644)
 		// System mode: --user needs a user runtime directory that CI containers lack. The syntax is the same, and
 		// systemd-analyze exits 0 on bad settings it ignores, so any line about our file is a failure. Lines about
@@ -305,42 +305,42 @@ func TestProfilesGetSeparateServices(t *testing.T) {
 	if LaunchdLabel(def) == LaunchdLabel(work) || SystemdUnit(def) == SystemdUnit(work) {
 		t.Fatal("profiles share a service name")
 	}
-	if LaunchdLabel(work) != "sh.collies.collie-agent-work" || SystemdUnit(work) != "collie-agent-work.service" {
+	if LaunchdLabel(work) != "ai.poimo.poimo-agent-work" || SystemdUnit(work) != "poimo-agent-work.service" {
 		t.Errorf("work names = %s, %s", LaunchdLabel(work), SystemdUnit(work))
 	}
 
 	l := &Launchd{Home: "/Users/ana", UID: 501, Profile: work}
 	doc, _ := l.Render(spec(work))
 	v := decodePlist(t, doc)
-	if fmt.Sprint(v["ProgramArguments"]) != "[/Users/ana/.local/bin/collie-agent run --service --profile work]" {
+	if fmt.Sprint(v["ProgramArguments"]) != "[/Users/ana/.local/bin/poimo-agent run --service --profile work]" {
 		t.Errorf("ProgramArguments = %v", v["ProgramArguments"])
 	}
-	if v["StandardOutPath"] != "/Users/ana/Library/Logs/collie-agent-work.log" {
+	if v["StandardOutPath"] != "/Users/ana/Library/Logs/poimo-agent-work.log" {
 		t.Errorf("log = %v", v["StandardOutPath"])
 	}
-	if l.Path() != "/Users/ana/Library/LaunchAgents/sh.collies.collie-agent-work.plist" {
+	if l.Path() != "/Users/ana/Library/LaunchAgents/ai.poimo.poimo-agent-work.plist" {
 		t.Errorf("plist path = %s", l.Path())
 	}
 
 	d := &Systemd{ConfigHome: "/home/ana/.config", Profile: work}
 	unit, _ := d.Render(spec(work))
-	if !strings.Contains(unit, `ExecStart="/Users/ana/.local/bin/collie-agent" "run" "--service" "--profile" "work"`) {
+	if !strings.Contains(unit, `ExecStart="/Users/ana/.local/bin/poimo-agent" "run" "--service" "--profile" "work"`) {
 		t.Errorf("unit:\n%s", unit)
 	}
 	if !strings.Contains(unit, "(profile work)") {
 		t.Error("description does not name the profile")
 	}
-	if d.Path() != "/home/ana/.config/systemd/user/collie-agent-work.service" {
+	if d.Path() != "/home/ana/.config/systemd/user/poimo-agent-work.service" {
 		t.Errorf("unit path = %s", d.Path())
 	}
 }
 
 func TestRenderNeedsAnAbsoluteExecutable(t *testing.T) {
 	p := profile(t, "")
-	if _, err := (&Systemd{Profile: p}).Render(Spec{Profile: p, Executable: "collie-agent"}); err == nil {
+	if _, err := (&Systemd{Profile: p}).Render(Spec{Profile: p, Executable: "poimo-agent"}); err == nil {
 		t.Error("systemd accepted a relative executable")
 	}
-	if _, err := (&Launchd{Profile: p}).Render(Spec{Profile: p, Executable: "collie-agent"}); err == nil {
+	if _, err := (&Launchd{Profile: p}).Render(Spec{Profile: p, Executable: "poimo-agent"}); err == nil {
 		t.Error("launchd accepted a relative executable")
 	}
 }
@@ -348,10 +348,10 @@ func TestRenderNeedsAnAbsoluteExecutable(t *testing.T) {
 func TestLaunchdInstallUninstallStatus(t *testing.T) {
 	p := profile(t, "work")
 	home := t.TempDir()
-	running := "sh.collies.collie-agent-work = {\n\tactive count = 1\n\tstate = running\n}"
+	running := "ai.poimo.poimo-agent-work = {\n\tactive count = 1\n\tstate = running\n}"
 	f := &fakeRun{seq: map[string][]step{
 		// Gone once the bootout finished, loaded after the bootstrap.
-		"launchctl print gui/501/sh.collies.collie-agent-work": {{"Could not find service", 113}, {running, 0}},
+		"launchctl print gui/501/ai.poimo.poimo-agent-work": {{"Could not find service", 113}, {running, 0}},
 	}}
 	l := &Launchd{Home: home, UID: 501, Run: f.run, Profile: p, Sleep: func(time.Duration) {}}
 	if err := l.Install(spec(p)); err != nil {
@@ -361,8 +361,8 @@ func TestLaunchdInstallUninstallStatus(t *testing.T) {
 		t.Fatalf("plist not written: %v", err)
 	}
 	want := []string{
-		"launchctl bootout gui/501/sh.collies.collie-agent-work",
-		"launchctl print gui/501/sh.collies.collie-agent-work",
+		"launchctl bootout gui/501/ai.poimo.poimo-agent-work",
+		"launchctl print gui/501/ai.poimo.poimo-agent-work",
 		"launchctl bootstrap gui/501 " + l.Path(),
 	}
 	if strings.Join(f.calls, "\n") != strings.Join(want, "\n") {
@@ -383,16 +383,16 @@ func TestLaunchdInstallUninstallStatus(t *testing.T) {
 func TestSystemdInstallUninstallStatus(t *testing.T) {
 	p := profile(t, "")
 	cfg := t.TempDir()
-	f := &fakeRun{answers: map[string]string{"systemctl --user is-active collie-agent.service": "inactive"},
-		fail: map[string]bool{"systemctl --user is-active collie-agent.service": true}}
+	f := &fakeRun{answers: map[string]string{"systemctl --user is-active poimo-agent.service": "inactive"},
+		fail: map[string]bool{"systemctl --user is-active poimo-agent.service": true}}
 	d := &Systemd{ConfigHome: cfg, Run: f.run, Profile: p}
 	if err := d.Install(spec(p)); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
 		"systemctl --user daemon-reload",
-		"systemctl --user enable collie-agent.service",
-		"systemctl --user restart collie-agent.service",
+		"systemctl --user enable poimo-agent.service",
+		"systemctl --user restart poimo-agent.service",
 	}
 	if strings.Join(f.calls, "\n") != strings.Join(want, "\n") {
 		t.Errorf("calls:\n%s", strings.Join(f.calls, "\n"))
@@ -438,8 +438,8 @@ func TestNewPicksTheOSManager(t *testing.T) {
 
 func TestSystemdUninstallKeepsTheUnitWhenStopFails(t *testing.T) {
 	p := profile(t, "")
-	f := &fakeRun{answers: map[string]string{"systemctl --user disable --now collie-agent.service": "Failed to connect to bus"},
-		fail: map[string]bool{"systemctl --user disable --now collie-agent.service": true}}
+	f := &fakeRun{answers: map[string]string{"systemctl --user disable --now poimo-agent.service": "Failed to connect to bus"},
+		fail: map[string]bool{"systemctl --user disable --now poimo-agent.service": true}}
 	d := &Systemd{ConfigHome: t.TempDir(), Run: f.run, Profile: p}
 	_ = writeFile(d.Path(), "[Unit]\n")
 	err := d.Uninstall()
@@ -462,7 +462,7 @@ func TestSystemdUninstallReportsReloadFailure(t *testing.T) {
 }
 
 func TestSystemdUninstallWithoutUnitFile(t *testing.T) {
-	stop := "systemctl --user stop collie-agent.service"
+	stop := "systemctl --user stop poimo-agent.service"
 	cases := []struct {
 		name    string
 		out     string
@@ -470,7 +470,7 @@ func TestSystemdUninstallWithoutUnitFile(t *testing.T) {
 		wantErr bool
 	}{
 		{"still loaded and running: stopped", "", 0, false},
-		{"not loaded (exit 5): already stopped", "Failed to stop collie-agent.service: Unit collie-agent.service not loaded.", 5, false},
+		{"not loaded (exit 5): already stopped", "Failed to stop poimo-agent.service: Unit poimo-agent.service not loaded.", 5, false},
 		{"manager error: reported", "Failed to connect to bus: No medium found", 1, true},
 		{"'not loaded' text with another exit status: reported", "Job failed: unit not loaded", 1, true},
 		{"'not found' text with another exit status: reported", "Failed to stop: Unit not found", 4, true},
@@ -496,7 +496,7 @@ func TestSystemdUninstallWithoutUnitFile(t *testing.T) {
 
 func TestLaunchdUninstallKeepsThePlistWhenBootoutFails(t *testing.T) {
 	p := profile(t, "")
-	target := "gui/501/sh.collies.collie-agent"
+	target := "gui/501/ai.poimo.poimo-agent"
 	f := &fakeRun{answers: map[string]string{"launchctl bootout " + target: "Boot-out failed: 5: Input/output error"},
 		fail: map[string]bool{"launchctl bootout " + target: true}}
 	l := &Launchd{Home: t.TempDir(), UID: 501, Run: f.run, Profile: p}
@@ -512,8 +512,8 @@ func TestLaunchdUninstallKeepsThePlistWhenBootoutFails(t *testing.T) {
 
 func TestLaunchdUninstallOfAnUnloadedAgent(t *testing.T) {
 	p := profile(t, "")
-	target := "gui/501/sh.collies.collie-agent"
-	f := &fakeRun{answers: map[string]string{"launchctl print " + target: "Bad request.\nCould not find service \"sh.collies.collie-agent\" in domain for user gui: 501"},
+	target := "gui/501/ai.poimo.poimo-agent"
+	f := &fakeRun{answers: map[string]string{"launchctl print " + target: "Bad request.\nCould not find service \"ai.poimo.poimo-agent\" in domain for user gui: 501"},
 		fail: map[string]bool{"launchctl print " + target: true}}
 	l := &Launchd{Home: t.TempDir(), UID: 501, Run: f.run, Profile: p}
 	_ = writeFile(l.Path(), "<plist/>")
@@ -530,7 +530,7 @@ func TestLaunchdUninstallOfAnUnloadedAgent(t *testing.T) {
 
 func TestLaunchdUninstallKeepsThePlistWhenTheLookupFails(t *testing.T) {
 	p := profile(t, "")
-	target := "gui/501/sh.collies.collie-agent"
+	target := "gui/501/ai.poimo.poimo-agent"
 	f := &fakeRun{answers: map[string]string{"launchctl print " + target: "Operation not permitted"},
 		fail: map[string]bool{"launchctl print " + target: true}}
 	l := &Launchd{Home: t.TempDir(), UID: 501, Run: f.run, Profile: p}
@@ -560,7 +560,7 @@ func TestLaunchdUninstallKeepsThePlistOnNoSuchProcessWithAnotherExit(t *testing.
 	for _, cmd := range []string{"print", "bootout"} {
 		t.Run(cmd, func(t *testing.T) {
 			p := profile(t, "")
-			target := "gui/501/sh.collies.collie-agent"
+			target := "gui/501/ai.poimo.poimo-agent"
 			line := "launchctl " + cmd + " " + target
 			f := &fakeRun{answers: map[string]string{line: "Boot-out failed: 3: No such process"}, exits: map[string]int{line: 5}}
 			l := &Launchd{Home: t.TempDir(), UID: 501, Run: f.run, Profile: p}
@@ -577,7 +577,7 @@ func TestLaunchdUninstallKeepsThePlistOnNoSuchProcessWithAnotherExit(t *testing.
 
 func TestLaunchdUninstallAcceptsExit113(t *testing.T) {
 	p := profile(t, "")
-	target := "gui/501/sh.collies.collie-agent"
+	target := "gui/501/ai.poimo.poimo-agent"
 	f := &fakeRun{exits: map[string]int{"launchctl print " + target: 113}}
 	l := &Launchd{Home: t.TempDir(), UID: 501, Run: f.run, Profile: p}
 	_ = writeFile(l.Path(), "<plist/>")
@@ -590,8 +590,8 @@ func TestLaunchdUninstallAcceptsExit113(t *testing.T) {
 }
 
 const (
-	launchdRunning  = "sh.collies.collie-agent = {\n\tactive count = 1\n\tstate = running\n}"
-	launchdNotKnown = "Bad request.\nCould not find service \"sh.collies.collie-agent\" in domain for user gui: 501"
+	launchdRunning  = "ai.poimo.poimo-agent = {\n\tactive count = 1\n\tstate = running\n}"
+	launchdNotKnown = "Bad request.\nCould not find service \"ai.poimo.poimo-agent\" in domain for user gui: 501"
 	launchdEIO      = "Bootstrap failed: 5: Input/output error\nTry re-running the command as root for richer errors."
 )
 
@@ -611,7 +611,7 @@ func count(calls []string, line string) int {
 // end with the agent loaded.
 func TestLaunchdInstallRetriesBootstrapAfterBootout(t *testing.T) {
 	p := profile(t, "")
-	target := "gui/501/sh.collies.collie-agent"
+	target := "gui/501/ai.poimo.poimo-agent"
 	home := t.TempDir()
 	l := &Launchd{Home: home, UID: 501, Profile: p}
 	bootstrap := "launchctl bootstrap gui/501 " + l.Path()
@@ -647,7 +647,7 @@ func TestLaunchdInstallRetriesBootstrapAfterBootout(t *testing.T) {
 // agent by hand.
 func TestLaunchdInstallGivesUpAndSaysHowToLoad(t *testing.T) {
 	p := profile(t, "")
-	target := "gui/501/sh.collies.collie-agent"
+	target := "gui/501/ai.poimo.poimo-agent"
 	l := &Launchd{Home: t.TempDir(), UID: 501, Profile: p}
 	bootstrap := "launchctl bootstrap gui/501 " + l.Path()
 	f := &fakeRun{seq: map[string][]step{
@@ -679,7 +679,7 @@ func TestLaunchdInstallDoesNotRetryOtherFailures(t *testing.T) {
 	l := &Launchd{Home: t.TempDir(), UID: 501, Profile: p}
 	bootstrap := "launchctl bootstrap gui/501 " + l.Path()
 	f := &fakeRun{seq: map[string][]step{
-		"launchctl print gui/501/sh.collies.collie-agent": {{launchdNotKnown, 113}},
+		"launchctl print gui/501/ai.poimo.poimo-agent": {{launchdNotKnown, 113}},
 		bootstrap: {{"Bootstrap failed: 1: Operation not permitted", 1}},
 	}}
 	l.Run, l.Sleep = f.run, func(time.Duration) {}
@@ -697,7 +697,7 @@ func TestLaunchdInstallStopsWaitingForAStuckBootout(t *testing.T) {
 	l := &Launchd{Home: t.TempDir(), UID: 501, Profile: p}
 	bootstrap := "launchctl bootstrap gui/501 " + l.Path()
 	f := &fakeRun{seq: map[string][]step{
-		"launchctl print gui/501/sh.collies.collie-agent": {{launchdRunning, 0}},
+		"launchctl print gui/501/ai.poimo.poimo-agent": {{launchdRunning, 0}},
 	}}
 	var total time.Duration
 	l.Run, l.Sleep = f.run, func(d time.Duration) { total += d }
@@ -720,7 +720,7 @@ func TestLaunchdInstallMakesALastAttemptAfterTheRetries(t *testing.T) {
 	bootstrap := "launchctl bootstrap gui/501 " + l.Path()
 	busy := step{launchdEIO, 5}
 	f := &fakeRun{seq: map[string][]step{
-		"launchctl print gui/501/sh.collies.collie-agent": {{launchdNotKnown, 113}},
+		"launchctl print gui/501/ai.poimo.poimo-agent": {{launchdNotKnown, 113}},
 		bootstrap: {busy, busy, busy, busy, busy, {"", 0}},
 	}}
 	l.Run, l.Sleep = f.run, func(time.Duration) {}
@@ -731,7 +731,7 @@ func TestLaunchdInstallMakesALastAttemptAfterTheRetries(t *testing.T) {
 		t.Errorf("bootstrap ran %d times, want %d", n, len(launchdBootstrapBackoff)+2)
 	}
 	last := f.calls[len(f.calls)-2]
-	if last != "launchctl print gui/501/sh.collies.collie-agent" {
+	if last != "launchctl print gui/501/ai.poimo.poimo-agent" {
 		t.Errorf("the last attempt did not wait for the old job first; call before it = %q", last)
 	}
 }
@@ -742,8 +742,8 @@ func TestLaunchdInstallErrorQuotesThePlistPath(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "Ana's Mac")
 	l := &Launchd{Home: home, UID: 501, Profile: p}
 	f := &fakeRun{seq: map[string][]step{
-		"launchctl print gui/501/sh.collies.collie-agent": {{launchdNotKnown, 113}},
-		"launchctl bootstrap gui/501 " + l.Path():         {{"Bootstrap failed: 1: Operation not permitted", 1}},
+		"launchctl print gui/501/ai.poimo.poimo-agent": {{launchdNotKnown, 113}},
+		"launchctl bootstrap gui/501 " + l.Path():      {{"Bootstrap failed: 1: Operation not permitted", 1}},
 	}}
 	l.Run, l.Sleep = f.run, func(time.Duration) {}
 	err := l.Install(spec(p))
@@ -754,7 +754,7 @@ func TestLaunchdInstallErrorQuotesThePlistPath(t *testing.T) {
 	if !strings.Contains(err.Error(), want) {
 		t.Errorf("error %q does not contain %q", err, want)
 	}
-	if got := shellQuote("/Users/ana/Library/LaunchAgents/sh.collies.collie-agent.plist"); got != "/Users/ana/Library/LaunchAgents/sh.collies.collie-agent.plist" {
+	if got := shellQuote("/Users/ana/Library/LaunchAgents/ai.poimo.poimo-agent.plist"); got != "/Users/ana/Library/LaunchAgents/ai.poimo.poimo-agent.plist" {
 		t.Errorf("a safe path was quoted: %s", got)
 	}
 }
@@ -762,7 +762,7 @@ func TestLaunchdInstallErrorQuotesThePlistPath(t *testing.T) {
 func TestLaunchdStartStopRestart(t *testing.T) {
 	p := profile(t, "")
 	home := t.TempDir()
-	target := "gui/501/sh.collies.collie-agent"
+	target := "gui/501/ai.poimo.poimo-agent"
 	print := "launchctl print " + target
 	running := "state = running"
 	newLaunchd := func(f *fakeRun) *Launchd {
@@ -828,7 +828,7 @@ func TestLaunchdStartStopRestart(t *testing.T) {
 func TestSystemdStartStopRestart(t *testing.T) {
 	p := profile(t, "")
 	cfg := t.TempDir()
-	f := &fakeRun{exits: map[string]int{"systemctl --user stop collie-agent.service": 5}}
+	f := &fakeRun{exits: map[string]int{"systemctl --user stop poimo-agent.service": 5}}
 	d := &Systemd{ConfigHome: cfg, Run: f.run, Profile: p}
 	for name, do := range map[string]func() error{"start": d.Start, "stop": d.Stop, "restart": d.Restart} {
 		if err := do(); !errors.Is(err, ErrNotInstalled) {
@@ -851,9 +851,9 @@ func TestSystemdStartStopRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"systemctl --user start collie-agent.service",
-		"systemctl --user restart collie-agent.service",
-		"systemctl --user stop collie-agent.service",
+		"systemctl --user start poimo-agent.service",
+		"systemctl --user restart poimo-agent.service",
+		"systemctl --user stop poimo-agent.service",
 	}
 	if strings.Join(f.calls, "\n") != strings.Join(want, "\n") {
 		t.Errorf("calls:\n%s", strings.Join(f.calls, "\n"))
@@ -862,7 +862,7 @@ func TestSystemdStartStopRestart(t *testing.T) {
 		t.Error("stop removed the unit")
 	}
 
-	f = &fakeRun{fail: map[string]bool{"systemctl --user restart collie-agent.service": true}, answers: map[string]string{"systemctl --user restart collie-agent.service": "Failed to connect to bus"}}
+	f = &fakeRun{fail: map[string]bool{"systemctl --user restart poimo-agent.service": true}, answers: map[string]string{"systemctl --user restart poimo-agent.service": "Failed to connect to bus"}}
 	d.Run = f.run
 	if err := d.Restart(); err == nil || !strings.Contains(err.Error(), "Failed to connect to bus") {
 		t.Errorf("restart failure = %v", err)
@@ -937,7 +937,7 @@ func TestSystemdStatusWarnsWhenLingeringIsOff(t *testing.T) {
 		linger string
 		warn   bool
 	}{{"no", true}, {"yes", false}, {"", false}} {
-		f := &fakeRun{answers: map[string]string{"systemctl --user is-active collie-agent.service": "active", showLinger: c.linger}}
+		f := &fakeRun{answers: map[string]string{"systemctl --user is-active poimo-agent.service": "active", showLinger: c.linger}}
 		p := profile(t, "")
 		d := &Systemd{ConfigHome: t.TempDir(), UID: 1000, Run: f.run, Profile: p}
 		if err := d.Install(spec(p)); err != nil {

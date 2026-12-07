@@ -48,7 +48,7 @@ type release struct {
 // newRelease serves tag's archive for linux/amd64 and its checksums.txt (sum overrides the archive's checksum).
 func newRelease(t *testing.T, tag string, binary string, sum string) *release {
 	t.Helper()
-	data := archive(t, map[string]string{"README.md": "readme", "collie-agent": binary, "LICENSE": "x"})
+	data := archive(t, map[string]string{"README.md": "readme", "poimo-agent": binary, "LICENSE": "x"})
 	if sum == "" {
 		h := sha256.Sum256(data)
 		sum = hex.EncodeToString(h[:])
@@ -56,11 +56,11 @@ func newRelease(t *testing.T, tag string, binary string, sum string) *release {
 	r := &release{}
 	r.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.URL.Path {
-		case "/releases/download/" + tag + "/collie-agent_linux_amd64.tar.gz":
+		case "/releases/download/" + tag + "/poimo-agent_linux_amd64.tar.gz":
 			r.downloads.Add(1)
 			w.Write(data)
 		case "/releases/download/" + tag + "/checksums.txt":
-			fmt.Fprintf(w, "0000  collie-agent_darwin_arm64.tar.gz\n%s  collie-agent_linux_amd64.tar.gz\n", sum)
+			fmt.Fprintf(w, "0000  poimo-agent_darwin_arm64.tar.gz\n%s  poimo-agent_linux_amd64.tar.gz\n", sum)
 		case "/releases/latest":
 			http.Redirect(w, req, "/releases/tag/"+tag, http.StatusFound)
 		default:
@@ -74,8 +74,8 @@ func newRelease(t *testing.T, tag string, binary string, sum string) *release {
 func installed(t *testing.T, current string) (dir, exe string) {
 	t.Helper()
 	dir = t.TempDir()
-	exe = filepath.Join(dir, "collie-agent")
-	if err := os.WriteFile(exe, []byte("collie-agent "+current+" (linux/amd64)\n"), 0o755); err != nil {
+	exe = filepath.Join(dir, "poimo-agent")
+	if err := os.WriteFile(exe, []byte("poimo-agent "+current+" (linux/amd64)\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return dir, exe
@@ -101,7 +101,7 @@ func leftovers(t *testing.T, dir string) []string {
 	var out []string
 	for _, e := range entries {
 		switch e.Name() {
-		case "collie-agent", "collie-agent.prev", ".collie-agent.update.lock":
+		case "poimo-agent", "poimo-agent.prev", ".poimo-agent.update.lock":
 		default:
 			out = append(out, e.Name())
 		}
@@ -110,7 +110,7 @@ func leftovers(t *testing.T, dir string) []string {
 }
 
 func TestInstallReplacesTheBinaryAndKeepsThePreviousOne(t *testing.T) {
-	r := newRelease(t, "v0.16.0", "collie-agent v0.16.0 (linux/amd64)\n", "")
+	r := newRelease(t, "v0.16.0", "poimo-agent v0.16.0 (linux/amd64)\n", "")
 	dir, exe := installed(t, "v0.15.0")
 	res, err := updater(exe, r).Install(context.Background(), "v0.16.0")
 	if err != nil {
@@ -141,9 +141,9 @@ func TestInstallFailuresLeaveTheBinaryUntouched(t *testing.T) {
 		sum    string
 		reason string
 	}{
-		{"404 while the release uploads", "v0.17.0", "collie-agent v0.16.0", "", ReasonDownload},
-		{"checksum mismatch", "v0.16.0", "collie-agent v0.16.0", strings.Repeat("ab", 32), ReasonChecksum},
-		{"binary of another version", "v0.16.0", "collie-agent v0.14.0", "", ReasonVersionCheck},
+		{"404 while the release uploads", "v0.17.0", "poimo-agent v0.16.0", "", ReasonDownload},
+		{"checksum mismatch", "v0.16.0", "poimo-agent v0.16.0", strings.Repeat("ab", 32), ReasonChecksum},
+		{"binary of another version", "v0.16.0", "poimo-agent v0.14.0", "", ReasonVersionCheck},
 		{"binary that does not run", "v0.16.0", "garbage", "", ReasonVersionCheck},
 	}
 	for _, c := range cases {
@@ -172,7 +172,7 @@ func TestInstallFailuresLeaveTheBinaryUntouched(t *testing.T) {
 }
 
 func TestInstallSkipsTheDownloadWhenTheVersionIsAlreadyOnDisk(t *testing.T) {
-	r := newRelease(t, "v0.16.0", "collie-agent v0.16.0", "")
+	r := newRelease(t, "v0.16.0", "poimo-agent v0.16.0", "")
 	_, exe := installed(t, "v0.16.0") // another profile updated the shared binary
 	res, err := updater(exe, r).Install(context.Background(), "v0.16.0")
 	if err != nil || !res.AlreadyInstalled {
@@ -184,7 +184,7 @@ func TestInstallSkipsTheDownloadWhenTheVersionIsAlreadyOnDisk(t *testing.T) {
 }
 
 func TestInstallRefusesWhatIsNotATag(t *testing.T) {
-	r := newRelease(t, "v0.16.0", "collie-agent v0.16.0", "")
+	r := newRelease(t, "v0.16.0", "poimo-agent v0.16.0", "")
 	_, exe := installed(t, "v0.15.0")
 	for _, tag := range []string{"latest", "v1/../../x", ""} {
 		if _, err := updater(exe, r).Install(context.Background(), tag); ReasonOf(err) != ReasonDownload {
@@ -197,7 +197,7 @@ func TestInstallIntoAFolderItCannotWrite(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root writes anywhere")
 	}
-	r := newRelease(t, "v0.16.0", "collie-agent v0.16.0", "")
+	r := newRelease(t, "v0.16.0", "poimo-agent v0.16.0", "")
 	dir, exe := installed(t, "v0.15.0")
 	os.Chmod(dir, 0o555)
 	defer os.Chmod(dir, 0o755)
@@ -215,9 +215,9 @@ func TestSupport(t *testing.T) {
 	for _, c := range []struct{ name, version, goos, exe string }{
 		{"dev build", "dev", "linux", exe},
 		{"windows", "v0.15.0", "windows", exe},
-		{"nix", "v0.15.0", "linux", "/nix/store/abc-collie-agent/bin/collie-agent"},
-		{"homebrew cellar", "v0.15.0", "darwin", "/usr/local/Cellar/collie-agent/0.15.0/bin/collie-agent"},
-		{"homebrew", "v0.15.0", "darwin", "/opt/homebrew/bin/collie-agent"},
+		{"nix", "v0.15.0", "linux", "/nix/store/abc-poimo-agent/bin/poimo-agent"},
+		{"homebrew cellar", "v0.15.0", "darwin", "/usr/local/Cellar/poimo-agent/0.15.0/bin/poimo-agent"},
+		{"homebrew", "v0.15.0", "darwin", "/opt/homebrew/bin/poimo-agent"},
 		{"unknown path", "v0.15.0", "linux", ""},
 	} {
 		if ok, reason := Support(c.version, c.goos, c.exe); ok || reason == "" {
@@ -243,9 +243,23 @@ func TestLatest(t *testing.T) {
 }
 
 func TestVersionOf(t *testing.T) {
-	for in, want := range map[string]string{"collie-agent v0.16.0 (linux/amd64)\n": "v0.16.0", "collie-agent dev (darwin/arm64)": "dev", "other v1": "", "": ""} {
+	for in, want := range map[string]string{"poimo-agent v0.16.0 (linux/amd64)\n": "v0.16.0", "poimo-agent dev (darwin/arm64)": "dev", "other v1": "", "": ""} {
 		if got := VersionOf(in); got != want {
 			t.Errorf("VersionOf(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Goal 255: a binary that answers as collie-agent (run under its old name) is still a poimo-agent release, and an
+// archive from before the rename still has a binary in it.
+func TestVersionOfAcceptsBothNames(t *testing.T) {
+	for out, want := range map[string]string{
+		"poimo-agent v0.30.0 (linux/amd64)\n":  "v0.30.0",
+		"collie-agent v0.30.0 (linux/amd64)\n": "v0.30.0",
+		"something v0.30.0\n":                  "",
+	} {
+		if got := VersionOf(out); got != want {
+			t.Errorf("VersionOf(%q) = %q, want %q", out, got, want)
 		}
 	}
 }

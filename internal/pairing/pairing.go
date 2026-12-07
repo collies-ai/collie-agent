@@ -1,5 +1,5 @@
 // Package pairing pairs a machine with collie through the OAuth 2.0 device authorization grant (RFC 8628):
-// collie-agent asks for a device code, the person approves the user code in the browser, and collie-agent polls the
+// poimo-agent asks for a device code, the person approves the user code in the browser, and poimo-agent polls the
 // token endpoint until it gets the machine's id and token.
 package pairing
 
@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// ClientID is the OAuth client collie knows collie-agent as.
+// ClientID is the OAuth client collie knows poimo-agent as.
 const ClientID = "collie-agent"
 
 // DeviceCodeGrant is the RFC 8628 grant type.
@@ -34,7 +34,7 @@ var (
 	// ErrDenied means the person denied the device on collie.
 	ErrDenied = errors.New("the pairing was denied in collie")
 	// ErrExpired means the device code expired before anyone approved it.
-	ErrExpired = errors.New("the code expired before it was approved: run `collie-agent pair` again")
+	ErrExpired = errors.New("the code expired before it was approved: run `poimo-agent pair` again")
 )
 
 // Machine describes this machine to collie when it asks for a device code.

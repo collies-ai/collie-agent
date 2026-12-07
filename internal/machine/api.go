@@ -19,7 +19,7 @@ type Codebase struct {
 	RepoFullName string `json:"repo_full_name"`
 }
 
-// InventoryRepo is a codebase found on this machine: the clone collie-agent chose for it and the other clones
+// InventoryRepo is a codebase found on this machine: the clone poimo-agent chose for it and the other clones
 // (Alternatives, best first). Source is where the clone was found (root, claude, codex or scan) and Remote the name of
 // the remote that matched (origin, or e.g. upstream for a fork). A collie that does not know the newer keys reads only
 // codebase_id and path.
@@ -73,7 +73,7 @@ type Dispatch struct {
 	LoopWorkspace string `json:"loop_workspace,omitempty"`
 	RepoFullName  string `json:"repo_full_name,omitempty"`
 	DefaultBranch string `json:"default_branch,omitempty"`
-	// PullRequest is what a review session reviews (purpose reviewer): collie-agent starts the session's worktree at
+	// PullRequest is what a review session reviews (purpose reviewer): poimo-agent starts the session's worktree at
 	// its head. Absent for other purposes, when collie knows no PR, and from an older collie.
 	PullRequest *PullRequest `json:"pull_request,omitempty"`
 }
@@ -137,7 +137,7 @@ func (c *Client) PutInventory(ctx context.Context, repos []InventoryRepo) error 
 	return c.do(ctx, http.MethodPut, "/machine/v1/inventory", map[string]any{"repos": repos}, nil)
 }
 
-// Bindings lists the machine's bindings as collie sees them. collie-agent still checks each one locally.
+// Bindings lists the machine's bindings as collie sees them. poimo-agent still checks each one locally.
 func (c *Client) Bindings(ctx context.Context) ([]Binding, error) {
 	var out []Binding
 	if err := c.do(ctx, http.MethodGet, "/machine/v1/bindings", nil, &out); err != nil {
@@ -260,7 +260,7 @@ func sessionError(err error) error {
 	return err
 }
 
-// Reissued is a new session token for a session collie-agent resumes after a restart (the plaintext token is never
+// Reissued is a new session token for a session poimo-agent resumes after a restart (the plaintext token is never
 // kept on disk).
 type Reissued struct {
 	SessionID int64     `json:"session_id"`
@@ -281,7 +281,7 @@ func (c *Client) ReissueSessionToken(ctx context.Context, sessionID int64) (*Rei
 	return &out, nil
 }
 
-// SessionSuspended reports a graceful shutdown: the agent process was stopped to be resumed when collie-agent runs
+// SessionSuspended reports a graceful shutdown: the agent process was stopped to be resumed when poimo-agent runs
 // again, and the session stays accepted.
 func (c *Client) SessionSuspended(ctx context.Context, sessionID int64) error {
 	return c.sessionEvent(ctx, sessionID, map[string]any{"event": "suspended"})

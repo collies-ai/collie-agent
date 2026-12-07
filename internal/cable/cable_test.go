@@ -70,7 +70,7 @@ func TestReceivesDispatches(t *testing.T) {
 		send(ctx, c, map[string]any{"identifier": ident, "message": map[string]any{"type": "something_else"}})
 		send(ctx, c, map[string]any{"identifier": ident, "message": map[string]any{
 			"type": "dispatch", "dispatch_id": 7, "session_id": 70, "runner_id": 3, "kind": "work_goal", "purpose": "code",
-			"reference": "collie work_goal #148 in collie-agent", "project": "collies", "codebase": "collie-agent",
+			"reference": "collie work_goal #148 in poimo-agent", "project": "collies", "codebase": "poimo-agent",
 			"mcp_url": "https://collie.test/p/collies/mcp", "ack_deadline": "2026-11-25T10:00:30Z"}})
 		<-ctx.Done()
 	})
@@ -89,7 +89,7 @@ func TestReceivesDispatches(t *testing.T) {
 	if !subscribed {
 		t.Error("onSubscribed not called")
 	}
-	if len(got) != 1 || got[0].DispatchID != 7 || got[0].SessionID != 70 || got[0].RunnerID != 3 || got[0].Reference != "collie work_goal #148 in collie-agent" {
+	if len(got) != 1 || got[0].DispatchID != 7 || got[0].SessionID != 70 || got[0].RunnerID != 3 || got[0].Reference != "collie work_goal #148 in poimo-agent" {
 		t.Errorf("dispatches = %+v", got)
 	}
 }

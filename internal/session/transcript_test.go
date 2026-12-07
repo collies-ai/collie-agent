@@ -74,7 +74,7 @@ func TestClaudeSessionShipsItsTranscriptRedacted(t *testing.T) {
 }
 
 // A session that finishes while collie cannot be reached keeps its transcript in its outbox, apart from the session
-// dir (which is cleaned up); the next run of collie-agent sends it.
+// dir (which is cleaned up); the next run of poimo-agent sends it.
 func TestATranscriptLeftByAnOutageIsSentByTheNextRun(t *testing.T) {
 	m, api, repo, _ := env(t)
 	sapi := &shippingAPI{fakeAPI: api}
@@ -87,7 +87,7 @@ func TestATranscriptLeftByAnOutageIsSentByTheNextRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-done
-	cancel() // collie-agent stops while collie is still down
+	cancel() // poimo-agent stops while collie is still down
 	m.Wait()
 	if _, err := os.Stat(filepath.Join(m.Dir, "46")); !os.IsNotExist(err) {
 		t.Fatal("the session was not cleaned up")

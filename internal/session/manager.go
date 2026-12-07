@@ -39,7 +39,7 @@ const TokenEnv = "COLLIE_SESSION_TOKEN"
 type API interface {
 	RenewSessionToken(ctx context.Context, sessionID int64) (time.Time, error)
 	SessionStarted(ctx context.Context, sessionID int64, sessionURL string) error
-	// reason says why the session failed when collie-agent knows (collie's MCP was not available in it), or "".
+	// reason says why the session failed when poimo-agent knows (collie's MCP was not available in it), or "".
 	SessionFinished(ctx context.Context, sessionID int64, exitCode int, usage *machine.Usage, review json.RawMessage, reason string) error
 	// Resuming after a restart: a new token for a session collie still holds, and the suspend/resume events.
 	ReissueSessionToken(ctx context.Context, sessionID int64) (*machine.Reissued, error)
@@ -149,7 +149,7 @@ func (m *Manager) adapter(agent string) (Adapter, string, error) {
 	}
 	a, ok := adapters[agent]
 	if !ok {
-		return nil, "", fmt.Errorf("collie-agent has no adapter for agent %q", agent)
+		return nil, "", fmt.Errorf("poimo-agent has no adapter for agent %q", agent)
 	}
 	look := m.LookPath
 	if look == nil {
@@ -262,11 +262,11 @@ func (m *Manager) Resume(ctx context.Context, adopt Adopter, note ResumeNote) {
 		var reason string
 		switch {
 		case errors.Is(err, os.ErrNotExist):
-			reason = "collie-agent stopped before the session was set up"
+			reason = "poimo-agent stopped before the session was set up"
 		case err != nil:
 			reason = "its session record cannot be read: " + err.Error()
 		case rec.SessionID == 0:
-			reason = "it was recorded by a collie-agent that could not resume sessions"
+			reason = "it was recorded by a poimo-agent that could not resume sessions"
 		case rec.SessionID != id:
 			reason = fmt.Sprintf("its session record is about session %d", rec.SessionID)
 		case rec.Dispatch != nil && rec.Dispatch.Purpose == bindings.CoordinatorPurpose:
@@ -517,7 +517,7 @@ func (m *Manager) run(ctx context.Context, s dispatch.Session, a Adapter, binary
 		}
 		emit("suspended", func(c context.Context) error { return m.API.SessionSuspended(c, s.ID) })
 		keep = true
-		m.logf("session %d suspended; it resumes when collie-agent starts again", s.ID)
+		m.logf("session %d suspended; it resumes when poimo-agent starts again", s.ID)
 	default:
 		if err != nil {
 			m.logf("session %d: %v", s.ID, err)
@@ -806,7 +806,7 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 				}
 				answered[i] = true
 				if len(keys) == 0 {
-					m.logf("session %d: %s shows a dialog collie-agent cannot answer; answer it in the session", s.ID, a.Binary())
+					m.logf("session %d: %s shows a dialog poimo-agent cannot answer; answer it in the session", s.ID, a.Binary())
 					continue
 				}
 				go typeKeys(tty, keys, m.answerSettle(), m.answerKeyGap())
@@ -939,7 +939,7 @@ func (m *Manager) outboxDir(id int64) string {
 }
 
 // drainOutbox sends what a session's transcript outbox still holds, in the background, until collie has it all (the
-// outbox is then removed) or collie-agent stops (it stays for the next run).
+// outbox is then removed) or poimo-agent stops (it stays for the next run).
 func (m *Manager) drainOutbox(ctx context.Context, id int64) {
 	poster, ok := m.API.(transcript.Poster)
 	if !ok {
@@ -1285,7 +1285,7 @@ func (m *Manager) renew(ctx context.Context, s dispatch.Session, dead chan<- err
 }
 
 // report sends a lifecycle event, retrying network errors and collie's "send it again" a few times. It still
-// reports while collie-agent shuts down (ctx cancelled), so the session's slot is freed.
+// reports while poimo-agent shuts down (ctx cancelled), so the session's slot is freed.
 func (m *Manager) report(ctx context.Context, sessionID int64, event string, send func(context.Context) error) {
 	wait := m.RetryWait
 	if wait <= 0 {

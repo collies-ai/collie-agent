@@ -76,7 +76,7 @@ func TestCheckGhIsRecordedAndLoggedOnChange(t *testing.T) {
 
 	r.checkGh(context.Background())
 	r.checkGh(context.Background())
-	if n := strings.Count(buf.String(), "gh is not ready for the sessions collie-agent starts: the github/gh-stack extension is not installed (gh extension install github/gh-stack"); n != 1 {
+	if n := strings.Count(buf.String(), "gh is not ready for the sessions poimo-agent starts: the github/gh-stack extension is not installed (gh extension install github/gh-stack"); n != 1 {
 		t.Fatalf("logged the missing extension %d times:\n%s", n, buf.String())
 	}
 	st, _ := p.LoadState()

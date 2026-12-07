@@ -100,7 +100,7 @@ type closeReq struct {
 // Shipper ships one session's transcript to collie: it follows the agent's transcript file, turns new lines into
 // events (Adapter), redacts them (Redactor), cuts them into batches of at most MaxEvents events and MaxBytes, at least
 // every FlushEvery while events arrive, writes each batch to the session's outbox (LogFile) and posts the batches in
-// order, one at a time. Whatever happens to collie-agent or collie, a batch is sent with the seq it was cut with and
+// order, one at a time. Whatever happens to poimo-agent or collie, a batch is sent with the seq it was cut with and
 // the same events, so collie stores every event once. Failing to ship never touches the agent: errors are logged and
 // retried with backoff.
 type Shipper struct {
@@ -139,7 +139,7 @@ type Shipper struct {
 }
 
 // Start loads what a previous run left in the outbox, adds a lifecycle event in state (started, or resumed: after what
-// the agent wrote before collie-agent stopped) and follows the transcript in the background.
+// the agent wrote before poimo-agent stopped) and follows the transcript in the background.
 func (s *Shipper) Start(state string) {
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.closeCh = make(chan closeReq)
@@ -180,7 +180,7 @@ func (s *Shipper) Close(state string, timeout time.Duration) bool {
 }
 
 // Drain sends what an outbox still holds, without reading any transcript: the outbox of a session that finished while
-// collie could not be reached, or one a previous run of collie-agent left. It retries with backoff until everything is
+// collie could not be reached, or one a previous run of poimo-agent left. It retries with backoff until everything is
 // acked or collie says the session is gone (the outbox is then removed), or ctx ends (it stays for the next run).
 func (s *Shipper) Drain(ctx context.Context) {
 	s.ctx, s.cancel = context.WithCancel(ctx)

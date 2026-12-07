@@ -41,7 +41,7 @@ type Launch struct {
 	// RemoteControl starts Claude Code with Remote Control (--remote-control Name), so the session shows in
 	// claude.ai/code and its link is reported to collie. Off, the session runs the same way without it.
 	RemoteControl bool
-	// AgentSession is the agent's own id for the session: the Claude Code session uuid collie-agent picks at launch
+	// AgentSession is the agent's own id for the session: the Claude Code session uuid poimo-agent picks at launch
 	// (--session-id), or the Codex thread to resume. Resume relaunches that session instead of starting a new one, on
 	// Prompt (the resume prompt).
 	AgentSession string
@@ -49,7 +49,7 @@ type Launch struct {
 	// PRCheckout says the worktree is a pull request's head that nobody vetted yet (a review started at its PR head):
 	// the agent starts without any configuration the repo itself carries (Claude Code's project and local settings
 	// with their hooks, Codex's project config and rules), so opening the PR runs none of its code. The person's own
-	// configuration and collie-agent's are kept. Repo is the bound repo the worktree belongs to.
+	// configuration and poimo-agent's are kept. Repo is the bound repo the worktree belongs to.
 	PRCheckout bool
 	Repo       string
 }
@@ -110,14 +110,14 @@ type Adapter interface {
 	Command(l Launch) (Command, error)
 	// Observe reads one line of the agent's output (raw, escape codes included) for the session link and token usage.
 	Observe(line string, o *Observed)
-	// NewSessionID is the id collie-agent gives a new session of this agent (Launch.AgentSession), or "" when the agent
+	// NewSessionID is the id poimo-agent gives a new session of this agent (Launch.AgentSession), or "" when the agent
 	// picks its own and Observe reports it (Observed.Thread).
 	NewSessionID() string
 	// HasTranscript says whether the agent kept the session with this id on disk, so it can be resumed.
 	HasTranscript(id string) bool
 }
 
-// TranscriptSource is an Adapter whose agent keeps a transcript of the session on disk that collie-agent ships to
+// TranscriptSource is an Adapter whose agent keeps a transcript of the session on disk that poimo-agent ships to
 // collie (collie goal #192), with no change or flag on the agent. Adding an agent to the session viewer is
 // implementing it.
 type TranscriptSource interface {
@@ -146,7 +146,7 @@ type Observed struct {
 	Thread string
 }
 
-// Adapters are the agents collie-agent can run, by the name collie uses in bindings.
+// Adapters are the agents poimo-agent can run, by the name collie uses in bindings.
 var Adapters = map[string]Adapter{
 	"claude": Claude{},
 	"codex":  Codex{},
@@ -225,7 +225,7 @@ func claudeMode(permissionMode, binary string) string {
 // and nothing else: an option label such as "Yes, proceed" also appears in other dialogs. Older versions ask "Do you
 // trust the files in this folder?" with "Yes, proceed" selected; 2.1 asks "Is this a project you created or one you
 // trust?" with "No, exit" selected. The worktree is a checkout of a repo the person bound inside their root folders,
-// so collie-agent accepts it (claudeTrustKeys). A worktree inside a repo the person already trusted asks nothing.
+// so poimo-agent accepts it (claudeTrustKeys). A worktree inside a repo the person already trusted asks nothing.
 var claudeTrust = regexp.MustCompile(`(?i)do\s*you\s*trust\s*the\s*files\s*in\s*this\s*folder\s*\?|is\s*this\s*a\s*project\s*you\s*created\s*or\s*one\s*you\s*trust\s*\?`)
 
 var (

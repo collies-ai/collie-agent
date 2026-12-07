@@ -88,7 +88,7 @@ func TestClaudeRemoteControlFollowsTheSetting(t *testing.T) {
 
 // collie goal #189: Claude Code skips an MCP server whose name its needs-auth cache marks, a cache keyed only by name
 // and shared with the person's own sessions, where "collie" is the name collie's setup snippet gives their server. So
-// collie-agent's server has its own name, and the same one everywhere: the MCP config, the allowed tools of every
+// poimo-agent's server has its own name, and the same one everywhere: the MCP config, the allowed tools of every
 // headless session, Codex's -c settings. The prompts (copied word for word from collie) never name it.
 func TestMCPServerNameInSync(t *testing.T) {
 	if MCPServerName == "collie" || MCPServerName != "collie_agent" {

@@ -33,7 +33,7 @@ type ackRec struct {
 	Reason     string
 }
 
-// fakeCollie implements the machine API and MachineChannel well enough for collie-agent: offers stay pending until
+// fakeCollie implements the machine API and MachineChannel well enough for poimo-agent: offers stay pending until
 // acked, the cable pushes them on subscribe, the long-poll serves them.
 type fakeCollie struct {
 	t           *testing.T

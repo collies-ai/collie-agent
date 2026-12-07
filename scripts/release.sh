@@ -15,7 +15,8 @@ set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
 dry="${DRY_RUN:-false}"
-assets="collie-agent_darwin_amd64.tar.gz collie-agent_darwin_arm64.tar.gz collie-agent_linux_amd64.tar.gz collie-agent_linux_arm64.tar.gz checksums.txt install.sh"
+# poimo-agent's archives, and collie-agent's for the updaters of machines installed before the rename (.goreleaser.yaml).
+assets="poimo-agent_darwin_amd64.tar.gz poimo-agent_darwin_arm64.tar.gz poimo-agent_linux_amd64.tar.gz poimo-agent_linux_arm64.tar.gz collie-agent_darwin_amd64.tar.gz collie-agent_darwin_arm64.tar.gz collie-agent_linux_amd64.tar.gz collie-agent_linux_arm64.tar.gz checksums.txt install.sh"
 
 run() {
   if [ "$dry" = true ]; then
@@ -39,7 +40,7 @@ if [ "${TAG_COMMITS:-false}" = true ]; then
     tag="$("$here/next-version.sh" "$commit")"
     [ -n "$tag" ] || continue
     echo "Tagging $commit as $tag"
-    git tag -a "$tag" -m "collie-agent $tag" "$commit"
+    git tag -a "$tag" -m "poimo-agent $tag" "$commit"
     run git push origin "refs/tags/$tag"
   done
 fi

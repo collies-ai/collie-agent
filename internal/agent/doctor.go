@@ -10,7 +10,7 @@ import (
 )
 
 // checkGit checks git as this process's sessions will run it (discovery.CheckGit) and records the result in the state
-// for `collie-agent status`. A failure is logged when it starts or changes, a recovery once.
+// for `poimo-agent status`. A failure is logged when it starts or changes, a recovery once.
 func (r *Runner) checkGit(ctx context.Context) {
 	check := r.CheckGit
 	if check == nil {
@@ -24,7 +24,7 @@ func (r *Runner) checkGit(ctx context.Context) {
 	})
 	switch {
 	case !c.OK() && (prev == nil || prev.Error != c.Error):
-		msg := "git does not work for the sessions collie-agent starts: " + c.Error
+		msg := "git does not work for the sessions poimo-agent starts: " + c.Error
 		if hint := discovery.GitHint(runtime.GOOS, executable(), c); hint != "" {
 			msg += " (" + hint + ")"
 		}
@@ -35,7 +35,7 @@ func (r *Runner) checkGit(ctx context.Context) {
 }
 
 // checkGh checks gh and its stack extension as this process's sessions will find them (discovery.CheckGh) and records
-// the result for `collie-agent status`. What is missing is logged when it starts or changes, a recovery once.
+// the result for `poimo-agent status`. What is missing is logged when it starts or changes, a recovery once.
 func (r *Runner) checkGh(ctx context.Context) {
 	check := r.CheckGh
 	if check == nil {
@@ -50,7 +50,7 @@ func (r *Runner) checkGh(ctx context.Context) {
 	wasOK := prev != nil && prev.Error == "" && prev.Stack
 	switch {
 	case !c.OK() && (prev == nil || prev.Error != c.Error || prev.Stack != c.Stack):
-		msg := "gh is not ready for the sessions collie-agent starts: " + ghProblem(c)
+		msg := "gh is not ready for the sessions poimo-agent starts: " + ghProblem(c)
 		if hint := discovery.GhHint(c); hint != "" {
 			msg += " (" + hint + ")"
 		}

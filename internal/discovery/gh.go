@@ -25,7 +25,7 @@ func (c GhCheck) OK() bool { return c.Error == "" && c.Stack }
 func CheckGh(ctx context.Context) GhCheck {
 	path, err := LookPath("gh")
 	if err != nil {
-		return GhCheck{Error: "gh is not installed, or not in collie-agent's PATH"}
+		return GhCheck{Error: "gh is not installed, or not in poimo-agent's PATH"}
 	}
 	c := GhCheck{Path: path}
 	out, err := runTool(ctx, path, "--version")
@@ -61,7 +61,7 @@ func GhHint(c GhCheck) string {
 	case c.OK():
 		return ""
 	case c.Path == "":
-		return "install the GitHub CLI (https://cli.github.com), log in with `gh auth login`, then run `collie-agent service install` from a shell where `gh` works, so the service gets its PATH"
+		return "install the GitHub CLI (https://cli.github.com), log in with `gh auth login`, then run `poimo-agent service install` from a shell where `gh` works, so the service gets its PATH"
 	case c.Error != "":
 		return ""
 	}

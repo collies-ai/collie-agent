@@ -7,7 +7,7 @@ import (
 )
 
 // FolderTimeout bounds how long reading one folder (finding its .git, reading its git config) may take, and
-// RootTimeout how long walking one root folder may take. A folder the OS keeps collie-agent from reading can block
+// RootTimeout how long walking one root folder may take. A folder the OS keeps poimo-agent from reading can block
 // open() instead of failing (macOS privacy protection on an external disk, a dead network mount): without a bound one
 // such folder would stall the whole inventory, with nothing in the log. Tests replace them.
 var (

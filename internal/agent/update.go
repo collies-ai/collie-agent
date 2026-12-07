@@ -12,9 +12,9 @@ import (
 	"github.com/collies-ai/collie-agent/internal/version"
 )
 
-// ErrRestartForUpdate is what Loop returns once a new collie-agent is installed: its sessions are suspended and the
+// ErrRestartForUpdate is what Loop returns once a new poimo-agent is installed: its sessions are suspended and the
 // caller starts the new binary in place of this process (syscall.Exec).
-var ErrRestartForUpdate = errors.New("collie-agent was updated: restarting on the new binary")
+var ErrRestartForUpdate = errors.New("poimo-agent was updated: restarting on the new binary")
 
 // UpdateTimeout caps one self-update (download, checks and replace).
 const UpdateTimeout = 10 * time.Minute
@@ -131,7 +131,7 @@ func (r *Runner) runUpdate(ctx context.Context, offer machine.UpdateOffer) {
 		_ = report("failed", errText)
 	}
 
-	log.Printf("collie asks to update collie-agent %s to %s (update %d)", version.Version, offer.Version, offer.ID)
+	log.Printf("collie asks to update poimo-agent %s to %s (update %d)", version.Version, offer.Version, offer.ID)
 	if ok, reason := r.Updater.Support(); !ok {
 		failed(selfupdate.ReasonNotWritable + ": " + reason)
 		return
@@ -156,9 +156,9 @@ func (r *Runner) runUpdate(ctx context.Context, offer machine.UpdateOffer) {
 		return
 	}
 	if res.AlreadyInstalled {
-		log.Printf("collie-agent %s is already installed (another profile updated it): restarting on it", offer.Version)
+		log.Printf("poimo-agent %s is already installed (another profile updated it): restarting on it", offer.Version)
 	} else {
-		log.Printf("installed collie-agent %s", offer.Version)
+		log.Printf("installed poimo-agent %s", offer.Version)
 	}
 	// A session that cannot be suspended may have started while the release was downloading.
 	if ids := r.nonResumable(); len(ids) > 0 {
@@ -166,7 +166,7 @@ func (r *Runner) runUpdate(ctx context.Context, offer machine.UpdateOffer) {
 		return
 	}
 	_ = report("installed", "")
-	log.Printf("restarting on collie-agent %s: suspending the running sessions", offer.Version)
+	log.Printf("restarting on poimo-agent %s: suspending the running sessions", offer.Version)
 	r.stop(ErrRestartForUpdate)
 }
 

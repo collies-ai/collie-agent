@@ -24,7 +24,7 @@ type CodebaseMatch struct {
 	Candidates []Candidate
 }
 
-// Chosen is the clone collie-agent proposes for the codebase.
+// Chosen is the clone poimo-agent proposes for the codebase.
 func (m CodebaseMatch) Chosen() Candidate { return m.Candidates[0] }
 
 // Match finds, for each codebase with a repo_full_name, the repos whose github.com remote equals it

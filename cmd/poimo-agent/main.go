@@ -1,4 +1,4 @@
-// Command collie-agent is collie's local agent: it pairs a machine with collie and runs as a user service that
+// Command poimo-agent is collie's local agent: it pairs a machine with collie and runs as a user service that
 // keeps the machine online and, in later versions, runs coding agents on collie's tasks.
 package main
 
