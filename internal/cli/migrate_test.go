@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -116,7 +117,7 @@ func TestMigrateServiceOnSystemd(t *testing.T) {
 	// The new unit is started before the old one is stopped, and the old one is removed before it is stopped.
 	start := strings.Index(cmds, "systemctl --user restart poimo-agent.service")
 	disable := strings.Index(cmds, "systemctl --user disable collie-agent.service")
-	stop := strings.Index(cmds, "systemctl --user stop collie-agent.service")
+	stop := strings.Index(cmds, "systemctl --user stop --no-block collie-agent.service")
 	if start < 0 || disable < 0 || stop < 0 || start > disable || disable > stop {
 		t.Errorf("commands in the wrong order:\n%s", cmds)
 	}
@@ -174,5 +175,34 @@ func TestServiceCommandsReachTheOldServiceUntilItMoves(t *testing.T) {
 	h.run("service", "stop")
 	if got := strings.Join(h.commands, "\n"); !strings.Contains(got, "systemctl --user stop collie-agent.service") {
 		t.Errorf("stop reached:\n%s", got)
+	}
+}
+
+// Stopping the old unit from inside it kills its own systemctl too: on the nuc that error made the move remove the new
+// unit after the old one's file was gone, which left no service at all. The new one must stay.
+func TestMigrateServiceKeepsTheNewUnitWhenTheOldOneIsGoneButItsStopFailed(t *testing.T) {
+	h := newHarness(t, "linux")
+	p, _ := config.Resolve("")
+	units := filepath.Join(h.home, ".config", "systemd", "user")
+	_ = os.MkdirAll(units, 0o755)
+	_ = os.WriteFile(filepath.Join(units, "collie-agent.service"), []byte("[Service]\n"), 0o644)
+	next := h.app.Commander
+	h.app.Commander = func(name string, args ...string) (string, error) {
+		out, err := next(name, args...)
+		if strings.Join(args, " ") == "--user stop --no-block collie-agent.service" {
+			return "", errors.New("signal: terminated")
+		}
+		return out, err
+	}
+	if !h.app.migrateService(p, "/usr/local/bin/poimo-agent", log.New(&bytes.Buffer{}, "", 0)) {
+		t.Fatal("migrateService = false")
+	}
+	if _, err := os.Stat(filepath.Join(units, "poimo-agent.service")); err != nil {
+		t.Errorf("the new unit was removed: %v", err)
+	}
+	for _, c := range h.commands {
+		if strings.Contains(c, "disable --now poimo-agent.service") {
+			t.Errorf("the new unit was disabled: %s", c)
+		}
 	}
 }
