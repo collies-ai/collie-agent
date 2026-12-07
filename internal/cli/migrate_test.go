@@ -15,16 +15,17 @@ import (
 
 func TestVersionAnswersToTheNameItRunsUnder(t *testing.T) {
 	h := newHarness(t, "linux")
-	cases := map[string]string{
-		"/usr/local/bin/poimo-agent":                  "poimo-agent ",
-		"/usr/local/bin/collie-agent":                 "collie-agent ",
-		"/home/ana/.local/bin/.collie-agent.12345678": "collie-agent ", // staged by a collie-agent updater, which checks this word
-		"poimo-agent":                                 "poimo-agent ",
+	// A collie-agent updater stages the release as .collie-agent.<random> and checks the word it prints.
+	cases := []struct{ argv0, want string }{
+		{"/usr/local/bin/poimo-agent", "poimo-agent "},
+		{"/usr/local/bin/collie-agent", "collie-agent "},
+		{"/home/ana/.local/bin/.collie-agent.12345678", "collie-agent "},
+		{"poimo-agent", "poimo-agent "},
 	}
-	for argv0, want := range cases {
-		h.app.Argv = []string{argv0, "version"}
-		if code := h.run("version"); code != exitOK || !strings.HasPrefix(h.out.String(), want) {
-			t.Errorf("%s version = %d %q, want prefix %q", argv0, code, h.out.String(), want)
+	for _, c := range cases {
+		h.app.Argv = []string{c.argv0, "version"}
+		if code := h.run("version"); code != exitOK || !strings.HasPrefix(h.out.String(), c.want) {
+			t.Errorf("%s version = %d %q, want prefix %q", c.argv0, code, h.out.String(), c.want)
 		}
 	}
 }
@@ -147,7 +148,7 @@ func TestMigrateServiceOnLaunchd(t *testing.T) {
 	// The new job is loaded and then started (launchd may leave a loaded job waiting for a "speculative" spawn), both
 	// before the old one is booted out. This harness's launchctl never reports a job as loaded, so the start shows
 	// up as a second bootstrap; on a real system it is a kickstart.
-	var install, start, bootout = -1, -1, -1
+	install, start, bootout := -1, -1, -1
 	for i, c := range h.commands {
 		switch {
 		case c == "launchctl bootstrap gui/501 "+filepath.Join(agents, "ai.poimo.poimo-agent-work.plist") && install < 0:
