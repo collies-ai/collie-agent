@@ -229,7 +229,8 @@ func (d *Systemd) EnableLinger() (changed bool, err error) {
 }
 
 // Retire disables the unit, removes it and reloads systemd, and only then stops it: when the caller is that unit,
-// the stop ends it, and nothing is left to start it again.
+// the stop ends it, and nothing is left to start it again. The stop is queued (--no-block): stopping a unit kills
+// every process in its cgroup, so a caller inside it would see its own systemctl killed and report a failure.
 func (d *Systemd) Retire() error {
 	if out, err := d.Run("systemctl", "--user", "disable", d.Name()); err != nil && !systemdNotLoaded(out, err) {
 		return fmt.Errorf("systemctl --user disable %s: %v: %s", d.Name(), err, out)
@@ -240,8 +241,8 @@ func (d *Systemd) Retire() error {
 	if out, err := d.Run("systemctl", "--user", "daemon-reload"); err != nil {
 		return fmt.Errorf("systemctl --user daemon-reload: %v: %s", err, out)
 	}
-	if out, err := d.Run("systemctl", "--user", "stop", d.Name()); err != nil && !systemdNotLoaded(out, err) {
-		return fmt.Errorf("systemctl --user stop %s: %v: %s", d.Name(), err, out)
+	if out, err := d.Run("systemctl", "--user", "stop", "--no-block", d.Name()); err != nil && !systemdNotLoaded(out, err) {
+		return fmt.Errorf("systemctl --user stop --no-block %s: %v: %s", d.Name(), err, out)
 	}
 	return nil
 }

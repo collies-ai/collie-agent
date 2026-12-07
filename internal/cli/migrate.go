@@ -85,11 +85,16 @@ func (a *App) migrateService(p config.Profile, exe string, logger *log.Logger) b
 	logger.Printf("installed and started the %s service; retiring %s", current.Name(), legacy.Name())
 	// When this process is the old service, the next call ends it and the new service takes the profile's lock.
 	if err := legacy.Retire(); err != nil {
-		logger.Printf("could not retire %s (%v): keeping it and removing %s", legacy.Name(), err, current.Name())
-		if err := current.Uninstall(); err != nil {
-			logger.Printf("removing %s: %v", current.Name(), err)
+		// Once the old service's file is gone it cannot come back: keep the new one, which is installed and started,
+		// rather than leave the machine with none. Only an old service still in place is kept instead.
+		if fileExists(legacy.Path()) {
+			logger.Printf("could not retire %s (%v): keeping it and removing %s", legacy.Name(), err, current.Name())
+			if err := current.Uninstall(); err != nil {
+				logger.Printf("removing %s: %v", current.Name(), err)
+			}
+			return false
 		}
-		return false
+		logger.Printf("retiring %s did not finish cleanly (%v); %s runs this profile from now on", legacy.Name(), err, current.Name())
 	}
 	return true
 }
