@@ -1299,7 +1299,7 @@ func TestClaudeRunsInItsAutoModeWhenItHasOne(t *testing.T) {
 	}
 }
 
-// started runs cmd in dir, in a session of its own (out of any process group collie-agent signals), and returns it.
+// started runs cmd in dir, in a session of its own (out of any process group poimo-agent signals), and returns it.
 func started(t *testing.T, dir, script string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.Command("sh", "-c", script)
@@ -1485,7 +1485,7 @@ func TestAFailingSessionSetupStopsTheSession(t *testing.T) {
 	}
 }
 
-// A codex review answers in the review schema; collie-agent sends that answer with the finished event.
+// A codex review answers in the review schema; poimo-agent sends that answer with the finished event.
 func TestACodexReviewSendsItsStructuredAnswer(t *testing.T) {
 	m, api, repo, out := env(t)
 	review := `{"verdict":"changes_requested","summary":"Read x.go, ran go test.","reason":"","findings":[{"pr_number":9,"path":"x.go","line":3,"blocking":true,"severity":"major","origin":"new","body":"off by one"}]}`
@@ -1603,7 +1603,7 @@ func (a *adopter) Adopt(id, _ int64, _ string) (func(), error) {
 	return func() { a.mu.Lock(); a.freed = append(a.freed, id); a.mu.Unlock() }, nil
 }
 
-// suspend starts a session whose agent keeps working and shuts collie-agent down gracefully once ready says so.
+// suspend starts a session whose agent keeps working and shuts poimo-agent down gracefully once ready says so.
 func suspend(t *testing.T, m *Manager, s dispatch.Session, ready func() bool) {
 	t.Helper()
 	t.Setenv("FAKE_SLEEP", "30")
@@ -1622,7 +1622,7 @@ func suspend(t *testing.T, m *Manager, s dispatch.Session, ready func() bool) {
 	t.Setenv("FAKE_SLEEP", "")
 }
 
-// restart is a new collie-agent run on the same sessions directory: it resumes what the last one left and waits for it.
+// restart is a new poimo-agent run on the same sessions directory: it resumes what the last one left and waits for it.
 func restart(t *testing.T, old *Manager, api *fakeAPI) (*Manager, *adopter, map[int64][]string) {
 	t.Helper()
 	m := &Manager{API: old.API, Dir: old.Dir, MaxConcurrency: 2, RemoteControl: old.RemoteControl, KillGrace: 200 * time.Millisecond, RetryWait: time.Millisecond,
@@ -2388,7 +2388,7 @@ func TestTheClaudeCoordinatorSettingsTurnEveryHookOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(settings) != 1 || settings["disableAllHooks"] != true {
-		t.Errorf("settings = %v, want only disableAllHooks: true (and none of collie-agent's own idle hooks)", settings)
+		t.Errorf("settings = %v, want only disableAllHooks: true (and none of poimo-agent's own idle hooks)", settings)
 	}
 }
 

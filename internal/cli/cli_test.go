@@ -47,7 +47,7 @@ func newHarness(t *testing.T, goos string) *harness {
 			}
 			return "", nil
 		},
-		Executable:  func() (string, error) { return "/usr/local/bin/collie-agent", nil },
+		Executable:  func() (string, error) { return "/usr/local/bin/poimo-agent", nil },
 		OpenBrowser: func(u string) error { h.opened = append(h.opened, u); return nil },
 		Hostname:    func() (string, error) { return "ana-mbp", nil },
 		Context:     context.Background(),
@@ -120,7 +120,7 @@ func TestPairSavesCredentialsWith0600(t *testing.T) {
 	if len(h.opened) != 1 || h.opened[0] != "https://collie.test/device?user_code=BCDF-GHJK" {
 		t.Errorf("opened = %v", h.opened)
 	}
-	path := filepath.Join(h.base, "collie-agent", "credentials.json")
+	path := filepath.Join(h.base, "poimo-agent", "credentials.json")
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
@@ -171,12 +171,12 @@ func TestProfileIsolatesConfigAndService(t *testing.T) {
 	if code := h.run("--profile", "work", "pair", "--server", srv.URL); code != 0 {
 		t.Fatalf("pair work = %d: %s", code, h.err)
 	}
-	for _, dir := range []string{"collie-agent", "collie-agent-work"} {
+	for _, dir := range []string{"poimo-agent", "poimo-agent-work"} {
 		if _, err := os.Stat(filepath.Join(h.base, dir, "credentials.json")); err != nil {
 			t.Errorf("%s: %v", dir, err)
 		}
 	}
-	work, _ := os.ReadFile(filepath.Join(h.base, "collie-agent-work", "credentials.json"))
+	work, _ := os.ReadFile(filepath.Join(h.base, "poimo-agent-work", "credentials.json"))
 	if !strings.Contains(string(work), `"name": "ana-mbp (work)"`) {
 		t.Errorf("work credentials: %s", work)
 	}
@@ -188,22 +188,22 @@ func TestProfileIsolatesConfigAndService(t *testing.T) {
 		t.Fatalf("service install work = %d: %s", code, h.err)
 	}
 	unitDir := filepath.Join(h.home, ".config", "systemd", "user")
-	def, err := os.ReadFile(filepath.Join(unitDir, "collie-agent.service"))
+	def, err := os.ReadFile(filepath.Join(unitDir, "poimo-agent.service"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	wk, err := os.ReadFile(filepath.Join(unitDir, "collie-agent-work.service"))
+	wk, err := os.ReadFile(filepath.Join(unitDir, "poimo-agent-work.service"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(def), `ExecStart="/usr/local/bin/collie-agent" "run" "--service"`+"\n") {
+	if !strings.Contains(string(def), `ExecStart="/usr/local/bin/poimo-agent" "run" "--service"`+"\n") {
 		t.Errorf("default unit:\n%s", def)
 	}
-	if !strings.Contains(string(wk), `ExecStart="/usr/local/bin/collie-agent" "run" "--service" "--profile" "work"`) {
+	if !strings.Contains(string(wk), `ExecStart="/usr/local/bin/poimo-agent" "run" "--service" "--profile" "work"`) {
 		t.Errorf("work unit:\n%s", wk)
 	}
 	joined := strings.Join(h.commands, "\n")
-	if !strings.Contains(joined, "systemctl --user enable collie-agent.service") || !strings.Contains(joined, "systemctl --user enable collie-agent-work.service") {
+	if !strings.Contains(joined, "systemctl --user enable poimo-agent.service") || !strings.Contains(joined, "systemctl --user enable poimo-agent-work.service") {
 		t.Errorf("commands:\n%s", joined)
 	}
 
@@ -219,7 +219,7 @@ func TestLaunchdServiceInstall(t *testing.T) {
 	h := newHarness(t, "darwin")
 	srv := collieServer(t, nil)
 	h.run("pair", "--server", srv.URL) // pairs the default profile only
-	plist := filepath.Join(h.home, "Library", "LaunchAgents", "sh.collies.collie-agent-work.plist")
+	plist := filepath.Join(h.home, "Library", "LaunchAgents", "ai.poimo.poimo-agent-work.plist")
 	if code := h.run("--profile", "work", "service", "install"); code == 0 {
 		t.Error("installed the service of an unpaired profile")
 	}
@@ -304,7 +304,7 @@ func TestRunHeartbeatsUntilStopped(t *testing.T) {
 	if code := h.run("run"); code != 0 {
 		t.Fatalf("run = %d: %s", code, h.err)
 	}
-	st, _ := os.ReadFile(filepath.Join(h.base, "collie-agent", "state.json"))
+	st, _ := os.ReadFile(filepath.Join(h.base, "poimo-agent", "state.json"))
 	if !strings.Contains(string(st), `"last_heartbeat_at"`) || !strings.Contains(string(st), `"machine_id": "42"`) {
 		t.Errorf("state: %s", st)
 	}
@@ -315,7 +315,7 @@ func TestUsageAndVersion(t *testing.T) {
 	if code := h.run(); code != exitUsage {
 		t.Errorf("no args = %d", code)
 	}
-	if code := h.run("version"); code != 0 || !strings.HasPrefix(h.out.String(), "collie-agent ") {
+	if code := h.run("version"); code != 0 || !strings.HasPrefix(h.out.String(), "poimo-agent ") {
 		t.Errorf("version = %d %q", code, h.out)
 	}
 	if code := h.run("bogus"); code != exitUsage {
@@ -346,14 +346,14 @@ func TestServiceGetsAnAbsoluteConfigDir(t *testing.T) {
 	if code := h.run("service", "install"); code != 0 {
 		t.Fatalf("service install = %d: %s", code, h.err)
 	}
-	unit, err := os.ReadFile(filepath.Join(h.home, ".config", "systemd", "user", "collie-agent.service"))
+	unit, err := os.ReadFile(filepath.Join(h.home, ".config", "systemd", "user", "poimo-agent.service"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	abs, _ := filepath.EvalSymlinks(work)
 	got := string(unit)
-	if !strings.Contains(got, `Environment="COLLIE_AGENT_CONFIG_DIR=`+filepath.Join(work, "config")+`"`) &&
-		!strings.Contains(got, `Environment="COLLIE_AGENT_CONFIG_DIR=`+filepath.Join(abs, "config")+`"`) {
+	if !strings.Contains(got, `Environment="POIMO_AGENT_CONFIG_DIR=`+filepath.Join(work, "config")+`"`) &&
+		!strings.Contains(got, `Environment="POIMO_AGENT_CONFIG_DIR=`+filepath.Join(abs, "config")+`"`) {
 		t.Errorf("unit does not pass the absolute config dir:\n%s", got)
 	}
 	if strings.Contains(got, "XDG_CONFIG_HOME") {
@@ -380,7 +380,7 @@ func TestRootsAddListRemove(t *testing.T) {
 	if strings.TrimSpace(h.out.String()) != dir {
 		t.Errorf("list = %q", h.out)
 	}
-	cfg, _ := os.ReadFile(filepath.Join(h.base, "collie-agent", "config.json"))
+	cfg, _ := os.ReadFile(filepath.Join(h.base, "poimo-agent", "config.json"))
 	if !strings.Contains(string(cfg), dir) {
 		t.Errorf("config.json = %s", cfg)
 	}
@@ -407,7 +407,7 @@ func TestRootsAddListRemove(t *testing.T) {
 // discoverIn reads the discover key of the default profile's config.json: (nil, false) when absent.
 func discoverIn(t *testing.T, h *harness) ([]string, bool) {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(h.base, "collie-agent", "config.json"))
+	b, err := os.ReadFile(filepath.Join(h.base, "poimo-agent", "config.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, false
 	}
@@ -604,11 +604,11 @@ func TestServiceStartStopRestart(t *testing.T) {
 		}
 	}
 	want := []string{
-		"systemctl --user stop collie-agent.service",
-		"systemctl --user start collie-agent.service",
-		"systemctl --user restart collie-agent.service",
-		"systemctl --user stop collie-agent.service",
-		"systemctl --user start collie-agent.service",
+		"systemctl --user stop poimo-agent.service",
+		"systemctl --user start poimo-agent.service",
+		"systemctl --user restart poimo-agent.service",
+		"systemctl --user stop poimo-agent.service",
+		"systemctl --user start poimo-agent.service",
 	}
 	if strings.Join(h.commands, "\n") != strings.Join(want, "\n") {
 		t.Errorf("commands:\n%s", strings.Join(h.commands, "\n"))
@@ -742,7 +742,7 @@ func TestStatusShowsWhyTheRunningAgentCannotUseGitOrReadAFolder(t *testing.T) {
 		"Repos:       none matching a codebase",
 		"Skipped:     /Users/m/.openclaw/workspace (claude): blocked: reading it did not finish in 10s",
 		"Git:         not working: `git --version` failed: fatal: unable to access '/Volumes/Ext/gitconfig': Operation not permitted (checked by the running agent",
-		"fix: macOS is probably keeping collie-agent from reading it: add /usr/local/bin/collie-agent in System Settings > Privacy & Security > Full Disk Access",
+		"fix: macOS is probably keeping poimo-agent from reading it: add /usr/local/bin/poimo-agent in System Settings > Privacy & Security > Full Disk Access",
 	} {
 		if !strings.Contains(h.out.String(), want) {
 			t.Errorf("status lacks %q:\n%s", want, h.out)
@@ -757,10 +757,10 @@ func TestStatusChecksGitFromTheTerminalWhenNoAgentRuns(t *testing.T) {
 		t.Errorf("status lacks %q:\n%s", want, h.out)
 	}
 	h.app.CheckGit = func(context.Context) discovery.GitCheck {
-		return discovery.GitCheck{Error: "git is not installed, or not in collie-agent's PATH"}
+		return discovery.GitCheck{Error: "git is not installed, or not in poimo-agent's PATH"}
 	}
 	h.run("status")
-	for _, want := range []string{"Git:         not working: git is not installed", "fix: install git, then run `collie-agent service install`"} {
+	for _, want := range []string{"Git:         not working: git is not installed", "fix: install git, then run `poimo-agent service install`"} {
 		if !strings.Contains(h.out.String(), want) {
 			t.Errorf("status lacks %q:\n%s", want, h.out)
 		}
@@ -793,7 +793,7 @@ func TestStatusShowsTheRunningAgentsGhCheck(t *testing.T) {
 	if err := p.EnsureDir(); err != nil {
 		t.Fatal(err)
 	}
-	_ = p.SaveState(&config.State{Connection: "cable", Gh: &config.GhState{Error: "gh is not installed, or not in collie-agent's PATH", CheckedAt: time.Now()}})
+	_ = p.SaveState(&config.State{Connection: "cable", Gh: &config.GhState{Error: "gh is not installed, or not in poimo-agent's PATH", CheckedAt: time.Now()}})
 	unlock, err := agent.Lock(p)
 	if err != nil {
 		t.Fatal(err)
@@ -801,7 +801,7 @@ func TestStatusShowsTheRunningAgentsGhCheck(t *testing.T) {
 	defer unlock()
 	// The terminal's own check would pass: what counts is the running agent's.
 	h.run("status")
-	for _, want := range []string{"GitHub CLI:  not working: gh is not installed, or not in collie-agent's PATH (checked by the running agent", "fix: install the GitHub CLI"} {
+	for _, want := range []string{"GitHub CLI:  not working: gh is not installed, or not in poimo-agent's PATH (checked by the running agent", "fix: install the GitHub CLI"} {
 		if !strings.Contains(h.out.String(), want) {
 			t.Errorf("status lacks %q:\n%s", want, h.out)
 		}

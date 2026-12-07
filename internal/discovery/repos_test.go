@@ -172,7 +172,7 @@ func TestScanAndMatchReportsOnlyMatchingRepos(t *testing.T) {
 	repos := ScanRepos([]string{root, filepath.Join(root, "missing")})
 	codebases := []machine.Codebase{
 		{CodebaseID: 1, Codebase: "collie", Project: "collies", RepoFullName: "jfromaniello/collie"},
-		{CodebaseID: 10, Codebase: "collie-agent", Project: "collies", RepoFullName: "Collies-AI/Collie-Agent"},
+		{CodebaseID: 10, Codebase: "poimo-agent", Project: "collies", RepoFullName: "Collies-AI/Collie-Agent"},
 		{CodebaseID: 99, Codebase: "nowhere", Project: "collies", RepoFullName: "collies-ai/nowhere"},
 		{CodebaseID: 100, Codebase: "unset", Project: "collies"},
 	}

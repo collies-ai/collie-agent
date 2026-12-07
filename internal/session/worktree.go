@@ -17,7 +17,7 @@ import (
 )
 
 // worktreeMeta is the session's record, written in its directory (0600): which repo and worktree it belongs to, so a
-// sweep after a crash can remove them, and what collie-agent needs to resume the session after a restart. Branch is
+// sweep after a crash can remove them, and what poimo-agent needs to resume the session after a restart. Branch is
 // set only once git created it: cleanup deletes only a branch this session created. Worktree is empty in the metadata
 // of versions that kept the worktree in the session directory (<session dir>/worktree). It never holds the session
 // token: a resume gets a new one from collie (ReissueSessionToken).
@@ -46,7 +46,7 @@ type worktreeMeta struct {
 	ReviewFile   string `json:"review_file,omitempty"`
 	// Usage is what the agent's output reported before it was suspended (codex): a resume adds to it.
 	Usage *machine.Usage `json:"usage,omitempty"`
-	// Resumes counts the times collie-agent resumed it.
+	// Resumes counts the times poimo-agent resumed it.
 	Resumes int `json:"resumes,omitempty"`
 }
 
@@ -103,7 +103,7 @@ func WorktreePath(repo string, id int64) string {
 	return filepath.Join(repo, filepath.FromSlash(worktreesDir), fmt.Sprintf("collie-session-%d", id))
 }
 
-// ownedWorktree reports whether path is a place collie-agent puts a session worktree: a collie-session-* folder in the
+// ownedWorktree reports whether path is a place poimo-agent puts a session worktree: a collie-session-* folder in the
 // repo's worktrees folder, or the old <session dir>/worktree. removeWorktree never touches anything else, whatever the
 // metadata says.
 func ownedWorktree(repo, sessionDir, path string) bool {
@@ -215,7 +215,7 @@ func remoteHead(out string) string {
 
 // addWorktree creates wt as a worktree of repo on a new branch from the default branch (base when collie names it, see
 // namedBase; else defaultBase), and records it in sessionDir
-// so a sweep can remove it if collie-agent dies. A branch that already exists is an error, never reused or deleted;
+// so a sweep can remove it if poimo-agent dies. A branch that already exists is an error, never reused or deleted;
 // so is a taken path.
 //
 // The branch is created on its own first (`git branch` refuses one that exists, atomically) and recorded as the
@@ -248,7 +248,7 @@ func addWorktreeAt(ctx context.Context, repo, sessionDir, wt, branch, base, comm
 	cancel()
 	if err != nil {
 		if strings.Contains(err.Error(), "already exists") {
-			return fmt.Errorf("branch %s already exists in %s: collie-agent does not reuse or delete it", branch, repo)
+			return fmt.Errorf("branch %s already exists in %s: poimo-agent does not reuse or delete it", branch, repo)
 		}
 		return err
 	}
@@ -342,7 +342,7 @@ func fetchRef(id int64) string { return fmt.Sprintf("%ssession-%d/pr-head", fetc
 // prHead fetches pull/<N>/head into the session's temporary ref (recorded in sessionDir first, so cleanup deletes it
 // whatever happens next) and returns the commit, checked against what collie said: the PR's head_sha, or a
 // descendant of it when the PR moved on since. With no head_sha the fetched head is taken as it is. It runs here, in
-// collie-agent, outside any agent sandbox: it works for a branch this machine never had, a stale one, or a fork's.
+// poimo-agent, outside any agent sandbox: it works for a branch this machine never had, a stale one, or a fork's.
 // PR numbers belong to one repo, so it fetches only from a remote whose URL is the PR's repo (prRemote), and the
 // binding's repo (want, "owner/name"), when known, must be the PR's too.
 // The caller deletes the temporary ref once the session branch exists (dropFetchRef).

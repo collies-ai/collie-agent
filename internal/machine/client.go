@@ -15,7 +15,7 @@ import (
 
 // ErrRevoked means collie answered 401: the machine was revoked in collie or its token is invalid. Retrying cannot
 // fix it; the machine has to be paired again.
-var ErrRevoked = errors.New("collie rejected the machine token (401): the machine was revoked or its token is invalid; run `collie-agent pair --force` to pair it again")
+var ErrRevoked = errors.New("collie rejected the machine token (401): the machine was revoked or its token is invalid; run `poimo-agent pair --force` to pair it again")
 
 // Agent is a coding-agent CLI found on this machine.
 type Agent struct {
@@ -55,7 +55,7 @@ type UpdateOffer struct {
 type HeartbeatResponse struct {
 	BindingsVersion  string
 	CodebasesVersion string
-	// Update is the collie-agent update the machine's owner asked for, nil when there is none.
+	// Update is the poimo-agent update the machine's owner asked for, nil when there is none.
 	Update *UpdateOffer
 	// DoneSessionIDs are this machine's open sessions collie marked done: nothing left to do, end them once idle.
 	DoneSessionIDs []int64

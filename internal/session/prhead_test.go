@@ -42,7 +42,7 @@ func pushPR(t *testing.T, repo string, n string) (one, two, elsewhere string) {
 }
 
 // githubURL makes remote's configured URL https://github.com/<name>.git, which git rewrites to the local path it had
-// (url.*.insteadOf): collie-agent reads the repo name from the configured URL, and git still reaches the local one.
+// (url.*.insteadOf): poimo-agent reads the repo name from the configured URL, and git still reaches the local one.
 func githubURL(t *testing.T, repo, remote, name string) {
 	t.Helper()
 	local := gitRun(t, repo, "remote", "get-url", remote)
@@ -75,7 +75,7 @@ func logTo(m *Manager) *syncBuf {
 }
 
 // leftovers lists what a session could leave in the repo: worktrees besides the main one, collie/session-* branches
-// and collie-agent's fetch refs.
+// and poimo-agent's fetch refs.
 func leftovers(t *testing.T, repo string) string {
 	t.Helper()
 	var out []string
@@ -167,7 +167,7 @@ func TestAForkCloneFetchesThePRFromTheRemoteOfItsRepo(t *testing.T) {
 	gitRun(t, repo, "push", "-q", "origin", "HEAD:refs/pull/12/head")
 	gitRun(t, repo, "checkout", "-q", "main")
 	gitRun(t, repo, "branch", "-q", "-D", "fork-pr")
-	githubURL(t, repo, "origin", "someone/collie-agent")
+	githubURL(t, repo, "origin", "someone/poimo-agent")
 	gitRun(t, repo, "remote", "set-head", "origin", "main")
 	if got := gitRun(t, repo, "config", "--get", "remote.upstream.url"); got != upstream {
 		t.Fatalf("setup: upstream is %s", got)

@@ -32,18 +32,18 @@ type Sessions interface {
 	Start(ctx context.Context, s Session, done func()) error
 }
 
-// Unsupported is the Sessions of a collie-agent without a session runner: it declines every offer, so collie hands
+// Unsupported is the Sessions of a poimo-agent without a session runner: it declines every offer, so collie hands
 // the work to another runner instead of losing it.
 type Unsupported struct{}
 
 // CanRun always refuses.
 func (Unsupported) CanRun(string) error {
-	return errors.New("this collie-agent version cannot run sessions yet")
+	return errors.New("this poimo-agent version cannot run sessions yet")
 }
 
 // Start is never reached.
 func (Unsupported) Start(context.Context, Session, func()) error {
-	return errors.New("this collie-agent version cannot run sessions yet")
+	return errors.New("this poimo-agent version cannot run sessions yet")
 }
 
 // Acker is the part of the machine API the dispatcher needs.

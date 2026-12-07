@@ -164,7 +164,7 @@ func apply(b *Binding, p *config.PinnedBinding) {
 }
 
 // ErrNoRoots means no folder can be allowed: no root folders are configured and no repo was discovered.
-var ErrNoRoots = errors.New("no root folders configured (collie-agent roots add <folder>) and no discovered repos")
+var ErrNoRoots = errors.New("no root folders configured (poimo-agent roots add <folder>) and no discovered repos")
 
 // Within returns folder resolved (absolute, symlinks followed) when it is an existing directory inside one of the
 // root folders or exactly one of the exact folders, and an error otherwise. Symlinks are resolved on both sides, so a

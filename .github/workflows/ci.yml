@@ -45,7 +45,7 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: "0"
-        run: go build -trimpath -o dist/collie-agent ./cmd/collie-agent
+        run: go build -trimpath -o dist/poimo-agent ./cmd/poimo-agent
 
   installer:
     runs-on: ubuntu-latest
@@ -64,11 +64,14 @@ jobs:
           args: release --snapshot --clean
       - name: Release archives match install.sh
         run: |
-          for target in darwin_amd64 darwin_arm64 linux_amd64 linux_arm64; do
-            archive="collie-agent_${target}.tar.gz"
-            test -f "dist/$archive"
-            grep -q " $archive\$" dist/checksums.txt
-            tar -tzf "dist/$archive" | grep -qx collie-agent
+          # poimo-agent's archives, and collie-agent's for the updaters of machines installed before the rename.
+          for name in poimo-agent collie-agent; do
+            for target in darwin_amd64 darwin_arm64 linux_amd64 linux_arm64; do
+              archive="${name}_${target}.tar.gz"
+              test -f "dist/$archive"
+              grep -q " $archive\$" dist/checksums.txt
+              tar -tzf "dist/$archive" | grep -qx "$name"
+            done
           done
 
   # The release version comes from the commit types (scripts/next-version.sh), so every commit of a PR must be one.

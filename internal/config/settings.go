@@ -15,7 +15,7 @@ const settingsFile = "config.json"
 // Settings is the profile's local config file (config.json). The machine has the last word: these override what
 // collie sends.
 type Settings struct {
-	// RootFolders are the only places collie-agent looks for repos and the only places a binding's folder may be.
+	// RootFolders are the only places poimo-agent looks for repos and the only places a binding's folder may be.
 	RootFolders []string `json:"root_folders"`
 	// Discover lists where else repos are found, by the person's consent at pairing: "claude" (the folders Claude Code
 	// trusts) and "codex" (the projects Codex trusts). Those exact repo folders are then allowed like root folders,

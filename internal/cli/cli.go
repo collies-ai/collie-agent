@@ -1,4 +1,4 @@
-// Package cli is the collie-agent command line.
+// Package cli is the poimo-agent command line.
 package cli
 
 import (
@@ -43,21 +43,24 @@ const (
 	exitStopped = 78
 )
 
-const usage = `collie-agent connects this machine to collie, so collie can wake coding agents here.
+const usage = `poimo-agent connects this machine to collie, so collie can wake coding agents here.
 
 Usage:
-  collie-agent pair [--server URL] [--name NAME] [--no-browser] [--force] [--discover claude,codex|none]
-  collie-agent unpair
-  collie-agent service install [--no-linger]|uninstall|status|start|stop|restart
-  collie-agent start|stop|restart       (same as service start|stop|restart)
-  collie-agent roots add|remove <folder> | roots list
-  collie-agent status
-  collie-agent run
-  collie-agent update [--version vX.Y.Z]
-  collie-agent version
+  poimo-agent pair [--server URL] [--name NAME] [--no-browser] [--force] [--discover claude,codex|none]
+  poimo-agent unpair
+  poimo-agent service install [--no-linger]|uninstall|status|start|stop|restart
+  poimo-agent start|stop|restart       (same as service start|stop|restart)
+  poimo-agent roots add|remove <folder> | roots list
+  poimo-agent status
+  poimo-agent run
+  poimo-agent update [--version vX.Y.Z]
+  poimo-agent version
 
-Every command takes --profile NAME (or $COLLIE_AGENT_PROFILE) to work on a separate
+Every command takes --profile NAME (or $POIMO_AGENT_PROFILE) to work on a separate
 instance with its own pairing, config and service. The default is one instance per OS user.
+
+poimo-agent was called collie-agent: a machine that had it keeps a collie-agent link to
+this binary, its config and its COLLIE_AGENT_* variables.
 `
 
 // App holds what the commands need from the outside world, so tests can replace it.
@@ -94,7 +97,7 @@ type App struct {
 	CheckGh func(ctx context.Context) discovery.GhCheck
 }
 
-// Main runs collie-agent with args and returns the exit code.
+// Main runs poimo-agent with args and returns the exit code.
 func Main(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -112,11 +115,11 @@ func Main(args []string, stdout, stderr io.Writer) int {
 func (a *App) Run(args []string) int {
 	profileName, rest, err := extractProfile(args)
 	if err != nil {
-		fmt.Fprintln(a.Stderr, "collie-agent:", err)
+		fmt.Fprintln(a.Stderr, "poimo-agent:", err)
 		return exitUsage
 	}
 	if profileName == "" {
-		profileName = a.Getenv("COLLIE_AGENT_PROFILE")
+		profileName = a.agentEnv("PROFILE")
 	}
 	if len(rest) == 0 {
 		fmt.Fprint(a.Stderr, usage)
@@ -128,12 +131,12 @@ func (a *App) Run(args []string) int {
 		fmt.Fprint(a.Stdout, usage)
 		return exitOK
 	case "version", "--version":
-		fmt.Fprintf(a.Stdout, "collie-agent %s (%s/%s)\n", version.Version, a.GOOS, runtime.GOARCH)
+		fmt.Fprintf(a.Stdout, "%s %s (%s/%s)\n", a.programName(), version.Version, a.GOOS, runtime.GOARCH)
 		return exitOK
 	}
 	profile, err := config.Resolve(profileName)
 	if err != nil {
-		fmt.Fprintln(a.Stderr, "collie-agent:", err)
+		fmt.Fprintln(a.Stderr, "poimo-agent:", err)
 		return exitUsage
 	}
 	switch cmd {
@@ -154,7 +157,7 @@ func (a *App) Run(args []string) int {
 	case "update":
 		return a.update(profile, cmdArgs)
 	default:
-		fmt.Fprintf(a.Stderr, "collie-agent: unknown command %q\n\n%s", cmd, usage)
+		fmt.Fprintf(a.Stderr, "poimo-agent: unknown command %q\n\n%s", cmd, usage)
 		return exitUsage
 	}
 }
@@ -188,7 +191,7 @@ func extractProfile(args []string) (string, []string, error) {
 }
 
 func (a *App) newFlagSet(name string) *flag.FlagSet {
-	fs := flag.NewFlagSet("collie-agent "+name, flag.ContinueOnError)
+	fs := flag.NewFlagSet("poimo-agent "+name, flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	return fs
 }
@@ -201,7 +204,7 @@ func (a *App) ctx() context.Context {
 }
 
 func (a *App) fail(err error) int {
-	fmt.Fprintln(a.Stderr, "collie-agent:", err)
+	fmt.Fprintln(a.Stderr, "poimo-agent:", err)
 	return exitError
 }
 
@@ -219,7 +222,7 @@ func (a *App) pair(p config.Profile, args []string) int {
 	if *discoverFlag != "" {
 		d, err := config.ParseDiscover(*discoverFlag)
 		if err != nil {
-			fmt.Fprintln(a.Stderr, "collie-agent:", err)
+			fmt.Fprintln(a.Stderr, "poimo-agent:", err)
 			return exitUsage
 		}
 		discover = d
@@ -277,7 +280,7 @@ func (a *App) pair(p config.Profile, args []string) int {
 	res, err := client.Poll(ctx, da)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
-			fmt.Fprintln(a.Stderr, "collie-agent: pairing cancelled")
+			fmt.Fprintln(a.Stderr, "poimo-agent: pairing cancelled")
 			return exitError
 		}
 		return a.fail(err)
@@ -290,7 +293,7 @@ func (a *App) pair(p config.Profile, args []string) int {
 	if err := a.askDiscover(p, discover); err != nil {
 		return a.fail(fmt.Errorf("paired, but could not save the discovery answer: %w", err))
 	}
-	next := "collie-agent service install"
+	next := "poimo-agent service install"
 	if !p.IsDefault() {
 		next += " --profile " + p.Name
 	}
@@ -336,7 +339,7 @@ func (a *App) askDiscover(p config.Profile, flag []string) error {
 	if len(answer) > 0 {
 		fmt.Fprintf(a.Stdout, "Repos trusted in %s will be found and allowed (\"discover\" in %s).\n", strings.Join(answer, " and "), p.SettingsPath())
 	} else {
-		fmt.Fprintf(a.Stdout, "Only repos under root folders will be found (collie-agent roots add <folder>).\n")
+		fmt.Fprintf(a.Stdout, "Only repos under root folders will be found (poimo-agent roots add <folder>).\n")
 	}
 	return nil
 }
@@ -359,7 +362,7 @@ func (a *App) run(p config.Profile, args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
-	logger := log.New(a.Stderr, "collie-agent: ", log.LstdFlags)
+	logger := log.New(a.Stderr, "poimo-agent: ", log.LstdFlags)
 	stopped := exitStopped
 	if *asService {
 		stopped = exitOK
@@ -367,6 +370,12 @@ func (a *App) run(p config.Profile, args []string) int {
 	// The binary a self-update replaces and restarts on: resolved now, before anything can rename it.
 	exe := a.executable()
 	lockRelease, err := agent.Lock(p)
+	// A service waits a while for the lock: right after an update moves a machine from collie-agent's service to
+	// poimo-agent's (migrate.go), the old one holds it until the move ends it.
+	for wait := 0; *asService && errors.Is(err, agent.ErrAlreadyRunning) && wait < serviceLockWait; wait++ {
+		a.sleep(time.Second)
+		lockRelease, err = agent.Lock(p)
+	}
 	if err != nil {
 		logger.Print(err)
 		return exitError
@@ -374,9 +383,16 @@ func (a *App) run(p config.Profile, args []string) int {
 	var unlockOnce sync.Once
 	unlock := func() { unlockOnce.Do(lockRelease) }
 	defer unlock()
+	if *asService && a.agentEnv("NO_MIGRATE") == "" {
+		exe = migrateBinary(exe, logger)
+		if a.migrateService(p, exe, logger) {
+			logger.Print("the poimo-agent service runs this profile now")
+			return exitOK
+		}
+	}
 	creds, err := p.LoadCredentials()
 	if errors.Is(err, config.ErrNotPaired) {
-		logger.Printf("profile %q is not paired: run `collie-agent pair` and then start the service again", p.Name)
+		logger.Printf("profile %q is not paired: run `poimo-agent pair` and then start the service again", p.Name)
 		return stopped
 	}
 	if err != nil {
@@ -388,7 +404,7 @@ func (a *App) run(p config.Profile, args []string) int {
 		logger.Print(err)
 		return exitError
 	}
-	ua := "collie-agent/" + version.Version
+	ua := "poimo-agent/" + version.Version
 	var api agent.Heartbeater = machine.NewClient(creds.Server, creds.MachineToken, ua)
 	if a.MachineAPI != nil {
 		api = a.MachineAPI(creds.Server, creds.MachineToken)
@@ -416,7 +432,7 @@ func (a *App) run(p config.Profile, args []string) int {
 		r.Sessions = &session.Manager{API: sapi, Dir: filepath.Join(p.Dir, "sessions"), Log: logger, MaxConcurrency: max, Setup: settings.SessionSetup, PhoneNotifications: settings.PhoneNotifications,
 			RemoteControl: settings.RemoteControl, Secrets: []string{creds.MachineToken}}
 	}
-	logger.Printf("collie-agent %s running as machine #%s with %s (profile %q, %d root folders, discovery %v)", version.Version, creds.MachineID, creds.Server, p.Name, len(settings.RootFolders), settings.DiscoverFrom())
+	logger.Printf("poimo-agent %s running as machine #%s with %s (profile %q, %d root folders, discovery %v)", version.Version, creds.MachineID, creds.Server, p.Name, len(settings.RootFolders), settings.DiscoverFrom())
 	if err := r.Loop(a.ctx()); err != nil {
 		if errors.Is(err, agent.ErrRestartForUpdate) {
 			// The sessions are suspended: start the new binary in this process, with the same PID, arguments,
@@ -430,7 +446,7 @@ func (a *App) run(p config.Profile, args []string) int {
 			logger.Printf("starting %s", exe)
 			err := a.Exec(exe, argv, os.Environ())
 			// Only reached when exec failed: exit with an error so the service manager starts the new binary.
-			logger.Printf("could not start the updated collie-agent: %v", err)
+			logger.Printf("could not start the updated poimo-agent: %v", err)
 			return exitError
 		}
 		if errors.Is(err, machine.ErrRevoked) {
@@ -441,6 +457,18 @@ func (a *App) run(p config.Profile, args []string) int {
 	}
 	logger.Print("stopped")
 	return exitOK
+}
+
+// serviceLockWait is how many seconds `run --service` waits for the profile's lock before it gives up.
+const serviceLockWait = 60
+
+// sleep waits d, or not at all in tests that set RunSleep.
+func (a *App) sleep(d time.Duration) {
+	if a.RunSleep != nil {
+		_ = a.RunSleep(context.Background(), d)
+		return
+	}
+	time.Sleep(d)
 }
 
 func (a *App) serviceManager(p config.Profile) (service.Manager, error) {
@@ -457,7 +485,7 @@ func (a *App) status(p config.Profile, args []string) int {
 	creds, err := p.LoadCredentials()
 	switch {
 	case errors.Is(err, config.ErrNotPaired):
-		fmt.Fprintln(w, "Pairing:     not paired (run `collie-agent pair`)")
+		fmt.Fprintln(w, "Pairing:     not paired (run `poimo-agent pair`)")
 	case err != nil:
 		fmt.Fprintf(w, "Pairing:     unreadable: %v\n", err)
 	default:
@@ -493,7 +521,7 @@ func (a *App) status(p config.Profile, args []string) int {
 		fmt.Fprintf(w, "Config:      unreadable: %v\n", err)
 	} else {
 		if len(settings.RootFolders) == 0 {
-			fmt.Fprintln(w, "Roots:       none (collie-agent roots add <folder>)")
+			fmt.Fprintln(w, "Roots:       none (poimo-agent roots add <folder>)")
 		} else {
 			fmt.Fprintf(w, "Roots:       %s\n", strings.Join(settings.RootFolders, ", "))
 		}
@@ -547,7 +575,7 @@ func (a *App) status(p config.Profile, args []string) int {
 		fmt.Fprintf(w, "Last error:  %s (%s)\n", st.LastError, st.LastErrorAt.Local().Format(time.RFC3339))
 	}
 
-	if m, err := a.serviceManager(p); err == nil {
+	if m, err := a.serviceManagerFor(p); err == nil {
 		s, _ := m.Status()
 		if s.Installed {
 			fmt.Fprintf(w, "Service:     %s installed, %s\n", m.Name(), s.Detail)
@@ -555,7 +583,7 @@ func (a *App) status(p config.Profile, args []string) int {
 				fmt.Fprintf(w, "             warning: %s\n", s.Warning)
 			}
 		} else {
-			fmt.Fprintf(w, "Service:     not installed (run `collie-agent service install`)\n")
+			fmt.Fprintf(w, "Service:     not installed (run `poimo-agent service install`)\n")
 		}
 	}
 	return exitOK
@@ -644,15 +672,18 @@ func (a *App) statusGh(w io.Writer, running bool, st *config.State) {
 
 func (a *App) service(p config.Profile, args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(a.Stderr, "usage: collie-agent service install|uninstall|status|start|stop|restart")
+		fmt.Fprintln(a.Stderr, "usage: poimo-agent service install|uninstall|status|start|stop|restart")
 		return exitUsage
 	}
-	m, err := a.serviceManager(p)
+	m, err := a.serviceManagerFor(p)
 	if err != nil {
 		return a.fail(err)
 	}
 	switch args[0] {
 	case "install":
+		if m, err = a.serviceManager(p); err != nil {
+			return a.fail(err)
+		}
 		fs := a.newFlagSet("service install")
 		noLinger := fs.Bool("no-linger", false, "Linux: leave systemd lingering as it is, so the service runs only while you are logged in")
 		if err := fs.Parse(args[1:]); err != nil {
@@ -663,13 +694,20 @@ func (a *App) service(p config.Profile, args []string) int {
 		}
 		exe, err := a.Executable()
 		if err != nil {
-			return a.fail(fmt.Errorf("cannot find the collie-agent binary: %w", err))
+			return a.fail(fmt.Errorf("cannot find the poimo-agent binary: %w", err))
 		}
 		env, err := envFrom(a.Getenv)
 		if err != nil {
 			return a.fail(err)
 		}
 		spec := service.Spec{Profile: p, Executable: exe, Env: env}
+		old, err := a.retireLegacyService(p)
+		if err != nil {
+			return a.fail(err)
+		}
+		if old != "" {
+			fmt.Fprintf(a.Stdout, "Removed the old %s service.\n", old)
+		}
 		if err := m.Install(spec); err != nil {
 			return a.fail(err)
 		}
@@ -687,6 +725,11 @@ func (a *App) service(p config.Profile, args []string) int {
 			return a.fail(err)
 		}
 		fmt.Fprintf(a.Stdout, "Stopped and removed %s.\n", m.Name())
+		if old, err := a.retireLegacyService(p); err != nil {
+			return a.fail(err)
+		} else if old != "" && old != m.Name() {
+			fmt.Fprintf(a.Stdout, "Stopped and removed the old %s.\n", old)
+		}
 		return exitOK
 	case "start", "restart":
 		// An unpaired agent exits at once: say so instead of starting it.
@@ -706,7 +749,7 @@ func (a *App) service(p config.Profile, args []string) int {
 		if err := m.Stop(); err != nil {
 			return a.fail(err)
 		}
-		fmt.Fprintf(a.Stdout, "Stopped %s. It starts again at your next login, or with `collie-agent service start`.\n", m.Name())
+		fmt.Fprintf(a.Stdout, "Stopped %s. It starts again at your next login, or with `poimo-agent service start`.\n", m.Name())
 		return exitOK
 	case "status":
 		s, err := m.Status()
@@ -726,7 +769,7 @@ func (a *App) service(p config.Profile, args []string) int {
 		}
 		return exitOK
 	default:
-		fmt.Fprintf(a.Stderr, "collie-agent: unknown service command %q (install, uninstall, status, start, stop or restart)\n", args[0])
+		fmt.Fprintf(a.Stderr, "poimo-agent: unknown service command %q (install, uninstall, status, start, stop or restart)\n", args[0])
 		return exitUsage
 	}
 }
@@ -751,7 +794,7 @@ func (a *App) ensureLinger(d *service.Systemd, skip bool) {
 	}
 }
 
-// userName is the name of the user running collie-agent, for commands it prints; $USER when it cannot tell.
+// userName is the name of the user running poimo-agent, for commands it prints; $USER when it cannot tell.
 func (a *App) userName() string {
 	if v := a.Getenv("USER"); v != "" {
 		return v
@@ -766,12 +809,16 @@ func envFrom(getenv func(string) string) (map[string]string, error) {
 	if v := getenv("PATH"); v != "" {
 		env["PATH"] = v
 	}
-	if v := getenv("COLLIE_AGENT_CONFIG_DIR"); v != "" {
+	v := getenv("POIMO_AGENT_CONFIG_DIR")
+	if v == "" {
+		v = getenv("COLLIE_AGENT_CONFIG_DIR")
+	}
+	if v != "" {
 		abs, err := filepath.Abs(v)
 		if err != nil {
 			return nil, err
 		}
-		env["COLLIE_AGENT_CONFIG_DIR"] = abs
+		env["POIMO_AGENT_CONFIG_DIR"] = abs
 	}
 	// config.Resolve ignores a relative XDG_CONFIG_HOME, as the XDG spec says; pass it on only when it counts.
 	if v := getenv("XDG_CONFIG_HOME"); v != "" && filepath.IsAbs(v) {
@@ -780,7 +827,7 @@ func envFrom(getenv func(string) string) (map[string]string, error) {
 	return env, nil
 }
 
-// roots manages the root folders: the only places collie-agent looks for repos and the only places a binding may
+// roots manages the root folders: the only places poimo-agent looks for repos and the only places a binding may
 // point to. A running agent rereads config.json at every heartbeat, so a change applies without a restart.
 func (a *App) roots(p config.Profile, args []string) int {
 	if len(args) == 0 {
@@ -793,7 +840,7 @@ func (a *App) roots(p config.Profile, args []string) int {
 	switch args[0] {
 	case "list":
 		if len(s.RootFolders) == 0 {
-			fmt.Fprintln(a.Stdout, "No root folders. Add one with `collie-agent roots add <folder>`.")
+			fmt.Fprintln(a.Stdout, "No root folders. Add one with `poimo-agent roots add <folder>`.")
 			return exitOK
 		}
 		for _, r := range s.RootFolders {
@@ -802,7 +849,7 @@ func (a *App) roots(p config.Profile, args []string) int {
 		return exitOK
 	case "add", "remove":
 		if len(args) != 2 {
-			fmt.Fprintf(a.Stderr, "usage: collie-agent roots %s <folder>\n", args[0])
+			fmt.Fprintf(a.Stderr, "usage: poimo-agent roots %s <folder>\n", args[0])
 			return exitUsage
 		}
 		folder, err := config.ExpandPath(args[1])
@@ -836,7 +883,7 @@ func (a *App) roots(p config.Profile, args []string) int {
 		fmt.Fprintf(a.Stdout, "Root folders: %s\nA running agent picks this up within a minute and looks for repos again.\n", strings.Join(s.RootFolders, ", "))
 		return exitOK
 	default:
-		fmt.Fprintf(a.Stderr, "collie-agent: unknown roots command %q (add, remove or list)\n", args[0])
+		fmt.Fprintf(a.Stderr, "poimo-agent: unknown roots command %q (add, remove or list)\n", args[0])
 		return exitUsage
 	}
 }
@@ -856,12 +903,13 @@ func (a *App) executable() string {
 	return exe
 }
 
-// updater replaces the binary at exe with a release (COLLIE_AGENT_RELEASES_URL points it at another release server).
+// updater replaces the binary at exe with a release (POIMO_AGENT_RELEASES_URL, or COLLIE_AGENT_RELEASES_URL, points it
+// at another release server).
 func (a *App) updater(exe string) *selfupdate.Updater {
 	if a.NewUpdater != nil {
 		return a.NewUpdater(exe)
 	}
-	return &selfupdate.Updater{Exe: exe, Current: version.Version, GOOS: a.GOOS, GOARCH: runtime.GOARCH, ReleasesURL: a.Getenv("COLLIE_AGENT_RELEASES_URL")}
+	return &selfupdate.Updater{Exe: exe, Current: version.Version, GOOS: a.GOOS, GOARCH: runtime.GOARCH, ReleasesURL: a.agentEnv("RELEASES_URL")}
 }
 
 // unsupportedUpdater tells collie this agent cannot update itself.
@@ -873,7 +921,7 @@ func (u unsupportedUpdater) Install(context.Context, string) (selfupdate.Result,
 }
 
 // update installs a release over this binary: the latest one, or --version. A running service keeps the old code until
-// it restarts (collie-agent restart).
+// it restarts (poimo-agent restart).
 func (a *App) update(p config.Profile, args []string) int {
 	fs := a.newFlagSet("update")
 	tag := fs.String("version", "", "release tag to install, e.g. v0.16.0 (default: the latest release)")
@@ -881,7 +929,7 @@ func (a *App) update(p config.Profile, args []string) int {
 		return exitUsage
 	}
 	if fs.NArg() > 0 {
-		fmt.Fprintf(a.Stderr, "collie-agent update: unexpected argument %q\n", fs.Arg(0))
+		fmt.Fprintf(a.Stderr, "poimo-agent update: unexpected argument %q\n", fs.Arg(0))
 		return exitUsage
 	}
 	exe := a.executable()
@@ -898,23 +946,42 @@ func (a *App) update(p config.Profile, args []string) int {
 		want = latest
 	}
 	if want == version.Version {
-		fmt.Fprintf(a.Stdout, "collie-agent %s is already the installed version.\n", want)
+		fmt.Fprintf(a.Stdout, "poimo-agent %s is already the installed version.\n", want)
 		return exitOK
 	}
-	fmt.Fprintf(a.Stdout, "Updating collie-agent %s to %s (%s)...\n", version.Version, want, exe)
+	fmt.Fprintf(a.Stdout, "Updating poimo-agent %s to %s (%s)...\n", version.Version, want, exe)
 	res, err := u.Install(a.ctx(), want)
 	if err != nil {
 		return a.fail(err)
 	}
 	if res.AlreadyInstalled {
-		fmt.Fprintf(a.Stdout, "%s already is collie-agent %s.\n", exe, want)
+		fmt.Fprintf(a.Stdout, "%s already is poimo-agent %s.\n", exe, want)
 	} else {
-		fmt.Fprintf(a.Stdout, "Installed collie-agent %s to %s (the previous binary is kept as %s.prev).\n", want, exe, exe)
+		fmt.Fprintf(a.Stdout, "Installed poimo-agent %s to %s (the previous binary is kept as %s.prev).\n", want, exe, exe)
 	}
-	restart := "collie-agent restart"
+	restart := "poimo-agent restart"
 	if !p.IsDefault() {
 		restart += " --profile " + p.Name
 	}
 	fmt.Fprintf(a.Stdout, "A running service keeps the old version until it restarts: %s\n", restart)
 	return exitOK
+}
+
+// agentEnv reads one of poimo-agent's settings from the environment: POIMO_AGENT_<key>, or the COLLIE_AGENT_<key> an
+// older install or service set (config.Getenv, through a.Getenv so tests can set it).
+func (a *App) agentEnv(key string) string {
+	if v := a.Getenv("POIMO_AGENT_" + key); v != "" {
+		return v
+	}
+	return a.Getenv("COLLIE_AGENT_" + key)
+}
+
+// programName is the name `version` prints: collie-agent when this binary runs under its old name (the collie-agent
+// link, or a file a collie-agent updater staged as .collie-agent.*), poimo-agent otherwise. An updater from before
+// the rename checks that the release it downloaded says "collie-agent vX": that is how it updates to poimo-agent.
+func (a *App) programName() string {
+	if len(a.Argv) > 0 && strings.Contains(filepath.Base(a.Argv[0]), config.LegacyAppName) {
+		return config.LegacyAppName
+	}
+	return config.AppName
 }

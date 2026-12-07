@@ -18,7 +18,7 @@ func setFolderTimeout(t *testing.T, d time.Duration) {
 }
 
 // makeBlockingRepo makes a repo whose .git/config is a named pipe: opening it for reading blocks until a writer comes,
-// as open() does on a folder macOS keeps collie-agent from reading. The returned func unblocks the reader.
+// as open() does on a folder macOS keeps poimo-agent from reading. The returned func unblocks the reader.
 func makeBlockingRepo(t *testing.T, dir string) func() {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {

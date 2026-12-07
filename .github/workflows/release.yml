@@ -83,16 +83,16 @@ jobs:
       - name: install.sh from the release
         env:
           TAG: ${{ needs.release.outputs.latest }}
-          COLLIE_AGENT_INSTALL_DIR: ${{ runner.temp }}/bin
+          POIMO_AGENT_INSTALL_DIR: ${{ runner.temp }}/bin
         run: |
           curl -fsSL "https://github.com/collies-ai/collie-agent/releases/download/$TAG/install.sh" \
-            | COLLIE_AGENT_VERSION="$TAG" sh
-          "$COLLIE_AGENT_INSTALL_DIR/collie-agent" version | grep -F "$TAG"
+            | POIMO_AGENT_VERSION="$TAG" sh
+          "$POIMO_AGENT_INSTALL_DIR/poimo-agent" version | grep -F "$TAG"
       - name: the macOS binary carries a Developer ID signature
         if: runner.os == 'macOS'
         env:
           SIGNED: ${{ secrets.MACOS_SIGN_P12 != '' }}
-          BIN: ${{ runner.temp }}/bin/collie-agent
+          BIN: ${{ runner.temp }}/bin/poimo-agent
         run: |
           codesign -dv "$BIN" 2>&1 | tee "$RUNNER_TEMP/codesign.txt"
           if [ "$SIGNED" = true ]; then
@@ -102,7 +102,7 @@ jobs:
       - name: releases/latest points at it
         env:
           TAG: ${{ needs.release.outputs.latest }}
-          COLLIE_AGENT_INSTALL_DIR: ${{ runner.temp }}/latest
+          POIMO_AGENT_INSTALL_DIR: ${{ runner.temp }}/latest
         run: |
           sh install.sh
-          "$COLLIE_AGENT_INSTALL_DIR/collie-agent" version | grep -F "$TAG"
+          "$POIMO_AGENT_INSTALL_DIR/poimo-agent" version | grep -F "$TAG"

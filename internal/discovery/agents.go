@@ -11,7 +11,7 @@ import (
 	"github.com/collies-ai/collie-agent/internal/machine"
 )
 
-// KnownAgents are the agent CLIs collie-agent has (or will have) an adapter for, by the name collie uses.
+// KnownAgents are the agent CLIs poimo-agent has (or will have) an adapter for, by the name collie uses.
 var KnownAgents = []string{"claude", "codex"}
 
 // LookPath and Version are replaced by tests.

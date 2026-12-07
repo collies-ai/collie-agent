@@ -1,11 +1,24 @@
 # Built by scripts/release.sh, run by .github/workflows/release.yml.
 version: 2
 
-project_name: collie-agent
+project_name: poimo-agent
 
+# The same program twice: poimo-agent, and collie-agent for the machines installed before the rename (goal 255). Their
+# updater downloads collie-agent_<os>_<arch>.tar.gz and takes the collie-agent file in it; the binary, run as
+# collie-agent, says so in `version`, and its first run as a service moves the machine to poimo-agent.
 builds:
+  - id: poimo-agent
+    main: ./cmd/poimo-agent
+    binary: poimo-agent
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin, linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X github.com/collies-ai/collie-agent/internal/version.Version={{ .Tag }}
   - id: collie-agent
-    main: ./cmd/collie-agent
+    main: ./cmd/poimo-agent
     binary: collie-agent
     env:
       - CGO_ENABLED=0
@@ -23,7 +36,7 @@ builds:
 notarize:
   macos:
     - enabled: '{{ isEnvSet "MACOS_SIGN_P12" }}'
-      ids: [collie-agent]
+      ids: [poimo-agent, collie-agent]
       sign:
         certificate: "{{ .Env.MACOS_SIGN_P12 }}"
         password: "{{ .Env.MACOS_SIGN_PASSWORD }}"
@@ -35,10 +48,18 @@ notarize:
         timeout: 20m
 
 archives:
-  - id: collie-agent
+  - id: poimo-agent
+    ids: [poimo-agent]
     formats: [tar.gz]
     # No version in the name, so install.sh can use releases/latest/download/<name>.
-    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+    name_template: "poimo-agent_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+  - id: collie-agent
+    ids: [collie-agent]
+    formats: [tar.gz]
+    name_template: "collie-agent_{{ .Os }}_{{ .Arch }}"
     files:
       - LICENSE
       - README.md

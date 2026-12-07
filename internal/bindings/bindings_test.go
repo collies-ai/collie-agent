@@ -82,7 +82,7 @@ func TestPinnedBindingsOverrideCollie(t *testing.T) {
 	server := []machine.Binding{
 		{RunnerID: 1, Project: "collies", Codebase: "collie", Purpose: "code", Folder: collieDir,
 			Agents: map[string]string{"code": "claude"}, PermissionMode: "default", MaxConcurrency: 1},
-		{RunnerID: 2, Project: "collies", Codebase: "collie-agent", Purpose: "code", Folder: agentDir,
+		{RunnerID: 2, Project: "collies", Codebase: "poimo-agent", Purpose: "code", Folder: agentDir,
 			Agents: map[string]string{"code": "claude"}, MaxConcurrency: 1},
 		{RunnerID: 3, Project: "collies", Codebase: "starter", Purpose: "code", Folder: "/somewhere/else"},
 	}

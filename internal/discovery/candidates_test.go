@@ -41,7 +41,7 @@ func TestCandidatesFromClaudeAndCodex(t *testing.T) {
 	setTempDirs(t, fakeTmp)
 
 	collie := filepath.Join(home, "Projects", "collie")
-	agent := filepath.Join(home, "Projects", "collie-agent")
+	agent := filepath.Join(home, "Projects", "poimo-agent")
 	plugin := filepath.Join(home, "src", "plugin")
 	untrusted := filepath.Join(home, "Projects", "untrusted")
 	scratch := filepath.Join(fakeTmp, "scratch")

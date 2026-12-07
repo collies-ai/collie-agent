@@ -18,10 +18,17 @@ type Systemd struct {
 	UID        int    // the user whose lingering Linger and EnableLinger read and set
 	Run        Commander
 	Profile    config.Profile
+	// Legacy is collie-agent's unit from before the rename (LegacySystemdUnit).
+	Legacy bool
 }
 
 // Name is the unit name.
-func (d *Systemd) Name() string { return SystemdUnit(d.Profile) }
+func (d *Systemd) Name() string {
+	if d.Legacy {
+		return LegacySystemdUnit(d.Profile)
+	}
+	return SystemdUnit(d.Profile)
+}
 
 // Path is ~/.config/systemd/user/<unit>.
 func (d *Systemd) Path() string { return filepath.Join(d.ConfigHome, "systemd", "user", d.Name()) }
@@ -33,7 +40,7 @@ func (d *Systemd) Render(s Spec) (string, error) {
 		return "", err
 	}
 	var b strings.Builder
-	desc := "collie-agent: runs coding agents on collie's tasks"
+	desc := "poimo-agent: runs coding agents on collie's tasks"
 	if !s.Profile.IsDefault() {
 		desc += " (profile " + s.Profile.Name + ")"
 	}
@@ -219,4 +226,22 @@ func (d *Systemd) EnableLinger() (changed bool, err error) {
 		return false, fmt.Errorf("loginctl enable-linger %s: %v: %s", d.uid(), err, out)
 	}
 	return true, nil
+}
+
+// Retire disables the unit, removes it and reloads systemd, and only then stops it: when the caller is that unit,
+// the stop ends it, and nothing is left to start it again.
+func (d *Systemd) Retire() error {
+	if out, err := d.Run("systemctl", "--user", "disable", d.Name()); err != nil && !systemdNotLoaded(out, err) {
+		return fmt.Errorf("systemctl --user disable %s: %v: %s", d.Name(), err, out)
+	}
+	if err := os.Remove(d.Path()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if out, err := d.Run("systemctl", "--user", "daemon-reload"); err != nil {
+		return fmt.Errorf("systemctl --user daemon-reload: %v: %s", err, out)
+	}
+	if out, err := d.Run("systemctl", "--user", "stop", d.Name()); err != nil && !systemdNotLoaded(out, err) {
+		return fmt.Errorf("systemctl --user stop %s: %v: %s", d.Name(), err, out)
+	}
+	return nil
 }

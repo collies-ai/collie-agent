@@ -19,10 +19,10 @@ func TestResolveDefaultAndNamedProfiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if def.Name != DefaultProfile || def.Dir != filepath.Join(base, "collie-agent") {
+	if def.Name != DefaultProfile || def.Dir != filepath.Join(base, "poimo-agent") {
 		t.Errorf("default profile = %+v", def)
 	}
-	if work.Dir != filepath.Join(base, "collie-agent-work") {
+	if work.Dir != filepath.Join(base, "poimo-agent-work") {
 		t.Errorf("work profile dir = %s", work.Dir)
 	}
 	if def.CredentialsPath() == work.CredentialsPath() || def.LockPath() == work.LockPath() || def.StatePath() == work.StatePath() {
@@ -35,14 +35,14 @@ func TestResolveUsesXDGThenHome(t *testing.T) {
 	xdg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 	p, _ := Resolve("")
-	if p.Dir != filepath.Join(xdg, "collie-agent") {
+	if p.Dir != filepath.Join(xdg, "poimo-agent") {
 		t.Errorf("dir = %s", p.Dir)
 	}
 	home := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("HOME", home)
 	p, _ = Resolve("")
-	if p.Dir != filepath.Join(home, ".config", "collie-agent") {
+	if p.Dir != filepath.Join(home, ".config", "poimo-agent") {
 		t.Errorf("dir = %s", p.Dir)
 	}
 }

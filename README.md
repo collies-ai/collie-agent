@@ -1,6 +1,6 @@
-# collie-agent
+# poimo-agent
 
-collie-agent connects your own machine to [collie](https://collies.sh), so collie can wake coding agents
+poimo-agent connects your own machine to [poimo](https://poimo.ai), so poimo can wake coding agents
 (Claude Code, Codex and others) on its tasks with your own subscription, from behind NAT, without pasting tokens or
 opening ports.
 
@@ -18,17 +18,37 @@ curl -fsSL https://github.com/collies-ai/collie-agent/releases/latest/download/i
 ```
 
 The script picks the build for your OS and CPU, verifies its SHA-256 against the release's `checksums.txt` and
-installs `collie-agent` to `~/.local/bin` (`/usr/local/bin` as root). Set `COLLIE_AGENT_VERSION=v0.1.0` for a given
-release or `COLLIE_AGENT_INSTALL_DIR` for another directory. Running it again upgrades in place; then run
-`collie-agent service restart` so the service runs the new binary.
+installs `poimo-agent` to `~/.local/bin` (`/usr/local/bin` as root). Set `POIMO_AGENT_VERSION=v0.1.0` for a given
+release or `POIMO_AGENT_INSTALL_DIR` for another directory. Running it again upgrades in place; then run
+`poimo-agent service restart` so the service runs the new binary.
+
+## Renamed from collie-agent
+
+poimo-agent was called collie-agent, and poimo was called collie. A machine set up before the rename keeps working
+and moves over by itself the first time its service runs a release from after it (an update does that):
+
+- **Binary:** `collie-agent` is renamed `poimo-agent`, and `collie-agent` becomes a link to it, so scripts and your
+  PATH keep working. Run under its old name the binary says `collie-agent` in `version`, which is what the updaters of
+  older releases check; releases keep publishing `collie-agent_<os>_<arch>.tar.gz` for them.
+- **Service:** `ai.poimo.poimo-agent` (launchd) or `poimo-agent.service` (systemd) is installed pointing at
+  `poimo-agent`, and `sh.collies.collie-agent` or `collie-agent.service` is removed. The new service waits for the
+  profile's lock while the old one hands over, so two never run the same profile. Logs go to
+  `~/Library/Logs/poimo-agent.log` from then on.
+- **Config:** a profile directory collie-agent made (`~/.config/collie-agent[-<profile>]`) stays where it is: the
+  pairing, settings and suspended sessions keep working. New machines use `~/.config/poimo-agent`.
+- **Environment:** every `POIMO_AGENT_*` variable can still be given as `COLLIE_AGENT_*`.
+- **Unchanged:** the server a machine paired with, the OAuth client id `collie-agent`, the `collie_agent` MCP server
+  sessions get and the `COLLIE_*` variables they see, and the `collie/session-<id>` branches.
+
+`POIMO_AGENT_NO_MIGRATE=1` in the service's environment leaves the binary and the service as they were.
 
 ## Pair and run
 
 ```sh
-collie-agent pair               # shows a code and opens collie in the browser; approve it there
-collie-agent roots add ~/code   # optional: more folders to look for repos in (see Discovery below)
-collie-agent service install    # launchd user agent on macOS, systemd user unit on Linux
-collie-agent status             # pairing, connection, roots, repos, git, bindings and service: what is wrong and how to fix it
+poimo-agent pair               # shows a code and opens collie in the browser; approve it there
+poimo-agent roots add ~/code   # optional: more folders to look for repos in (see Discovery below)
+poimo-agent service install    # launchd user agent on macOS, systemd user unit on Linux
+poimo-agent status             # pairing, connection, roots, repos, git, bindings and service: what is wrong and how to fix it
 ```
 
 `pair` uses the OAuth device flow (RFC 8628): it prints a code and a link, opens the browser when there is one
@@ -37,16 +57,16 @@ collie-agent status             # pairing, connection, roots, repos, git, bindin
 
 Once paired, `pair` asks **"Use the repos you already opened with Claude Code or Codex? [Y/n]"** (Enter means yes).
 The answer goes to `config.json` as `"discover": ["claude", "codex"]` (or `[]` for no) and can be edited there later.
-With it, collie-agent finds the repos you already trust in Claude Code or Codex without any root folder, and those
+With it, poimo-agent finds the repos you already trust in Claude Code or Codex without any root folder, and those
 exact repo folders may be bound (see Discovery below). It asks only on a terminal (stdin redirected from a file or
 `/dev/null` is not one), and only when `config.json` has no answer yet, so `pair --force` keeps an earlier one. No
 answer (end of input) leaves it unset. `--discover claude,codex` (or `claude`, `codex`, `none`) answers
 it from a script.
 
-The machine id and token are stored in `~/.config/collie-agent/credentials.json` (or under `$XDG_CONFIG_HOME`)
+The machine id and token are stored in `~/.config/poimo-agent/credentials.json` (or under `$XDG_CONFIG_HOME`)
 with `0600` permissions. The token belongs to you, not to a project: in collie you choose which projects the
 machine serves. Revoke the machine in collie to cut it off; the agent logs that collie rejected its token and stops
-without retrying. To pair again, run `collie-agent pair --force`.
+without retrying. To pair again, run `poimo-agent pair --force`.
 
 | Command | What it does |
 | --- | --- |
@@ -64,29 +84,29 @@ without retrying. To pair again, run `collie-agent pair --force`.
 
 ### The service
 
-- **macOS:** `~/Library/LaunchAgents/sh.collies.collie-agent.plist`, started at login, restarted if it crashes.
-  Logs: `~/Library/Logs/collie-agent.log`.
-- **Linux:** `~/.config/systemd/user/collie-agent.service`, restarted on failure. Logs:
-  `journalctl --user -u collie-agent -f`. A user service stops when your last session ends (an SSH logout
+- **macOS:** `~/Library/LaunchAgents/ai.poimo.poimo-agent.plist`, started at login, restarted if it crashes.
+  Logs: `~/Library/Logs/poimo-agent.log`.
+- **Linux:** `~/.config/systemd/user/poimo-agent.service`, restarted on failure. Logs:
+  `journalctl --user -u poimo-agent -f`. A user service stops when your last session ends (an SSH logout
   included) unless lingering is on, so `service install` turns it on with `loginctl enable-linger`; it then runs
   with no one logged in and starts at boot. Where polkit refuses, install warns and prints the `sudo` command to
   run; pass `--no-linger` to leave lingering off. `status` and `service status` warn while it is off.
 
 The service gets the `PATH` of the shell that ran `service install`, so it finds the same agent CLIs you do.
-When collie-agent stops on purpose (the machine was revoked, or the profile is not paired) it exits cleanly and the
+When poimo-agent stops on purpose (the machine was revoked, or the profile is not paired) it exits cleanly and the
 service manager does not restart it.
 
 ### Updating
 
-In collie, **Settings → Machines** shows when a machine runs an older collie-agent than the latest release, with an
+In collie, **Settings → Machines** shows when a machine runs an older poimo-agent than the latest release, with an
 **Update** button for its owner. collie asks the agent in the heartbeat answer (and nudges it over the cable to send a
 heartbeat right away). The agent then:
 
 1. refuses, and changes nothing, while sessions that cannot be suspended are running (coordinator and loop sessions,
    or sessions whose agent has not recorded its session yet): try again when they end;
-2. downloads `collie-agent_<os>_<arch>.tar.gz` and `checksums.txt` of exactly the requested tag, checks the SHA-256,
+2. downloads `poimo-agent_<os>_<arch>.tar.gz` and `checksums.txt` of exactly the requested tag, checks the SHA-256,
    writes the binary next to the running one and checks that it prints the expected version;
-3. keeps the old binary as `collie-agent.prev` and renames the new one over it in one step;
+3. keeps the old binary as `poimo-agent.prev` and renames the new one over it in one step;
 4. suspends its running sessions, as on a stop, and starts the new binary in the same process (same PID, arguments,
    environment and profile), under launchd, systemd or a terminal alike. The new binary resumes the sessions.
 
@@ -95,24 +115,24 @@ It reports each step to collie (`downloading`, `installed`, or `failed` with the
 and that request is not retried: press Update again. Profiles share the binary: the first one to update downloads it,
 and another one asked for the same version only restarts on it.
 
-collie-agent tells collie it cannot update itself (and why) for a `dev` build, an OS other than macOS and Linux, a
+poimo-agent tells collie it cannot update itself (and why) for a `dev` build, an OS other than macOS and Linux, a
 binary installed by Nix or Homebrew, and a binary in a folder it cannot write to (e.g. `/usr/local/bin` installed as
-root while the service runs as you). Update those by hand: the install command, or `collie-agent update` and
-`collie-agent restart`. To roll back, move `collie-agent.prev` over `collie-agent` and restart.
-`COLLIE_AGENT_RELEASES_URL` points both at another release server (default
+root while the service runs as you). Update those by hand: the install command, or `poimo-agent update` and
+`poimo-agent restart`. To roll back, move `poimo-agent.prev` over `poimo-agent` and restart.
+`POIMO_AGENT_RELEASES_URL` points both at another release server (default
 `https://github.com/collies-ai/collie-agent/releases`).
 
 ### A second instance: profiles
 
 One instance per OS user is the default, and only one `run` per profile can run at a time. For a second one, with
-its own pairing, config and service, pass `--profile <name>` (or set `COLLIE_AGENT_PROFILE`) to every command:
+its own pairing, config and service, pass `--profile <name>` (or set `POIMO_AGENT_PROFILE`) to every command:
 
 ```sh
-collie-agent --profile work pair
-collie-agent --profile work service install   # sh.collies.collie-agent-work / collie-agent-work.service
+poimo-agent --profile work pair
+poimo-agent --profile work service install   # ai.poimo.poimo-agent-work / poimo-agent-work.service
 ```
 
-Its files live in `~/.config/collie-agent-work`. For strong isolation, run the second instance as another OS user
+Its files live in `~/.config/poimo-agent-work`. For strong isolation, run the second instance as another OS user
 instead.
 
 ## What `run` does
@@ -122,7 +142,7 @@ instead.
   - the root folders (source `root`), up to 4 levels, skipping hidden and dependency folders;
   - with `"discover"` including `claude`: the folders in `~/.claude.json` whose trust dialog you accepted (source
     `claude`); their last use (`lastStartTime`, or the mtime of `~/.claude/projects/<folder>`) ranks clones. That file
-    is not a documented interface, so when it is missing or unreadable collie-agent scans `~/Projects`, `~/code`,
+    is not a documented interface, so when it is missing or unreadable poimo-agent scans `~/Projects`, `~/code`,
     `~/src`, `~/dev` and `~/work` instead, up to 4 levels (source `scan`);
   - with `"discover"` including `codex`: the `[projects."<path>"]` of `~/.codex/config.toml` with
     `trust_level = "trusted"` (source `codex`), read with a conforming TOML decoder: a file TOML rejects trusts
@@ -130,7 +150,7 @@ instead.
 
   Missing folders, temp dirs (`/tmp`, `/var/folders`) and worktrees (`*/.claude/worktrees/*`) are skipped, and repos
   without a remote are ignored. Each folder is read with a 10-second limit (2 minutes for the walk of a root folder):
-  a folder the OS keeps collie-agent from reading can block instead of failing (on macOS, privacy protection on an
+  a folder the OS keeps poimo-agent from reading can block instead of failing (on macOS, privacy protection on an
   external disk or a protected folder), and one such folder must not stall the rest. A folder that blocks, a repo
   whose `.git/config` cannot be read and a root folder that does not exist are logged and listed by `status`
   (`Skipped:`); one still blocked from an earlier scan is skipped right away. It then asks collie for the codebases of the projects granted to this machine, and
@@ -153,9 +173,9 @@ instead.
   `$XDG_CONFIG_HOME/git/config`) can be opened (git skips one it cannot read without a word), and `git --version` and
   `git config --list --show-origin` work (an `include.path` git cannot read makes every git command fail). A failure is
   logged with what to do, and `status` shows the agent's last check (`Git:`). On macOS a session runs git with
-  collie-agent's permissions, not the terminal's: a git config on an external disk needs Full Disk Access for the
-  collie-agent binary.
-- **Bindings.** In collie you bind a codebase found on this machine to an agent. collie-agent fetches the bindings
+  poimo-agent's permissions, not the terminal's: a git config on an external disk needs Full Disk Access for the
+  poimo-agent binary.
+- **Bindings.** In collie you bind a codebase found on this machine to an agent. poimo-agent fetches the bindings
   whenever collie's `bindings_version` changes. **The machine has the last word**: a binding whose folder is outside
   the root folders (after resolving symlinks) is refused whatever collie says, unless discovery is on and the folder is
   exactly one of the repos discovery found (never a folder inside it, and only while that symlink-free path still
@@ -164,7 +184,7 @@ instead.
   override any binding.
 - **Dispatches.** It holds a cable connection to collie (`wss://<server>/cable`, `MachineChannel`) and reconnects
   with backoff; while the cable is down it long-polls `GET /machine/v1/dispatches`. Each offer is only a job
-  reference. collie-agent accepts it when the binding is usable and there is room (machine-wide and per binding), and
+  reference. poimo-agent accepts it when the binding is usable and there is room (machine-wide and per binding), and
   declines it with a reason otherwise (also when the binding's agent CLI is not installed). Reviews count only against
   their binding's `max_concurrency`, not the machine's: builds waiting for their reviews never keep the reviews from
   starting.
@@ -172,7 +192,7 @@ instead.
   machine instead of collie's own Anthropic API loop. In collie, an owner binds this machine with the purpose
   `coordinator` and picks its agent (`claude` or `codex`) in the project's settings. That binding belongs to the whole
   project: it has no codebase and no folder, so it needs no root folders and no repo, and a pinned `folder` is
-  ignored. collie dispatches `collie coordinate #<run>` to it, and collie-agent runs it as a coordinator session:
+  ignored. collie dispatches `collie coordinate #<run>` to it, and poimo-agent runs it as a coordinator session:
   - in an empty scratch dir, `<profile dir>/sessions/<id>/work` (0700), never in a repo, with no worktree or branch;
   - with collie's coordinator prompt (it calls `get_coordinator_run`, acts with collie's coordinator tools and closes
     with `finish_coordinator_run`) and the job reference in `<routine-fire-payload>`;
@@ -203,7 +223,7 @@ instead.
   where the session runs:
   - **A loop targeted at the machine** (`loop_workspace` `"repoless"`, or none from an older collie) goes to a binding
     with the purpose `loop` (like the coordinator's, it has no codebase and no folder, needs no root folders and
-    ignores a pinned `folder`; it takes loops only). collie-agent runs it exactly like a coordinator session, see
+    ignores a pinned `folder`; it takes loops only). poimo-agent runs it exactly like a coordinator session, see
     **Coordinator** above: in an empty scratch dir, never in a repo, headless with no Remote Control, with collie's MCP
     tools only and isolated from your agent setup: **no repo, no shell, no files**. Its prompt is collie's repoless
     loop prompt (`LOOP_PROMPT_REPOLESS`): it can create goals (in planning) and store memories, and never claims tasks,
@@ -229,14 +249,14 @@ instead.
   or other binding declines loops, and a loop binding declines everything else.
 - **Sessions.** An accepted dispatch runs as one agent session:
   - a git worktree of the bound repo in `<repo>/.claude/worktrees/collie-session-<id>` (where Claude Code's own
-    `--worktree` puts them; collie-agent adds `/.claude/worktrees/` to the repo's `.git/info/exclude` when it is not
+    `--worktree` puts them; poimo-agent adds `/.claude/worktrees/` to the repo's `.git/info/exclude` when it is not
     ignored already, so it never shows in `git status`), on a new branch
     `collie/session-<id>` from the remote's default branch: `origin/HEAD`, or what `origin` says its HEAD is, and
     never the branch the repo happens to be on. When neither tells, the session fails with that reason (fix it with
     `git remote set-head origin --auto`). A `collie/session-<id>` branch that already exists is never reused or
     deleted;
   - a review whose dispatch names its pull request (`pull_request`: `repo`, `number` and, when collie knows it,
-    `head_sha`) starts its `collie/session-<id>` branch at the PR's head instead. collie-agent fetches
+    `head_sha`) starts its `collie/session-<id>` branch at the PR's head instead. poimo-agent fetches
     `pull/<number>/head` itself, outside any agent sandbox (so it works for a branch this machine never had, a stale
     one or a fork's), from the remote whose configured URL is the PR's repo: `origin` when it is, else another one
     (the `upstream` of a fork's clone); the binding's repo, when collie names it, must be the PR's too. It lands in a
@@ -248,7 +268,7 @@ instead.
     checked out. A PR head is code nobody vetted yet, so the agent starts without the repo's own agent configuration,
     on a resume too: Claude Code with `--setting-sources user` (no project or local settings, so none of the PR's
     hooks; its `.mcp.json` is already ignored), Codex with the repo and the worktree marked untrusted for that run (no
-    project `.codex/config.toml`) and `--ignore-rules`. Your own configuration, collie-agent's and `session_setup`
+    project `.codex/config.toml`) and `--ignore-rules`. Your own configuration, poimo-agent's and `session_setup`
     still apply (a `reviewer` setup command runs in the PR's checkout: keep it to identity setup). Everything else
     (record, cleanup, sweep, resume) is a code session's. When the dispatch has no `pull_request` (an older collie),
     no remote is the PR's repo, or the fetch or the sha check fails, the review starts from the default branch
@@ -261,7 +281,7 @@ instead.
     `mcp__collie_agent__*`), never `collie`: Claude Code remembers which MCP servers need a sign-in in
     `~/.claude/mcp-needs-auth-cache.json`, by server name only and for every session of yours, and skips a server
     marked there. Your own `collie` server (the one collie's setup gives you) waiting for a sign-in would otherwise
-    leave collie-agent's sessions without collie's tools; in Codex the name keeps `-c mcp_servers.collie_agent.*` apart
+    leave poimo-agent's sessions without collie's tools; in Codex the name keeps `-c mcp_servers.collie_agent.*` apart
     from a `[mcp_servers.collie]` of yours;
   - a headless session (coordinator, loops) whose start event (`init`) says collie's server did not come up
     (`needs-auth` or `failed`) is stopped right away, and its `finished` event tells collie why (`collie MCP
@@ -278,16 +298,16 @@ instead.
     `"remote_control": true` in `config.json` (off by default, see [Local config](#local-config)) it runs with Remote
     Control (`claude --remote-control <name> <prompt>`), so it shows in claude.ai/code and the Claude app, where you
     can watch it, answer its permission prompts or step in. Inside a repo you already trust in Claude Code the worktree asks nothing (trust
-    covers the folders below); otherwise collie-agent answers the workspace trust dialog "Yes, I trust this folder",
+    covers the folders below); otherwise poimo-agent answers the workspace trust dialog "Yes, I trust this folder",
     moving to that option rather than pressing Enter on the default (in Claude Code 2.1 it is "No, exit"), and leaves
     a dialog it does not recognize to you. With Remote Control it reports the session's claude.ai link to collie;
     without it collie gets no session link. Remote Control needs a claude.ai login (`claude auth login`), not an API
     key; if `claude --remote-control` asks you to enable Remote Control, run it once yourself and accept. An
     interactive session does not exit on its own: hooks mark when it works and when it waits, and once it has waited
-    15 minutes with nothing to do collie-agent types `/exit` (then stops it if it has not exited 30 seconds later).
+    15 minutes with nothing to do poimo-agent types `/exit` (then stops it if it has not exited 30 seconds later).
     When collie says the session has nothing left to do (its work_goal session was told `finished`, or its one task
     or run closed), over the cable (`{"type":"session_done","session_id":…}`) or in a heartbeat answer
-    (`done_session_ids`), collie-agent does not wait the 15 minutes: it types `/exit` as soon as the agent stops, so
+    (`done_session_ids`), poimo-agent does not wait the 15 minutes: it types `/exit` as soon as the agent stops, so
     the machine's slot frees right away. An agent still working then, or working again (you typed into it over
     Remote Control), is left alone until it stops again; without its hooks it counts as stopped after 30 seconds
     with no output. Headless sessions (Codex, the coordinator, loops) exit on their own and are not affected.
@@ -296,16 +316,16 @@ instead.
     end;
   - a review session, whatever its agent, gets `COLLIE_REVIEW_FILE` and `COLLIE_REVIEW_SCHEMA`: where to write its verdict
     in collie's review shape (verdict, summary, reason and findings with file, line, whether it blocks, severity and
-    origin), as collie's review steps ask. Codex is also held to that shape (`--output-schema` / `-o`). collie-agent
+    origin), as collie's review steps ask. Codex is also held to that shape (`--output-schema` / `-o`). poimo-agent
     checks the answer and sends it to collie with the session's end;
   - output goes to `<profile dir>/sessions/<id>/agent.log`, next to the session's private files (MCP config, hooks)
     and its record, `session.json` (0600: repo, worktree, branch, the dispatch, agent, permission mode and the agent's
-    own session id; never the session token). When the agent exits (or the token dies, or it sat idle) collie-agent
+    own session id; never the session token). When the agent exits (or the token dies, or it sat idle) poimo-agent
     reports the exit code, stops the processes still running in the worktree (whatever the agent left outside its process group, such as a `nohup … &` or a dev server that daemonizes: SIGTERM, then SIGKILL after 5 seconds) and removes the worktree and the branch it created.
     Lifecycle reports never hold the agent up.
-  - **Restarts and reboots.** Claude Code sessions start with `--session-id <uuid>`, and collie-agent notes the Codex
+  - **Restarts and reboots.** Claude Code sessions start with `--session-id <uuid>`, and poimo-agent notes the Codex
     thread id (`thread.started`), so a session can be resumed. When the service stops (SIGTERM/SIGINT: a restart, an
-    upgrade, a reboot) collie-agent stops each agent and reports it to collie as *suspended*, keeping its worktree,
+    upgrade, a reboot) poimo-agent stops each agent and reports it to collie as *suspended*, keeping its worktree,
     branch and record. When `run` starts again, before it takes new work, it picks up every session the last run left
     (after a graceful stop or a crash): it lists them in its first heartbeat so collie keeps them, stops whatever still
     runs in their worktrees, asks collie for a new session token (`POST sessions/:id/token/reissue`), checks that the
@@ -315,14 +335,14 @@ instead.
     (`claim_task`, `get_goal`) that the task is still its own and to stop if it is not. collie hears *resumed* (with
     Remote Control, with the new claude.ai link once it shows, waiting up to 30 seconds for it). A session that
     cannot be resumed is reported as *resume_failed* with the reason and cleaned up; one collie no longer holds is only
-    cleaned up. Resumed sessions count against `max_concurrency`. `collie-agent status` lists them (`Restored:`).
-  - **Transcripts.** collie-agent streams what each Claude Code or Codex session does to collie, where its task shows it live
-    and replays it for 7 days. It needs no change or flag on the agent: collie-agent follows the transcript Claude
+    cleaned up. Resumed sessions count against `max_concurrency`. `poimo-agent status` lists them (`Restored:`).
+  - **Transcripts.** poimo-agent streams what each Claude Code or Codex session does to collie, where its task shows it live
+    and replays it for 7 days. It needs no change or flag on the agent: poimo-agent follows the transcript Claude
     Code already writes, `<claude config dir>/projects/<project>/<session uuid>.jsonl`, and the rollout Codex writes,
     `<codex home>/sessions/YYYY/MM/DD/rollout-<time>-<thread>.jsonl` (waiting for it to exist and reading only
     complete lines), for every session it runs: interactive, headless (coordinator, loops) and resumed. For Codex the
     rollout is followed rather than the `codex exec --json` stream: it holds the prompt too, it is a file that outlives
-    a collie-agent restart, and `codex exec resume` appends to the same one, so a resumed session stays one transcript.
+    a poimo-agent restart, and `codex exec resume` appends to the same one, so a resumed session stays one transcript.
     - **What is streamed**: the user and assistant messages, thinking, each tool call with its input, each tool result,
       the token usage (Claude Code: of every assistant message, sent again when it grows, with its `message_id`: the
       last one counts; Codex: of every turn, from its `token_count` events, cached input apart) and lifecycle events
@@ -360,14 +380,14 @@ instead.
       suspend/resume the session continues from there, with the adapter brought back to the state it had at that
       point (the lines before it are parsed again), so collie gets every event once and in order. When a session
       finishes, what collie has not acked within 5 seconds (an outage) is sent in the background, and by the next run
-      of collie-agent if it stops first; the outbox is removed once collie has it all.
+      of poimo-agent if it stops first; the outbox is removed once collie has it all.
     - Shipping never touches the agent: when collie cannot be reached the session goes on and the transcript waits.
   - The agent runs as your OS user, with your access: bind only repos you trust collie's work in.
 - A 401 anywhere, session endpoints included, means the machine was revoked: everything stops.
 
 ### Local config
 
-`~/.config/collie-agent/config.json` (0600) is the machine's own settings. It overrides collie:
+`~/.config/poimo-agent/config.json` (0600) is the machine's own settings. It overrides collie:
 
 ```json
 {
@@ -377,7 +397,7 @@ instead.
   "permission_mode": "auto",
   "bindings": [
     { "project": "collies", "codebase": "collie", "agents": { "code": "codex" }, "max_concurrency": 2 },
-    { "runner_id": 12, "folder": "~/code/collie-agent", "permission_mode": "plan" },
+    { "runner_id": 12, "folder": "~/code/poimo-agent", "permission_mode": "plan" },
     { "runner_id": 13, "disabled": true }
   ]
 }
@@ -386,7 +406,7 @@ instead.
 `session_setup` runs a command in each session's worktree before its agent starts, by the dispatch's purpose (`code`,
 `research`, `reviewer`, `qa-browser`, `coordinator` and `loop`; a coordinator's or a machine loop's scratch dir), with `COLLIE_SESSION_ID`, `COLLIE_PURPOSE`, `COLLIE_PROJECT` and `COLLIE_CODEBASE`
 set: for example, a script of yours that gives the reviewer its own git and GitHub identity in that worktree. Its output
-goes to the session's log; if it fails (or runs past two minutes) the session stops before the agent starts. collie-agent
+goes to the session's log; if it fails (or runs past two minutes) the session stops before the agent starts. poimo-agent
 knows nothing about what the command does. The agent gets the same four variables, so a tool it runs (a `gh` wrapper
 that picks the GitHub identity by purpose) knows its session even outside the worktree.
 
@@ -394,24 +414,24 @@ that picks the GitHub identity by purpose) knows its session even outside the wo
 { "session_setup": { "reviewer": "~/bin/use-review-identity" } }
 ```
 
-Claude Code sessions don't push to your phone: collie-agent points `CLAUDE_CLIENT_PRESENCE_FILE` at a file in the
+Claude Code sessions don't push to your phone: poimo-agent points `CLAUDE_CLIENT_PRESENCE_FILE` at a file in the
 session's folder, so Claude Code acts as if you were at the terminal. Set `"phone_notifications": true` to get them.
 
 Claude Code sessions run without Remote Control. Set `"remote_control": true` to start them with
 `--remote-control <name>`: they then show in claude.ai/code and the Claude app, and collie gets each session's link.
 Since this setting was added it is off by default, so a machine upgraded from an earlier version stops sending
-session links until you turn it on. It applies after `collie-agent service restart`.
+session links until you turn it on. It applies after `poimo-agent service restart`.
 
 `permission_mode` (`auto`, `full` or `plan`) is the mode of every binding on this machine: when it is set, the mode
 chosen in collie is ignored. A pin matches a binding from collie by `runner_id`, or by `project` + `codebase`
 (+ `purpose`), and replaces the fields it sets, its `permission_mode` included (it wins over the machine's);
 `disabled` turns that binding off on this machine. An unknown permission mode is an error, never a silent default.
-`collie-agent status` shows each binding's mode and where it comes from. A pinned folder must still be inside the root
+`poimo-agent status` shows each binding's mode and where it comes from. A pinned folder must still be inside the root
 folders or be a discovered repo. `discover` lists the discovery sources (`claude`, `codex`); `[]` turns discovery off.
 
 The running agent rereads `config.json` at every heartbeat (30 seconds): new root folders or discovery sources make it
 look for repos again right away, and pins and `permission_mode` apply to the bindings. `max_concurrency`,
-`session_setup`, `phone_notifications` and `remote_control` apply after `collie-agent service restart`. A `config.json` that does not
+`session_setup`, `phone_notifications` and `remote_control` apply after `poimo-agent service restart`. A `config.json` that does not
 load is logged and the settings in use are kept.
 
 ## Develop
@@ -419,13 +439,13 @@ load is logged and the settings in use are kept.
 Go 1.24 or newer:
 
 ```sh
-go build ./cmd/collie-agent
+go build ./cmd/poimo-agent
 go vet ./...
 go test -race ./...
 shellcheck install.sh scripts/*.sh
 ```
 
-Layout: `cmd/collie-agent` (entry point) and `internal/`: `cli` (commands), `pairing` (device flow), `config`
+Layout: `cmd/poimo-agent` (entry point) and `internal/`: `cli` (commands), `pairing` (device flow), `config`
 (profiles, credentials, settings, state), `machine` (the `/machine/v1` API client), `discovery` (agent CLIs, repo
 scan, remote matching), `bindings` (local overrides and the root-folder check), `cable` (ActionCable client),
 `dispatch` (capacity and acks), `session` (worktrees, the Claude Code and Codex adapters, prompts, token renewal), `agent` (`run`: heartbeat, inventory, bindings sync, connection, single-instance
@@ -452,7 +472,7 @@ every commit on `main` since the last `v*` tag that brings a releasable change, 
 | only `build`, `chore`, `ci`, `docs`, `refactor`, `style`, `test` | none |
 
 Then it publishes, with [GoReleaser](https://goreleaser.com) (`.goreleaser.yaml`), every `v*` tag whose release is
-missing or incomplete: `collie-agent_<os>_<arch>.tar.gz` for darwin and linux on amd64 and arm64, `checksums.txt` and
+missing or incomplete: `poimo-agent_<os>_<arch>.tar.gz` and `collie-agent_<os>_<arch>.tar.gz` for darwin and linux on amd64 and arm64, `checksums.txt` and
 `install.sh`, with a changelog grouped by type. A release run that failed, was canceled or was dropped from the queue
 is therefore finished by the next run (or by running the workflow by hand on `main`). Only the highest version is
 marked latest. Finally it installs that release with `install.sh` on Linux and macOS. The first release is `v0.1.0`.
@@ -490,14 +510,14 @@ both Apple certificates, under `quill/pki/apple/certs`):
 
 ```sh
 openssl genrsa -out developer-id.key 2048
-openssl req -new -key developer-id.key -out developer-id.csr -subj "/CN=collie-agent Developer ID"
+openssl req -new -key developer-id.key -out developer-id.csr -subj "/CN=poimo-agent Developer ID"
 # upload developer-id.csr, download developerID_application.cer
 openssl x509 -inform DER -in developerID_application.cer -out developer-id.pem
 cat DeveloperIDG2CA.pem AppleIncRootCertificate.pem > chain.pem
 openssl pkcs12 -export -inkey developer-id.key -in developer-id.pem -certfile chain.pem -out cert.p12
 ```
 
-`codesign -d -r- collie-agent` on a signed binary must show `certificate 1[field.1.2.840.113635.100.6.2.6]`, and
+`codesign -d -r- poimo-agent` on a signed binary must show `certificate 1[field.1.2.840.113635.100.6.2.6]`, and
 `codesign --verify --strict` must pass. Then:
 
 ```sh
@@ -509,14 +529,14 @@ gh secret set MACOS_NOTARY_KEY --body "$(base64 -i AuthKey_XXXXXXXXXX.p8)"
 ```
 
 The next release is signed, and the macOS smoke test checks it (`codesign --verify --strict` and a `TeamIdentifier`).
-A machine that granted Full Disk Access to an ad-hoc signed collie-agent has to grant it once more after the first
+A machine that granted Full Disk Access to an ad-hoc signed poimo-agent has to grant it once more after the first
 signed update; from then on it holds across updates.
 
 ## Protocol
 
-collie-agent talks to collie over HTTPS:
+poimo-agent talks to collie over HTTPS:
 
-- `POST /oauth/device_authorization` with `client_id=collie-agent`, `name`, `os`, `hostname`, then
+- `POST /oauth/device_authorization` with `client_id=poimo-agent`, `name`, `os`, `hostname`, then
   `POST /oauth/token` with `grant_type=urn:ietf:params:oauth:grant-type:device_code` until collie answers
   `{machine_id, machine_token}`. It waits `interval` seconds between polls and 5 more after every `slow_down`.
 - `POST /machine/v1/heartbeat` with `Authorization: Bearer <machine_token>` and
@@ -539,7 +559,7 @@ collie-agent talks to collie over HTTPS:
 - `POST /machine/v1/sessions/:id/token` (renew; 409 means the session is gone),
   `POST /machine/v1/sessions/:id/token/reissue` (a new token for a session resumed after a restart; 409 when collie no
   longer holds it) and `POST /machine/v1/sessions/:id/events` (`started` with the session URL, `finished` with the exit
-  code and, when collie-agent knows why the session failed, a `reason`, `suspended`, `resumed` with the session URL, `resume_failed` with the reason).
+  code and, when poimo-agent knows why the session failed, a `reason`, `suspended`, `resumed` with the session URL, `resume_failed` with the reason).
 - `POST /machine/v1/sessions/:id/transcript {seq, events}`: a batch of a session's transcript (see **Transcripts**).
   collie answers `{acked_seq}`; a `seq` it already holds is not stored again; 409 `{acked_seq}` means a batch is
   missing (resend from `acked_seq + 1`); 410 means the session takes no more transcript; 404 is another machine's

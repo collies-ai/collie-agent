@@ -1,5 +1,5 @@
 // Package config resolves where a profile keeps its files and reads and writes them: the credentials from pairing
-// (0600) and the state the running service leaves for `collie-agent status`.
+// (0600) and the state the running service leaves for `poimo-agent status`.
 //
 // Every profile is isolated: its own directory, credential and service name. The default profile is the one
 // instance per OS user; `--profile <name>` is the opt-in second instance.
@@ -17,14 +17,28 @@ import (
 	"time"
 )
 
-// DefaultServer is the collie instance collie-agent pairs with unless --server says otherwise.
-const DefaultServer = "https://collies.sh"
+// DefaultServer is the collie instance poimo-agent pairs with unless --server says otherwise. A machine paired before
+// keeps the server it paired with (credentials.json); collies.sh still serves it.
+const DefaultServer = "https://poimo.ai"
 
 // DefaultProfile is the profile used when --profile is not given.
 const DefaultProfile = "default"
 
 // AppName is the base name of directories and services.
-const AppName = "collie-agent"
+const AppName = "poimo-agent"
+
+// LegacyAppName is the name before the rename to poimo-agent (goal 255). A profile directory made by collie-agent is
+// still used where it is (see Resolve), and its environment variables are still read (see Getenv).
+const LegacyAppName = "collie-agent"
+
+// Getenv reads one of poimo-agent's own settings from the environment: POIMO_AGENT_<key>, or the COLLIE_AGENT_<key> an
+// older install or service set. key is e.g. "CONFIG_DIR".
+func Getenv(key string) string {
+	if v := os.Getenv("POIMO_AGENT_" + key); v != "" {
+		return v
+	}
+	return os.Getenv("COLLIE_AGENT_" + key)
+}
 
 const (
 	credentialsFile = "credentials.json"
@@ -43,7 +57,7 @@ func ValidateProfile(name string) error {
 	return nil
 }
 
-// Profile is a named, isolated instance of collie-agent.
+// Profile is a named, isolated instance of poimo-agent.
 type Profile struct {
 	Name string
 	// Dir holds the credentials, the state and the run lock. Created 0700.
@@ -70,9 +84,11 @@ func (p Profile) StatePath() string { return filepath.Join(p.Dir, stateFile) }
 // LockPath is the file `run` locks so only one instance of a profile runs.
 func (p Profile) LockPath() string { return filepath.Join(p.Dir, lockFile) }
 
-// Resolve returns the profile's paths. The base directory is $COLLIE_AGENT_CONFIG_DIR when set, otherwise
-// $XDG_CONFIG_HOME or ~/.config. The default profile lives in <base>/collie-agent, another in
-// <base>/collie-agent-<name>.
+// Resolve returns the profile's paths. The base directory is $POIMO_AGENT_CONFIG_DIR (or $COLLIE_AGENT_CONFIG_DIR)
+// when set, otherwise $XDG_CONFIG_HOME or ~/.config. The default profile lives in <base>/poimo-agent, another in
+// <base>/poimo-agent-<name>. A profile collie-agent made before the rename (<base>/collie-agent[-<name>]) stays where
+// it is, with no poimo-agent one next to it: it is not moved, because a suspended session's working directory, which
+// its transcript is keyed by, lives inside it.
 func Resolve(name string) (Profile, error) {
 	if name == "" {
 		name = DefaultProfile
@@ -86,11 +102,19 @@ func Resolve(name string) (Profile, error) {
 	}
 	p := Profile{Name: name}
 	p.Dir = filepath.Join(base, AppName+p.Suffix())
+	if legacy := filepath.Join(base, LegacyAppName+p.Suffix()); !exists(p.Dir) && exists(legacy) {
+		p.Dir = legacy
+	}
 	return p, nil
 }
 
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
 func baseDir() (string, error) {
-	if d := os.Getenv("COLLIE_AGENT_CONFIG_DIR"); d != "" {
+	if d := Getenv("CONFIG_DIR"); d != "" {
 		return filepath.Abs(d)
 	}
 	if d := os.Getenv("XDG_CONFIG_HOME"); d != "" && filepath.IsAbs(d) {
@@ -143,7 +167,7 @@ type Credentials struct {
 }
 
 // ErrNotPaired means the profile has no credentials yet.
-var ErrNotPaired = errors.New("not paired: run `collie-agent pair` first")
+var ErrNotPaired = errors.New("not paired: run `poimo-agent pair` first")
 
 // LoadCredentials reads the profile's credentials, or returns ErrNotPaired.
 func (p Profile) LoadCredentials() (*Credentials, error) {
