@@ -344,7 +344,8 @@ instead.
     review either.
     A session whose agent cannot log in (Claude Code writes `authentication_failed` in its transcript when its
     OAuth session expired and could not be refreshed, or when it is not logged in) is ended as soon as its turn
-    stops, not 15 minutes later, and reported as an auth failure (see **Agent logins**).
+    stops, not 15 minutes later, and reported as an auth failure (see **Agent logins**). A session whose agent hit
+    its usage limit is ended the same way, and reported as a usage limit (see **Agent usage limits**).
     Claude reports its own usage to collie;
   - **Codex** runs headless (`codex exec --json`), and the token usage of its turns goes to collie with the session's
     end;
@@ -591,6 +592,34 @@ login works again, so:
 poimo-agent never reads, logs or sends the agents' tokens: it only keeps the status commands' exit code and, when the
 login failed, their first line.
 
+### Agent usage limits
+
+An agent that hits its plan's usage limit stops mid-work and can do nothing until the limit resets, so poimo-agent
+tells collie instead of reporting what it left (an empty review used to be logged as "the review the agent wrote is not
+valid"):
+
+- **codex** (0.172): its rollout ends in a `task_complete` event whose error has `codex_error_info`
+  `usage_limit_exceeded`, and it exits 1. The reset time is the latest `resets_at` of the windows at 100% in the last
+  `token_count` whose `rate_limits.limit_id` is `codex` (both windows must clear). A session started with the limit
+  already hit has no such `token_count`: the reset time is then read from the message's "try again at 7:54 PM" (the
+  machine's local time, the next such time) or "try again at Dec 10th, 2026 9:43 AM". Without a rollout, its `--json`
+  error "You've hit your usage limit…" tells the limit.
+- **Claude Code**: its transcript's API error entry with `error: "rate_limit"` whose text says a limit was hit ("usage
+  limit", "hit your limit", "limit reached"). A plain rate limit Claude Code retries is not one. The reset time is read
+  only where the text states it in a form Claude Code is known to write (`…|<unix seconds>`, or
+  `resets 3pm (America/Buenos_Aires)`); this text is not a stable format across Claude Code versions, so otherwise the
+  reset time is unknown. Claude Code's headless `rate_limit_event` (with `resetsAt`) is not available to the
+  interactive sessions poimo-agent runs. An interactive session does not exit on a limit: it waits for the reset (or
+  shows a dialog), its turn stops (its `StopFailure` hook touches the idle file) and poimo-agent ends it at once
+  rather than let it hold its task, whose lease would lapse meanwhile. collie gives the task to another runner;
+  pushed commits and the handoff survive, uncommitted work in the worktree does not.
+
+The session's `finished` event then carries `failure: {kind: "usage_limit", agent, message, resets_at}` (`resets_at` in
+ISO 8601 UTC, left out when unknown) and the `reason` "codex usage limit reached, resets at 19:54 -03" (or "reset time
+unknown"), which the log also says; review.json is not read. Every heartbeat until the reset carries that agent in
+`agent_limits`, and collie sends that machine none of that agent's work until then. A limit with no reset time is
+reported for 1 hour.
+
 ## Protocol
 
 poimo-agent talks to collie over HTTPS:
@@ -599,12 +628,15 @@ poimo-agent talks to collie over HTTPS:
   `POST /oauth/token` with `grant_type=urn:ietf:params:oauth:grant-type:device_code` until collie answers
   `{machine_id, machine_token}`. It waits `interval` seconds between polls and 5 more after every `slow_down`.
 - `POST /machine/v1/heartbeat` with `Authorization: Bearer <machine_token>` and
-  `{version, os, max_concurrency, agents, running, busy_sessions, agent_auth, roots_count, self_update: {supported, reason}}` every 30 seconds (backing off up to 5 minutes on
+  `{version, os, max_concurrency, agents, running, busy_sessions, agent_auth, agent_limits, roots_count, self_update: {supported, reason}}` every 30 seconds (backing off up to 5 minutes on
   errors). `busy_sessions` (`[{session_id, since}]`, always sent, `[]` for none) lists the running sessions whose agent
   stopped its turn while a background command it started still runs, since when poimo-agent first saw it; a session
   leaves it when the command ends, when it reaches the 2-hour busy cap or when it ends. `agent_auth`
   (`[{agent, status: "ok"|"failed", message, at}]`, left out until an agent's login is known) is each agent CLI's
   login as poimo-agent last saw it (see **Agent logins**); `at` is when, for failed the latest sign of the failure.
+  `agent_limits` (`[{agent, resets_at, message, at}]`, always sent, `[]` for none) lists the agents whose usage limit is
+  in force on this machine, with when it resets (ISO 8601 UTC, null when unknown) and when it was seen; an entry drops
+  out once `resets_at` passes (see **Agent usage limits**).
   `roots_count` is the number of root folders configured, always sent (0 when there are none), so collie can
   tell a machine with no roots from one whose roots hold no matching repo. A 401 means the machine was revoked or its
   token is invalid. collie answers `{bindings_version, codebases_version, update, done_session_ids, stop_sessions}`,
@@ -627,7 +659,7 @@ poimo-agent talks to collie over HTTPS:
   `POST /machine/v1/sessions/:id/token/reissue` (a new token for a session resumed after a restart; 409 when collie no
   longer holds it) and `POST /machine/v1/sessions/:id/events` (`started` with the session URL, `finished` with the exit
   code and, when poimo-agent knows why the session failed, a `reason` and a `failure: {kind: "auth", agent, message}`
-  when its agent could not log in, `suspended`, `resumed` with the session URL, `resume_failed` with the reason).
+  when its agent could not log in or `{kind: "usage_limit", agent, message, resets_at}` when it hit its usage limit, `suspended`, `resumed` with the session URL, `resume_failed` with the reason).
 - `POST /machine/v1/sessions/:id/transcript {seq, events}`: a batch of a session's transcript (see **Transcripts**).
   collie answers `{acked_seq}`; a `seq` it already holds is not stored again; 409 `{acked_seq}` means a batch is
   missing (resend from `acked_seq + 1`); 410 means the session takes no more transcript; 404 is another machine's

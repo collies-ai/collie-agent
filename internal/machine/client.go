@@ -42,6 +42,18 @@ type Heartbeat struct {
 	// login check): collie offers no work an agent with status failed would run until it reports ok again. Omitted
 	// until an agent was checked.
 	AgentAuth []AgentAuth `json:"agent_auth,omitempty"`
+	// AgentLimits are the agents whose usage limit is in force on this machine: collie offers no work such an agent
+	// would run until its resets_at. Always sent, [] for none.
+	AgentLimits []AgentLimit `json:"agent_limits"`
+}
+
+// AgentLimit is an agent CLI that hit its usage limit on this machine: when it lifts (ResetsAt, ISO 8601 UTC; nil when
+// the agent did not tell), what the agent said and when it was seen.
+type AgentLimit struct {
+	Agent    string     `json:"agent"`
+	ResetsAt *time.Time `json:"resets_at"`
+	Message  string     `json:"message,omitempty"`
+	At       time.Time  `json:"at"`
 }
 
 // AgentAuth is whether an agent CLI can log in on this machine: status ok or failed, at when that was last seen
@@ -135,6 +147,9 @@ func (c *Client) Heartbeat(ctx context.Context, hb Heartbeat) (*HeartbeatRespons
 	}
 	if hb.BusySessions == nil {
 		hb.BusySessions = []BusySession{}
+	}
+	if hb.AgentLimits == nil {
+		hb.AgentLimits = []AgentLimit{}
 	}
 	var raw struct {
 		BindingsVersion  json.RawMessage `json:"bindings_version"`
