@@ -29,11 +29,11 @@ jobs:
   release:
     # A manual run publishes main only, never another branch or a tag picked in the run form.
     if: github.event_name == 'push' || github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     outputs:
       latest: ${{ steps.release.outputs.latest }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: useblacksmith/checkout@v1
         with:
           fetch-depth: 0
       - uses: actions/setup-go@v5
@@ -76,7 +76,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        os: [blacksmith-4vcpu-ubuntu-2604, blacksmith-4vcpu-ubuntu-2404-arm, blacksmith-6vcpu-macos-26]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
