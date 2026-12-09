@@ -93,3 +93,133 @@ func processesIn(ctx context.Context, dir string) []int {
 	}
 	return out
 }
+
+// proc is one row of the process table.
+type proc struct{ pid, ppid, pgid int }
+
+// processTable lists the machine's processes with their parent and process group: from /proc on Linux, from ps
+// elsewhere (macOS). Best effort: an unreadable process is skipped, and a failed listing is empty.
+func processTable(ctx context.Context) []proc {
+	if runtime.GOOS == "linux" {
+		entries, _ := os.ReadDir("/proc")
+		var out []proc
+		for _, e := range entries {
+			pid, err := strconv.Atoi(e.Name())
+			if err != nil {
+				continue
+			}
+			b, err := os.ReadFile(filepath.Join("/proc", e.Name(), "stat"))
+			if err != nil {
+				continue
+			}
+			// pid (comm) state ppid pgrp ...: comm may hold spaces and parentheses, so read after the last ')'.
+			s := string(b)
+			i := strings.LastIndexByte(s, ')')
+			if i < 0 {
+				continue
+			}
+			f := strings.Fields(s[i+1:])
+			if len(f) < 3 || f[0] == "Z" || f[0] == "X" { // a zombie or dead process runs nothing
+				continue
+			}
+			ppid, err1 := strconv.Atoi(f[1])
+			pgid, err2 := strconv.Atoi(f[2])
+			if err1 == nil && err2 == nil {
+				out = append(out, proc{pid: pid, ppid: ppid, pgid: pgid})
+			}
+		}
+		return out
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	b, err := exec.CommandContext(ctx, "ps", "-A", "-o", "pid=,ppid=,pgid=,stat=").Output()
+	if err != nil {
+		return nil
+	}
+	var out []proc
+	for _, line := range strings.Split(string(b), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 4 || strings.HasPrefix(f[3], "Z") {
+			continue
+		}
+		pid, err1 := strconv.Atoi(f[0])
+		ppid, err2 := strconv.Atoi(f[1])
+		pgid, err3 := strconv.Atoi(f[2])
+		if err1 == nil && err2 == nil && err3 == nil {
+			out = append(out, proc{pid: pid, ppid: ppid, pgid: pgid})
+		}
+	}
+	return out
+}
+
+// descendantsOf returns root's descendants in table (children before grandchildren), not root itself.
+func descendantsOf(table []proc, root int) []proc {
+	children := map[int][]proc{}
+	for _, p := range table {
+		if p.pid != p.ppid {
+			children[p.ppid] = append(children[p.ppid], p)
+		}
+	}
+	var out []proc
+	seen := map[int]bool{root: true}
+	queue := []int{root}
+	for len(queue) > 0 {
+		next := queue[0]
+		queue = queue[1:]
+		for _, c := range children[next] {
+			if !seen[c.pid] {
+				seen[c.pid] = true
+				out = append(out, c)
+				queue = append(queue, c.pid)
+			}
+		}
+	}
+	return out
+}
+
+// backgroundOf returns the agent's descendants that left its process group: the background commands it started.
+// Claude Code runs a run_in_background Bash in a session of its own (setsid), while what it runs in the foreground and
+// its stdio MCP servers stay in its group. A command that daemonizes (double fork, reparented to init) is not seen.
+func backgroundOf(table []proc, agent int) []proc {
+	var out []proc
+	for _, p := range descendantsOf(table, agent) {
+		if p.pgid != agent {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// stopTree ends the processes of a tree collected before the agent was stopped (they reparent once it dies): SIGTERM
+// to each process group they lead or share (never poimo-agent's own) and to each pid, SIGKILL after grace to the
+// survivors.
+func stopTree(procs []proc, grace time.Duration) {
+	if len(procs) == 0 {
+		return
+	}
+	self := syscall.Getpgrp()
+	groups := map[int]bool{}
+	pids := make([]int, 0, len(procs))
+	for _, p := range procs {
+		pids = append(pids, p.pid)
+		if p.pgid > 1 && p.pgid != self {
+			groups[p.pgid] = true
+		}
+	}
+	signal := func(sig syscall.Signal) {
+		for g := range groups {
+			_ = syscall.Kill(-g, sig)
+		}
+		for _, pid := range alive(pids) {
+			_ = syscall.Kill(pid, sig)
+		}
+	}
+	signal(syscall.SIGTERM)
+	deadline := time.Now().Add(grace)
+	for len(alive(pids)) > 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if len(alive(pids)) > 0 {
+		signal(syscall.SIGKILL)
+	}
+}

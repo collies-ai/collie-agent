@@ -35,6 +35,15 @@ type Heartbeat struct {
 	RootsCount int `json:"roots_count"`
 	// SelfUpdate says whether this binary can replace itself when collie asks (nil: not said, as an older agent).
 	SelfUpdate *SelfUpdate `json:"self_update,omitempty"`
+	// BusySessions are the running sessions whose agent stopped its turn while a background command it started still
+	// runs: collie keeps the lease of the task each holds alive (up to its cap). Always sent, [] for none.
+	BusySessions []BusySession `json:"busy_sessions"`
+}
+
+// BusySession is a session kept alive by a background command, since when it was first seen.
+type BusySession struct {
+	SessionID int64     `json:"session_id"`
+	Since     time.Time `json:"since"`
 }
 
 // SelfUpdate is whether the agent can update itself, and why not.
@@ -100,6 +109,9 @@ func (c *Client) Heartbeat(ctx context.Context, hb Heartbeat) (*HeartbeatRespons
 	}
 	if hb.Running == nil {
 		hb.Running = []string{}
+	}
+	if hb.BusySessions == nil {
+		hb.BusySessions = []BusySession{}
 	}
 	var raw struct {
 		BindingsVersion  json.RawMessage `json:"bindings_version"`

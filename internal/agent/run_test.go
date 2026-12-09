@@ -199,3 +199,57 @@ func TestOneInstancePerProfile(t *testing.T) {
 	}
 	again()
 }
+
+// busySessions is a dispatch.Sessions whose Busy answers, heartbeat after heartbeat, from a script.
+type busySessions struct {
+	dispatch.Unsupported
+	mu    sync.Mutex
+	busy  [][]machine.BusySession
+	calls int
+}
+
+func (b *busySessions) Busy() []machine.BusySession {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	i := min(b.calls, len(b.busy)-1)
+	b.calls++
+	return b.busy[i]
+}
+
+type recordingHeartbeats struct {
+	mu   sync.Mutex
+	sent []machine.Heartbeat
+}
+
+func (r *recordingHeartbeats) Heartbeat(_ context.Context, hb machine.Heartbeat) (*machine.HeartbeatResponse, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sent = append(r.sent, hb)
+	return &machine.HeartbeatResponse{BindingsVersion: "1"}, nil
+}
+
+// The heartbeat carries the sessions kept alive by a background command, and drops one once its command ended.
+func TestTheHeartbeatCarriesBusySessions(t *testing.T) {
+	p := testProfile(t, "")
+	since := time.Now().Add(-time.Minute)
+	sessions := &busySessions{busy: [][]machine.BusySession{{{SessionID: 7, Since: since}}, {}}}
+	api := &recordingHeartbeats{}
+	var waits []time.Duration
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := &Runner{Profile: p, MachineID: "1", API: api, Sessions: sessions, Sleep: fakeSleep(&waits, 2, cancel)}
+	if err := r.Loop(ctx); err != nil {
+		t.Fatalf("Loop = %v", err)
+	}
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	if len(api.sent) != 2 {
+		t.Fatalf("heartbeats = %d, want 2", len(api.sent))
+	}
+	if b := api.sent[0].BusySessions; len(b) != 1 || b[0].SessionID != 7 || !b[0].Since.Equal(since) {
+		t.Errorf("first heartbeat busy_sessions = %+v, want session 7", b)
+	}
+	if b := api.sent[1].BusySessions; len(b) != 0 {
+		t.Errorf("second heartbeat busy_sessions = %+v, want none once the command ended", b)
+	}
+}

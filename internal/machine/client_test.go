@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestUnauthorizedIsRevokedEvenWhenTheBodyFails(t *testing.T) {
@@ -272,5 +273,31 @@ func TestHeartbeatReadsDoneSessionIDs(t *testing.T) {
 		if err != nil || fmt.Sprint(got.DoneSessionIDs) != want {
 			t.Errorf("%s: %+v, %v", resp, got, err)
 		}
+	}
+}
+
+// busy_sessions is always in the heartbeat body: each busy session's id and since, [] for none.
+func TestHeartbeatSendsBusySessions(t *testing.T) {
+	var bodies []map[string]json.RawMessage
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]json.RawMessage
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		bodies = append(bodies, b)
+		_, _ = w.Write([]byte(`{"bindings_version": 1}`))
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "tok", "test")
+	since := time.Date(2026, 12, 9, 14, 20, 46, 0, time.UTC)
+	if _, err := c.Heartbeat(context.Background(), Heartbeat{BusySessions: []BusySession{{SessionID: 2238, Since: since}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Heartbeat(context.Background(), Heartbeat{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(bodies[0]["busy_sessions"]); got != `[{"session_id":2238,"since":"2026-12-09T14:20:46Z"}]` {
+		t.Errorf("busy_sessions = %s", got)
+	}
+	if got := string(bodies[1]["busy_sessions"]); got != `[]` {
+		t.Errorf("busy_sessions with none = %s, want []", got)
 	}
 }
