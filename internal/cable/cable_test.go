@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -82,7 +83,7 @@ func TestReceivesDispatches(t *testing.T) {
 	err := c.Run(ctx, func() { subscribed = true }, func(d machine.Dispatch) {
 		got = append(got, d)
 		cancel()
-	}, nil, nil, nil)
+	}, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("Run = %v", err)
 	}
@@ -97,7 +98,7 @@ func TestReceivesDispatches(t *testing.T) {
 func TestUnauthorized(t *testing.T) {
 	srv := server(t, func(ctx context.Context, c *websocket.Conn, ident string) {})
 	c := &Client{Server: srv.URL, Token: "wrong"}
-	if err := c.Run(context.Background(), nil, func(machine.Dispatch) {}, nil, nil, nil); !errors.Is(err, ErrUnauthorized) {
+	if err := c.Run(context.Background(), nil, func(machine.Dispatch) {}, nil, nil, nil, nil); !errors.Is(err, ErrUnauthorized) {
 		t.Errorf("bad token at the handshake: %v", err)
 	}
 
@@ -106,7 +107,7 @@ func TestUnauthorized(t *testing.T) {
 		<-ctx.Done()
 	})
 	c2 := &Client{Server: srv2.URL, Token: "tok"}
-	if err := c2.Run(context.Background(), nil, func(machine.Dispatch) {}, nil, nil, nil); !errors.Is(err, ErrUnauthorized) {
+	if err := c2.Run(context.Background(), nil, func(machine.Dispatch) {}, nil, nil, nil, nil); !errors.Is(err, ErrUnauthorized) {
 		t.Errorf("disconnect unauthorized: %v", err)
 	}
 }
@@ -115,7 +116,7 @@ func TestConnectionFailureIsAnError(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	defer srv.Close()
 	c := &Client{Server: srv.URL, Token: "tok"}
-	err := c.Run(context.Background(), nil, func(machine.Dispatch) {}, nil, nil, nil)
+	err := c.Run(context.Background(), nil, func(machine.Dispatch) {}, nil, nil, nil, nil)
 	if err == nil || errors.Is(err, ErrUnauthorized) {
 		t.Errorf("err = %v", err)
 	}
@@ -143,6 +144,9 @@ func TestCodebasesChangedCallsItsCallback(t *testing.T) {
 		send(ctx, c, map[string]any{"identifier": ident, "message": map[string]any{"type": "session_done", "session_id": 42}})
 		send(ctx, c, map[string]any{"identifier": ident, "message": map[string]any{"type": "session_done"}})
 		send(ctx, c, map[string]any{"identifier": `{"channel":"OtherChannel"}`, "message": map[string]any{"type": "session_done", "session_id": 43}})
+		send(ctx, c, map[string]any{"identifier": ident, "message": map[string]any{"type": "session_stop", "session_id": 2321, "task_id": 2390, "reason": "CI failed on 14c9e34"}})
+		send(ctx, c, map[string]any{"identifier": ident, "message": map[string]any{"type": "session_stop", "task_id": 2390, "reason": "no session"}})
+		send(ctx, c, map[string]any{"identifier": `{"channel":"OtherChannel"}`, "message": map[string]any{"type": "session_stop", "session_id": 45, "reason": "x"}})
 		send(ctx, c, map[string]any{"identifier": ident, "message": map[string]any{"type": "something_new", "session_id": 44}})
 		send(ctx, c, map[string]any{"identifier": ident, "message": map[string]any{"type": "dispatch", "dispatch_id": 5, "session_id": 50}})
 		<-ctx.Done()
@@ -154,10 +158,12 @@ func TestCodebasesChangedCallsItsCallback(t *testing.T) {
 	var got []machine.Dispatch
 	updates := 0
 	var doneIDs []int64
+	var stops []string
 	err := c.Run(ctx, nil, func(d machine.Dispatch) {
 		got = append(got, d)
 		cancel()
-	}, func(v string) { versions = append(versions, v) }, func() { updates++ }, func(id int64) { doneIDs = append(doneIDs, id) })
+	}, func(v string) { versions = append(versions, v) }, func() { updates++ }, func(id int64) { doneIDs = append(doneIDs, id) },
+		func(id int64, reason string) { stops = append(stops, fmt.Sprintf("%d %s", id, reason)) })
 	if err != nil {
 		t.Fatalf("Run = %v", err)
 	}
@@ -172,5 +178,8 @@ func TestCodebasesChangedCallsItsCallback(t *testing.T) {
 	}
 	if len(doneIDs) != 1 || doneIDs[0] != 42 {
 		t.Errorf("session_done ids = %v, want [42]", doneIDs)
+	}
+	if len(stops) != 1 || stops[0] != "2321 CI failed on 14c9e34" {
+		t.Errorf("session_stop = %q, want only session 2321 with its reason", stops)
 	}
 }

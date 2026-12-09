@@ -333,6 +333,15 @@ instead.
     with the agent's process tree. An agent still working then, or working again (you typed into it over
     Remote Control), is left alone until it stops again; without its hooks it counts as stopped after 30 seconds
     with no output. Headless sessions (Codex, the coordinator, loops) exit on their own and are not affected.
+    When collie cancels a session's task while it runs (a review whose build was sent back on red CI, a cancelled
+    goal), it asks to stop the session now, over the cable (`{"type":"session_stop","session_id":…,"task_id":…,
+    "reason":…}`) or in a heartbeat answer (`stop_sessions`). This works for every agent, Codex and Claude Code
+    alike, mid-turn or idle: poimo-agent stops the agent at once (SIGTERM to its process group, SIGKILL after 10
+    seconds; no `/exit` is typed) and kills its whole process tree, background commands included. The session is
+    reported finished with exit code -1 and the reason `stopped by poimo: <collie's reason>`, it is never suspended,
+    and a review it may already have written is deleted, not sent. A stop for a session not running here, or a
+    repeated one, does nothing. A session whose token collie no longer renews is stopped the same way and sends no
+    review either.
     A session whose agent cannot log in (Claude Code writes `authentication_failed` in its transcript when its
     OAuth session expired and could not be refreshed, or when it is not logged in) is ended as soon as its turn
     stops, not 15 minutes later, and reported as an auth failure (see **Agent logins**).
@@ -598,9 +607,11 @@ poimo-agent talks to collie over HTTPS:
   login as poimo-agent last saw it (see **Agent logins**); `at` is when, for failed the latest sign of the failure.
   `roots_count` is the number of root folders configured, always sent (0 when there are none), so collie can
   tell a machine with no roots from one whose roots hold no matching repo. A 401 means the machine was revoked or its
-  token is invalid. collie answers `{bindings_version, codebases_version, update, done_session_ids}`, where `update` is
-  `{id, version}` while its owner's update request is in progress (null otherwise) and `done_session_ids` lists the
-  machine's open sessions collie marked as having nothing left to do (missing from an older collie).
+  token is invalid. collie answers `{bindings_version, codebases_version, update, done_session_ids, stop_sessions}`,
+  where `update` is `{id, version}` while its owner's update request is in progress (null otherwise),
+  `done_session_ids` lists the machine's open sessions collie marked as having nothing left to do (end once idle), and
+  `stop_sessions` (`[{session_id, task_id, reason}]`) the open sessions whose task collie cancelled (stop now); collie
+  lists each until the session's `finished` event arrives. Either may be missing from an older collie.
 - `POST /machine/v1/updates/:id {status, error, from_version, to_version}`: the steps of a self-update (409 means it is
   no longer the machine's current update).
 - `GET /machine/v1/codebases`,
@@ -609,7 +620,8 @@ poimo-agent talks to collie over HTTPS:
   `GET /machine/v1/bindings`.
 - `wss://<server>/cable` (bearer token, `Origin: <server>`, `MachineChannel`: `dispatch`,
   `{type: "codebases_changed", codebases_version}`, `{type: "update_requested", update_id, version}` and
-  `{type: "session_done", session_id}` messages; others are ignored), with `GET /machine/v1/dispatches?wait=25`
+  `{type: "session_done", session_id}` and `{type: "session_stop", session_id, task_id, reason}` messages; others are
+  ignored), with `GET /machine/v1/dispatches?wait=25`
   as the fallback, and `POST /machine/v1/dispatches/:id/ack {accepted, reason}`.
 - `POST /machine/v1/sessions/:id/token` (renew; 409 means the session is gone),
   `POST /machine/v1/sessions/:id/token/reissue` (a new token for a session resumed after a restart; 409 when collie no
