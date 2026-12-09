@@ -323,7 +323,9 @@ instead.
     session forever: once the agent's turn has been stopped for 2 hours (the busy cap, counted from its last turn
     activity, not from when the command started), the session is ended anyway, its whole process tree is killed and
     it is no longer reported busy. A command that daemonizes (double fork) leaves the agent's tree and is not seen;
-    the worktree's process sweep still stops it when the session is cleaned up.
+    the worktree's process sweep still stops it when the session is cleaned up. With its hooks turned off, the
+    agent counts as stopped once its output stays quiet for the idle timeout, and a background command keeps it alive
+    the same way.
     When collie says the session has nothing left to do (its work_goal session was told `finished`, or its one task
     or run closed), over the cable (`{"type":"session_done","session_id":…}`) or in a heartbeat answer
     (`done_session_ids`), poimo-agent does not wait the 15 minutes: it types `/exit` as soon as the agent stops, so
