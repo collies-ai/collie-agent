@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -147,6 +148,24 @@ type Observed struct {
 	// AuthFailure is what the agent said when its output tells it could not log in (codex's turn failing on a token it
 	// could not refresh): the session is reported as an auth failure, not as work that went wrong.
 	AuthFailure string
+	// UsageLimit is what the agent said when its output tells it hit its usage limit (codex's turn failing with "You've
+	// hit your usage limit"): the session is reported as a usage limit, not as work that went wrong. Its transcript
+	// (LimitReader) is the surer source, with the reset time.
+	UsageLimit string
+}
+
+// UsageLimit is an agent hitting its plan's usage limit: what it said, and when the limit lifts (zero when its output
+// does not tell).
+type UsageLimit struct {
+	Message  string
+	ResetsAt time.Time
+}
+
+// LimitReader is an Adapter that can tell, from the transcript it keeps (TranscriptSource), that its session ended on
+// its usage limit. UsageLimitIn returns nil when the transcript shows none; exitCode is how the agent exited (-1 while
+// it runs).
+type LimitReader interface {
+	UsageLimitIn(transcript string, exitCode int) *UsageLimit
 }
 
 // AuthReader is an Adapter that can tell, from the transcript it keeps (TranscriptSource), that its session ended on a
@@ -504,7 +523,7 @@ func claudeConfigDir() string {
 }
 
 // claudeSettings are hooks that touch the activity file whenever the session works (a prompt, a tool) and the idle
-// file when it stops or waits for a person. SessionStart touches nothing: a session stuck on a dialog before its
+// file when it stops (also on an API error, StopFailure: a usage limit or a failed login) or waits for a person. SessionStart touches nothing: a session stuck on a dialog before its
 // first prompt has done no work, and is judged by its output. It only reminds a compacted session where its rules
 // come from (claudeCompactHook).
 func claudeSettings(dir string) map[string]any {
@@ -518,6 +537,7 @@ func claudeSettings(dir string) map[string]any {
 		"PreToolUse":       touch(ActivityFile),
 		"PostToolUse":      touch(ActivityFile),
 		"Stop":             touch(IdleFile),
+		"StopFailure":      touch(IdleFile),
 		"Notification":     touch(IdleFile),
 		"SessionStart":     claudeCompactHook,
 	}}
@@ -631,6 +651,7 @@ func claudeMCPUnavailable(line string) string {
 // session it could not refresh, or no login at all).
 type claudeEntry struct {
 	Type              string `json:"type"`
+	Timestamp         string `json:"timestamp"`
 	IsAPIErrorMessage bool   `json:"isApiErrorMessage"`
 	Error             string `json:"error"`
 	Message           struct {
@@ -664,6 +685,98 @@ func (Claude) AuthFailureIn(path string, _ int) string {
 		}
 	}
 	return msg
+}
+
+// UsageLimitIn says whether the session's last assistant entry is Claude Code stopping on its usage limit: an API
+// error entry with error "rate_limit" whose text says a limit was hit (a plain rate limit Claude Code retries is not
+// one). The reset time is read from that text when it carries one Claude Code is known to write ("…|<unix seconds>",
+// or "resets 3pm (America/Buenos_Aires)"); otherwise it is unknown.
+func (Claude) UsageLimitIn(path string, _ int) *UsageLimit {
+	var lim *UsageLimit
+	var at time.Time
+	for _, line := range readTail(path) {
+		if !strings.Contains(line, `"assistant"`) {
+			continue
+		}
+		var e claudeEntry
+		if json.Unmarshal([]byte(line), &e) != nil || e.Type != "assistant" {
+			continue
+		}
+		lim = nil
+		if !e.IsAPIErrorMessage || e.Error != "rate_limit" {
+			continue
+		}
+		text := ""
+		for _, c := range e.Message.Content {
+			if c.Type == "text" && strings.TrimSpace(c.Text) != "" {
+				text = strings.TrimSpace(c.Text)
+				break
+			}
+		}
+		if !claudeLimitText.MatchString(text) {
+			continue
+		}
+		at = time.Now()
+		if t, err := time.Parse(time.RFC3339Nano, e.Timestamp); err == nil {
+			at = t
+		}
+		lim = &UsageLimit{Message: text, ResetsAt: claudeResetsAt(text, at)}
+	}
+	return lim
+}
+
+// claudeLimitText is how Claude Code words a usage limit ("Claude AI usage limit reached", "You've hit your limit",
+// "5-hour limit reached"), as opposed to a passing rate limit.
+var claudeLimitText = regexp.MustCompile(`(?i)usage limit|hit your (usage )?limit|limit reached`)
+
+var (
+	claudeResetEpoch = regexp.MustCompile(`\|(\d{9,11})\s*$`)
+	claudeResetClock = regexp.MustCompile(`(?i)resets\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap]m)(?:\s*\(([^)]+)\))?`)
+)
+
+// claudeResetsAt reads the reset time from Claude Code's limit text: older versions end it with "|<unix seconds>",
+// newer ones say "resets 3pm (America/Buenos_Aires)" (the next such hour after at, in that zone or the machine's). Zero
+// when it has neither.
+func claudeResetsAt(text string, at time.Time) time.Time {
+	if m := claudeResetEpoch.FindStringSubmatch(text); m != nil {
+		if n, err := strconv.ParseInt(m[1], 10, 64); err == nil {
+			return time.Unix(n, 0)
+		}
+	}
+	m := claudeResetClock.FindStringSubmatch(text)
+	if m == nil {
+		return time.Time{}
+	}
+	loc := time.Local
+	if m[4] != "" {
+		l, err := time.LoadLocation(strings.TrimSpace(m[4]))
+		if err != nil {
+			return time.Time{}
+		}
+		loc = l
+	}
+	hour, _ := strconv.Atoi(m[1])
+	minute := 0
+	if m[2] != "" {
+		minute, _ = strconv.Atoi(m[2])
+	}
+	if hour < 1 || hour > 12 || minute > 59 {
+		return time.Time{}
+	}
+	hour %= 12
+	if strings.EqualFold(m[3], "pm") {
+		hour += 12
+	}
+	return nextClock(at.In(loc), hour, minute)
+}
+
+// nextClock is the first hour:minute at or after t, in t's location: that day, or the next.
+func nextClock(t time.Time, hour, minute int) time.Time {
+	c := time.Date(t.Year(), t.Month(), t.Day(), hour, minute, 0, 0, t.Location())
+	if c.Before(t) {
+		c = c.AddDate(0, 0, 1)
+	}
+	return c
 }
 
 // mainModel is the model of a result event's modelUsage that wrote the most output: a session also uses a small model
@@ -883,6 +996,9 @@ func (Codex) Observe(line string, o *Observed) {
 		if codexAuthMessage(msg) && o.AuthFailure == "" {
 			o.AuthFailure = msg
 		}
+		if codexLimitMessage(msg) && o.UsageLimit == "" {
+			o.UsageLimit = msg
+		}
 		return
 	}
 	if e.Type != "turn.completed" || e.Usage == nil {
@@ -902,6 +1018,13 @@ func (Codex) Observe(line string, o *Observed) {
 // rollout's codex_error_info is the sure sign (AuthFailureIn); --json output carries only the message.
 func codexAuthMessage(msg string) bool {
 	return strings.HasPrefix(strings.TrimSpace(msg), "Your access token could not be refreshed")
+}
+
+// codexLimitMessage says whether an error message of codex is its usage limit ("You’ve hit your usage limit. …",
+// with a typographic or a straight apostrophe).
+func codexLimitMessage(msg string) bool {
+	msg = strings.ReplaceAll(strings.TrimSpace(msg), "’", "'")
+	return strings.HasPrefix(msg, "You've hit your usage limit")
 }
 
 // codexRolloutLine is the part of a rollout line that tells an error event and its kind.
@@ -937,6 +1060,129 @@ func (Codex) AuthFailureIn(path string, exitCode int) string {
 		}
 	}
 	return msg
+}
+
+// codexLimitLine is the part of a rollout line a usage limit shows in: the task_complete event whose error has
+// codex_error_info "usage_limit_exceeded", and the token_count events whose rate_limits tell when each window resets.
+type codexLimitLine struct {
+	Timestamp string `json:"timestamp"`
+	Type      string `json:"type"`
+	Payload   struct {
+		Type string `json:"type"`
+		// An error event (codex's other shape for a failed turn) carries these at the top of its payload.
+		Message        string          `json:"message"`
+		CodexErrorInfo json.RawMessage `json:"codex_error_info"`
+		Error          *struct {
+			Message        string          `json:"message"`
+			CodexErrorInfo json.RawMessage `json:"codex_error_info"`
+		} `json:"error"`
+		RateLimits *struct {
+			LimitID   string            `json:"limit_id"`
+			Primary   *codexLimitWindow `json:"primary"`
+			Secondary *codexLimitWindow `json:"secondary"`
+		} `json:"rate_limits"`
+	} `json:"payload"`
+}
+
+type codexLimitWindow struct {
+	UsedPercent float64 `json:"used_percent"`
+	ResetsAt    int64   `json:"resets_at"`
+}
+
+// UsageLimitIn finds, in a codex session that failed (exitCode not 0), the task_complete event codex writes when it
+// hits its usage limit (codex_error_info "usage_limit_exceeded", codex 0.172). The reset time is the latest resets_at
+// of the full windows (used_percent 100) of the last token_count with limit_id "codex" before it: every full window
+// must clear. A session started with the limit already hit has no such token_count, and the message's "try again at
+// 7:54 PM" (the machine's local time) tells it instead.
+func (Codex) UsageLimitIn(path string, exitCode int) *UsageLimit {
+	if exitCode == 0 {
+		return nil
+	}
+	var (
+		lim    *UsageLimit
+		resets time.Time
+	)
+	for _, line := range readTail(path) {
+		if !strings.Contains(line, "rate_limits") && !strings.Contains(line, "usage_limit_exceeded") {
+			continue
+		}
+		var e codexLimitLine
+		if json.Unmarshal([]byte(line), &e) != nil || e.Type != "event_msg" {
+			continue
+		}
+		at, _ := time.Parse(time.RFC3339Nano, e.Timestamp)
+		switch e.Payload.Type {
+		case "token_count":
+			rl := e.Payload.RateLimits
+			if rl == nil || rl.LimitID != "codex" {
+				continue
+			}
+			resets = time.Time{}
+			for _, w := range []*codexLimitWindow{rl.Primary, rl.Secondary} {
+				if w != nil && w.UsedPercent >= 100 && w.ResetsAt > 0 {
+					if t := time.Unix(w.ResetsAt, 0); t.After(resets) {
+						resets = t
+					}
+				}
+			}
+		case "task_complete", "error":
+			msg, info := e.Payload.Message, e.Payload.CodexErrorInfo
+			if er := e.Payload.Error; er != nil {
+				msg, info = er.Message, er.CodexErrorInfo
+			}
+			if strings.Trim(string(info), `"`) != "usage_limit_exceeded" {
+				continue
+			}
+			if at.IsZero() {
+				at = time.Now()
+			}
+			if msg == "" {
+				msg = "usage_limit_exceeded"
+			}
+			lim = &UsageLimit{Message: msg}
+			switch {
+			case resets.After(at): // a resets_at not after the error is stale (a line a resumed run appended)
+				lim.ResetsAt = resets
+			default:
+				lim.ResetsAt = codexResetsAt(msg, at)
+			}
+			resets = time.Time{}
+		}
+	}
+	return lim
+}
+
+var (
+	codexTryAgain = regexp.MustCompile(`try again at (.+?)\.?\s*$`)
+	codexOrdinal  = regexp.MustCompile(`(\d)(st|nd|rd|th)\b`)
+)
+
+// codexResetsAt reads the reset time from codex's limit message, in the machine's local time as codex writes it:
+// "try again at 7:54 PM" (the next 7:54 PM after at) or, on another day, "try again at Dec 10th, 2026 9:43 AM". Zero
+// when the message tells neither.
+func codexResetsAt(msg string, at time.Time) time.Time {
+	m := codexTryAgain.FindStringSubmatch(strings.TrimSpace(msg))
+	if m == nil {
+		return time.Time{}
+	}
+	when := strings.TrimSpace(codexOrdinal.ReplaceAllString(m[1], "$1"))
+	if t, err := time.ParseInLocation("3:04 PM", when, time.Local); err == nil {
+		return nextClock(at.In(time.Local), t.Hour(), t.Minute())
+	}
+	for _, layout := range []string{"Jan 2, 2006 3:04 PM", "Jan 2 2006 3:04 PM", "Jan 2, 3:04 PM", "Jan 2 3:04 PM"} {
+		t, err := time.ParseInLocation(layout, when, time.Local)
+		if err != nil {
+			continue
+		}
+		if t.Year() == 0 {
+			t = time.Date(at.In(time.Local).Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), 0, 0, time.Local)
+			if t.Before(at) {
+				t = t.AddDate(1, 0, 0)
+			}
+		}
+		return t
+	}
+	return time.Time{}
 }
 
 // NewSessionID is empty: codex names its thread and tells it in thread.started.

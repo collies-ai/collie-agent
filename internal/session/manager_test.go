@@ -987,7 +987,7 @@ func TestClaudeHooksTouchTheIdleFiles(t *testing.T) {
 	if err := json.Unmarshal(b, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"PreToolUse": ActivityFile, "PostToolUse": ActivityFile, "UserPromptSubmit": ActivityFile, "Stop": IdleFile, "Notification": IdleFile}
+	want := map[string]string{"PreToolUse": ActivityFile, "PostToolUse": ActivityFile, "UserPromptSubmit": ActivityFile, "Stop": IdleFile, "StopFailure": IdleFile, "Notification": IdleFile}
 	if len(cfg.Hooks) != len(want)+1 { // + SessionStart, the compact note
 		t.Errorf("hooks = %v", cfg.Hooks)
 	}

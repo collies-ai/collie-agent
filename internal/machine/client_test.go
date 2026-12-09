@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -357,5 +358,57 @@ func TestHeartbeatSendsAgentAuth(t *testing.T) {
 	}
 	if _, ok := bodies[1]["agent_auth"]; ok {
 		t.Errorf("agent_auth sent with no agent checked: %s", bodies[1]["agent_auth"])
+	}
+}
+
+// G289: agent_limits is always in the heartbeat body, [] for none, with resets_at in ISO 8601 UTC (null when unknown).
+func TestHeartbeatSendsAgentLimits(t *testing.T) {
+	var bodies []map[string]json.RawMessage
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]json.RawMessage
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		bodies = append(bodies, b)
+		_, _ = w.Write([]byte(`{"bindings_version": 1}`))
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "tok", "test")
+	at := time.Date(2026, 12, 9, 20, 53, 3, 0, time.UTC)
+	resets := time.Date(2026, 12, 9, 22, 54, 4, 0, time.UTC)
+	limits := []AgentLimit{{Agent: "codex", ResetsAt: &resets, Message: "You've hit your usage limit.", At: at}, {Agent: "claude", At: at}}
+	if _, err := c.Heartbeat(context.Background(), Heartbeat{AgentLimits: limits}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Heartbeat(context.Background(), Heartbeat{}); err != nil {
+		t.Fatal(err)
+	}
+	want := `[{"agent":"codex","resets_at":"2026-12-09T22:54:04Z","message":"You've hit your usage limit.","at":"2026-12-09T20:53:03Z"},{"agent":"claude","resets_at":null,"at":"2026-12-09T20:53:03Z"}]`
+	if got := string(bodies[0]["agent_limits"]); got != want {
+		t.Errorf("agent_limits = %s, want %s", got, want)
+	}
+	if got := string(bodies[1]["agent_limits"]); got != `[]` {
+		t.Errorf("agent_limits with no limit = %s, want []", got)
+	}
+}
+
+// A usage_limit failure carries resets_at in ISO 8601 UTC, and none when the agent did not tell it.
+func TestSessionFinishedSendsTheUsageLimit(t *testing.T) {
+	var failures []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]json.RawMessage
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		failures = append(failures, string(b["failure"]))
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "tok", "test")
+	resets := time.Date(2026, 12, 9, 22, 54, 4, 0, time.UTC)
+	if err := c.SessionFinished(context.Background(), 7, 1, nil, nil, "", &Failure{Kind: "usage_limit", Agent: "codex", Message: "m", ResetsAt: &resets}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SessionFinished(context.Background(), 8, 1, nil, nil, "", &Failure{Kind: "usage_limit", Agent: "claude", Message: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{`{"kind":"usage_limit","agent":"codex","message":"m","resets_at":"2026-12-09T22:54:04Z"}`, `{"kind":"usage_limit","agent":"claude","message":"m"}`}
+	if !slices.Equal(failures, want) {
+		t.Errorf("failures = %q, want %q", failures, want)
 	}
 }

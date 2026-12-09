@@ -118,6 +118,7 @@ type Manager struct {
 	busy       map[int64]time.Time // running sessions kept alive by a background command, since when
 	onRevoked  func(error)
 	onAuth     func(agent, message string)
+	onLimit    func(agent string, limit UsageLimit)
 	isRevoked  bool
 	resumeNote ResumeNote
 	wg         sync.WaitGroup
@@ -137,6 +138,57 @@ func (m *Manager) OnAuthFailure(f func(agent, message string)) {
 	m.mu.Lock()
 	m.onAuth = f
 	m.mu.Unlock()
+}
+
+// OnUsageLimit sets what to call when a session's agent hit its usage limit (its agent name, what it said and when the
+// limit lifts): the runner then reports that agent in the heartbeat's agent_limits until it lifts.
+func (m *Manager) OnUsageLimit(f func(agent string, limit UsageLimit)) {
+	m.mu.Lock()
+	m.onLimit = f
+	m.mu.Unlock()
+}
+
+func (m *Manager) limitHit(agent string, limit UsageLimit) {
+	m.mu.Lock()
+	f := m.onLimit
+	m.mu.Unlock()
+	if f != nil {
+		f(agent, limit)
+	}
+}
+
+// usageLimitOf is the usage limit the session ended on, from the agent's transcript when it keeps one (LimitReader,
+// which knows the reset time) or from its output: nil when it did not hit one.
+func usageLimitOf(a Adapter, dir string, obs Observed, exitCode int) *UsageLimit {
+	if lr, ok := a.(LimitReader); ok {
+		if src, ok := a.(TranscriptSource); ok {
+			if r, err := readMeta(dir); err == nil && r.AgentSession != "" {
+				if path := src.TranscriptPath(r.AgentSession); path != "" {
+					if l := lr.UsageLimitIn(path, exitCode); l != nil {
+						return l
+					}
+				}
+			}
+		}
+	}
+	if obs.UsageLimit != "" {
+		return &UsageLimit{Message: obs.UsageLimit, ResetsAt: codexResetsAt(obs.UsageLimit, time.Now())}
+	}
+	return nil
+}
+
+// limitReason is how a usage limit reads in the log and in the finished event's reason: "codex usage limit reached,
+// resets at 19:54 -03" (with the date when it is not today), or "reset time unknown".
+func limitReason(agent string, l UsageLimit, now time.Time) string {
+	if l.ResetsAt.IsZero() {
+		return agent + " usage limit reached, reset time unknown"
+	}
+	t, n := l.ResetsAt.In(time.Local), now.In(time.Local)
+	layout := "15:04 MST"
+	if t.Year() != n.Year() || t.YearDay() != n.YearDay() {
+		layout = "Jan 2 15:04 MST"
+	}
+	return agent + " usage limit reached, resets at " + t.Format(layout)
 }
 
 func (m *Manager) authFailed(agent, message string) {
@@ -579,6 +631,19 @@ func (m *Manager) run(ctx context.Context, s dispatch.Session, a Adapter, binary
 			m.logf("session %d: %s cannot log in on this machine: %s (run `%s` as the user poimo-agent runs as; collie sends this machine no %s work until it can)",
 				s.ID, s.Agent, msg, loginCommand(s.Agent), s.Agent)
 			m.authFailed(s.Agent, msg)
+		} else if lim := usageLimitOf(a, dir, obs, exitCode); lim != nil {
+			// An agent at its usage limit stopped before its work was done: what it left is no review either.
+			failure = &machine.Failure{Kind: "usage_limit", Agent: s.Agent, Message: lim.Message}
+			if !lim.ResetsAt.IsZero() {
+				at := lim.ResetsAt.UTC()
+				failure.ResetsAt = &at
+			}
+			why := limitReason(s.Agent, *lim, time.Now())
+			if reason == "" {
+				reason = why
+			}
+			m.logf("session %d: %s (collie sends this machine no %s work until then): %s", s.ID, why, s.Agent, lim.Message)
+			m.limitHit(s.Agent, *lim)
 		} else {
 			review = m.readReview(s.ID, dir)
 		}
@@ -907,7 +972,8 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		waitErr  error
 		shutdown bool
 		watch    busyWatch
-		// authLooked is the turn stop whose transcript was last read for a failed login: each stop is read once.
+		// authLooked is the turn stop whose transcript was last read for a failed login or a usage limit: each stop is
+		// read once.
 		authLooked time.Time
 	)
 loop:
@@ -947,11 +1013,16 @@ loop:
 			}
 			// An interactive agent that could not log in stops its turn on the error and would sit there until the
 			// idle timeout: it can do nothing more, so it is ended now.
-			noLogin := ""
+			// One at its usage limit would wait there for the reset (hours, or days for a weekly limit) while its task's
+			// lease lapses: it is ended too, so collie gives the task to another runner at once.
+			noLogin, limited := "", false
 			if stopped := turnStoppedAt(dir); !idle && !stopped.IsZero() && !stopped.Equal(authLooked) {
 				authLooked = stopped
 				noLogin = authFailureOf(a, dir, Observed{}, -1)
-				idle = noLogin != ""
+				if noLogin == "" {
+					limited = usageLimitOf(a, dir, Observed{}, -1) != nil
+				}
+				idle = noLogin != "" || limited
 			}
 			if !idle {
 				continue
@@ -962,6 +1033,8 @@ loop:
 			switch {
 			case noLogin != "":
 				m.logf("session %d: the agent stopped because it cannot log in, ending it", s.ID)
+			case limited:
+				m.logf("session %d: the agent stopped on its usage limit, ending it", s.ID)
 			case done:
 				m.logf("session %d: collie says it has nothing left to do and the agent is idle, ending it", s.ID)
 			case watch.capped:

@@ -227,11 +227,14 @@ func (c *Client) SessionStarted(ctx context.Context, sessionID int64, sessionURL
 const FinishedReasonMax = 1000
 
 // Failure is why a session's agent could not do its job, sent with its finished event. Kind "auth": the agent CLI
-// could not log in (Agent names it), so collie sends that machine none of its work until it can again.
+// could not log in (Agent names it), so collie sends that machine none of its work until it can again. Kind
+// "usage_limit": the agent hit its plan's usage limit, which lifts at ResetsAt (nil when its output does not tell), so
+// collie sends that machine none of its work until then.
 type Failure struct {
-	Kind    string `json:"kind"`
-	Agent   string `json:"agent,omitempty"`
-	Message string `json:"message,omitempty"`
+	Kind     string     `json:"kind"`
+	Agent    string     `json:"agent,omitempty"`
+	Message  string     `json:"message,omitempty"`
+	ResetsAt *time.Time `json:"resets_at,omitempty"`
 }
 
 // SessionFinished reports that the agent process ended, with its exit code and, when known, its usage, the review the

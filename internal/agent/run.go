@@ -163,6 +163,8 @@ type Runner struct {
 	upd      updateState
 	// auth is each agent's login as last seen (a session that could not log in, or a login check).
 	auth authWatch
+	// limits are the agents whose usage limit is in force (a session that hit it), until it lifts.
+	limits limitWatch
 }
 
 // signalRescan asks the inventory loop for a rescan without blocking; one already pending covers this one too.
@@ -390,6 +392,10 @@ func (r *Runner) Loop(ctx context.Context) error {
 	if an, ok := sessions.(AuthFailureNotifier); ok {
 		an.OnAuthFailure(r.authFailed)
 	}
+	// A session whose agent hit its usage limit makes that agent limited in agent_limits until the limit lifts.
+	if ln, ok := sessions.(UsageLimitNotifier); ok {
+		ln.OnUsageLimit(r.limitHit)
+	}
 	// Before taking new work, sessions that keep files on disk resume what the last run left (they are in the first
 	// heartbeat's running sessions) or, without resume, sweep it.
 	if rs, ok := sessions.(interface {
@@ -489,6 +495,7 @@ func (r *Runner) heartbeatLoop(ctx context.Context, bound chan struct{}) error {
 			hb.BusySessions = br.Busy()
 		}
 		hb.AgentAuth = r.auth.snapshot()
+		hb.AgentLimits = r.limits.snapshot(r.now())
 		resp, err := r.API.Heartbeat(ctx, hb)
 		switch {
 		case err == nil:
