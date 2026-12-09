@@ -358,7 +358,7 @@ func TestClaudeSessionRunsInItsWorktreeAndCleansUp(t *testing.T) {
 		}
 	}
 	// The args file has one line per argument line: the prompt (several lines) comes last, right after --settings.
-	if i := strings.Index(joined, filepath.Join(m.Dir, "42", "settings.json")+" You are collie's worker"); i < 0 || !strings.HasSuffix(joined, "</routine-fire-payload>") {
+	if i := strings.Index(joined, filepath.Join(m.Dir, "42", "settings.json")+" You are poimo's worker"); i < 0 || !strings.HasSuffix(joined, "</routine-fire-payload>") {
 		t.Errorf("the prompt is not the session's opening message, last: %q", joined)
 	}
 	if read(t, filepath.Join(out, "claude", "trusted")) != "trusted" {
@@ -667,12 +667,12 @@ func TestCanRun(t *testing.T) {
 
 func TestPromptsPerPurpose(t *testing.T) {
 	cases := map[string]string{
-		"code":        "You are collie's worker for this repo.",
-		"research":    "You are collie's worker for this repo.",
-		"qa-browser":  "You are collie's QA agent",
-		"reviewer":    "You are collie's code reviewer",
-		"coordinator": "You are collie's coordinator for this project",
-		"loop":        "You are running one run of a collie loop",
+		"code":        "You are poimo's worker for this repo.",
+		"research":    "You are poimo's worker for this repo.",
+		"qa-browser":  "You are poimo's QA agent",
+		"reviewer":    "You are poimo's code reviewer",
+		"coordinator": "You are poimo's coordinator for this project",
+		"loop":        "You are running one run of a poimo loop",
 	}
 	for purpose, start := range cases {
 		p := PromptFor(purpose, "", "collie review #230")
@@ -2005,7 +2005,7 @@ func TestACoordinatorSessionRunsHeadlessInAScratchDirWithOnlyCollieMCP(t *testin
 			t.Errorf("claude args carry %q: %q", unwanted, args)
 		}
 	}
-	if !strings.Contains(joined, "-- You are collie's coordinator for this project") ||
+	if !strings.Contains(joined, "-- You are poimo's coordinator for this project") ||
 		!strings.HasSuffix(joined, "<routine-fire-payload> collie coordinate #77 </routine-fire-payload>") {
 		t.Errorf("the coordinator prompt with its job reference is not the last argument: %q", joined)
 	}
@@ -2060,7 +2060,7 @@ func TestACodexCoordinatorIsReadOnlyOutsideAnyRepo(t *testing.T) {
 		t.Errorf("--cd %q, want %s", got, scratch)
 	}
 	joined := strings.Join(args, " ")
-	for _, want := range []string{"--skip-git-repo-check", `approval_policy="never"`, "You are collie's coordinator"} {
+	for _, want := range []string{"--skip-git-repo-check", `approval_policy="never"`, "You are poimo's coordinator"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("codex args lack %q: %q", want, args)
 		}
@@ -2158,7 +2158,7 @@ func TestALoopSessionRunsHeadlessInAScratchDirWithTheLoopPrompt(t *testing.T) {
 			t.Errorf("claude args carry %q: %q", unwanted, args)
 		}
 	}
-	if !strings.Contains(joined, "-- You are running one run of a collie loop") ||
+	if !strings.Contains(joined, "-- You are running one run of a poimo loop") ||
 		!strings.HasSuffix(joined, "<routine-fire-payload> collie loop #88 </routine-fire-payload>") {
 		t.Errorf("the loop prompt with its job reference is not the last argument: %q", joined)
 	}
@@ -2181,7 +2181,7 @@ func TestACodexLoopIsIsolatedAndReadOnly(t *testing.T) {
 		t.Errorf("--cd %q, want the scratch dir", got)
 	}
 	joined := strings.Join(args, " ")
-	for _, want := range []string{"--skip-git-repo-check", "--ignore-user-config", "--disable shell_tool", "You are running one run of a collie loop"} {
+	for _, want := range []string{"--skip-git-repo-check", "--ignore-user-config", "--disable shell_tool", "You are running one run of a poimo loop"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("codex args lack %q: %q", want, args)
 		}
@@ -2238,7 +2238,7 @@ func TestPromptForALoopGoesByItsWorkspace(t *testing.T) {
 		"codebase": "This session runs in a fresh checkout of the loop's codebase on its default branch",
 	} {
 		p := PromptFor("loop", ws, "collie loop #88")
-		if !strings.HasPrefix(p, "You are running one run of a collie loop") || !strings.Contains(p, want) ||
+		if !strings.HasPrefix(p, "You are running one run of a poimo loop") || !strings.Contains(p, want) ||
 			!strings.HasSuffix(p, "<routine-fire-payload>\ncollie loop #88\n</routine-fire-payload>\n") {
 			t.Errorf("loop_workspace %q prompt:\n%s", ws, p)
 		}
@@ -2281,7 +2281,7 @@ func TestACodebaseLoopRunsHeadlessInAWorktreeWithShellAndFiles(t *testing.T) {
 					t.Errorf("claude args carry %q: %q", unwanted, args)
 				}
 			}
-			if !strings.Contains(joined, "-- You are running one run of a collie loop: a recurring job a person set up for this project. This session runs in a fresh checkout") ||
+			if !strings.Contains(joined, "-- You are running one run of a poimo loop: a recurring job a person set up for this project. This session runs in a fresh checkout") ||
 				!strings.HasSuffix(joined, "<routine-fire-payload> collie loop #88 </routine-fire-payload>") {
 				t.Errorf("the codebase loop prompt with its job reference is not the last argument: %q", joined)
 			}
