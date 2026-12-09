@@ -308,6 +308,24 @@ func TestHeartbeatReadsDoneSessionIDs(t *testing.T) {
 	}
 }
 
+// stop_sessions in the heartbeat answer: the sessions collie asks to stop now, each with its task and reason; an
+// older collie sends none, and done_session_ids is still read next to it.
+func TestHeartbeatReadsStopSessions(t *testing.T) {
+	for resp, want := range map[string]string{
+		`{"bindings_version": 3, "done_session_ids": [2321], "stop_sessions": [{"session_id": 2321, "task_id": 2390, "reason": "CI failed on 14c9e34"}]}`: "[{2321 2390 CI failed on 14c9e34}] done [2321]",
+		`{"bindings_version": 3, "stop_sessions": [{"session_id": 0, "reason": "x"}, {"session_id": 5, "task_id": 6}]}`:                                   "[{5 6 }] done []",
+		`{"bindings_version": 3, "stop_sessions": []}`:     "[] done []",
+		`{"bindings_version": 3, "done_session_ids": [7]}`: "[] done [7]", // an older collie
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(resp)) }))
+		got, err := NewClient(srv.URL, "tok", "test").Heartbeat(context.Background(), Heartbeat{})
+		srv.Close()
+		if err != nil || fmt.Sprintf("%v done %v", got.StopSessions, got.DoneSessionIDs) != want {
+			t.Errorf("%s: %+v, %v; want %s", resp, got, err, want)
+		}
+	}
+}
+
 // busy_sessions is always in the heartbeat body: each busy session's id and since, [] for none.
 func TestHeartbeatSendsBusySessions(t *testing.T) {
 	var bodies []map[string]json.RawMessage

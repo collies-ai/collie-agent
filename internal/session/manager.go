@@ -113,9 +113,11 @@ type Manager struct {
 	TranscriptDir   string
 
 	mu         sync.Mutex
-	running    map[int64]bool      // session id → whether it counts against MaxConcurrency
-	done       map[int64]bool      // running sessions collie said have nothing left to do (MarkDone)
-	busy       map[int64]time.Time // running sessions kept alive by a background command, since when
+	running    map[int64]bool        // session id → whether it counts against MaxConcurrency
+	done       map[int64]bool        // running sessions collie said have nothing left to do (MarkDone)
+	stopping   map[int64]string      // running sessions collie asked to stop now, with its reason (Stop)
+	stops      map[int64]chan string // where each running session's execute hears Stop (buffer 1)
+	busy       map[int64]time.Time   // running sessions kept alive by a background command, since when
 	onRevoked  func(error)
 	onAuth     func(agent, message string)
 	onLimit    func(agent string, limit UsageLimit)
@@ -541,6 +543,8 @@ func (m *Manager) launch(id int64, done func(), f func()) {
 			delete(m.running, id)
 			delete(m.done, id)
 			delete(m.busy, id)
+			delete(m.stopping, id)
+			delete(m.stops, id)
 			m.mu.Unlock()
 			if done != nil {
 				done()
@@ -597,8 +601,12 @@ func (m *Manager) run(ctx context.Context, s dispatch.Session, a Adapter, binary
 		<-sent
 	}()
 
-	exitCode, obs, suspend, err := m.execute(ctx, s, a, binary, dir, worktree, resume, emit)
+	exitCode, obs, end, err := m.execute(ctx, s, a, binary, dir, worktree, resume, emit)
+	suspend := end.suspend
 	usage, reason := obs.Usage, obs.MCPUnavailable
+	if end.stopped != "" {
+		reason = "stopped by poimo: " + end.stopped
+	}
 	var ns notStarted
 	switch {
 	case resume != nil && errors.As(err, &ns) && ctx.Err() != nil:
@@ -626,7 +634,12 @@ func (m *Manager) run(ctx context.Context, s dispatch.Session, a Adapter, binary
 			failure *machine.Failure
 		)
 		// An agent that could not log in did no work: what it left is no review, and collie hears why it failed.
-		if msg := authFailureOf(a, dir, obs, exitCode); msg != "" {
+		// A session collie stopped, or whose token died, no longer holds its task: what it wrote is not its review.
+		if end.dropReview {
+			if err := os.Remove(filepath.Join(dir, ReviewFile)); err == nil {
+				m.logf("session %d: its review is not sent: collie no longer holds this session's task", s.ID)
+			}
+		} else if msg := authFailureOf(a, dir, obs, exitCode); msg != "" {
 			failure = &machine.Failure{Kind: "auth", Agent: s.Agent, Message: msg}
 			m.logf("session %d: %s cannot log in on this machine: %s (run `%s` as the user poimo-agent runs as; collie sends this machine no %s work until it can)",
 				s.ID, s.Agent, msg, loginCommand(s.Agent), s.Agent)
@@ -714,12 +727,13 @@ func (m *Manager) reviewHead(ctx context.Context, s dispatch.Session, dir string
 	return commit
 }
 
-// execute prepares the worktree, runs the agent until it exits (or ctx ends, its token dies or it sits idle) and
-// returns its exit code (-1 when it never ran or was killed), the usage its output reported and whether it was stopped
-// by a graceful shutdown with what it needs to be resumed (suspend). An error from before the agent started is a
-// notStarted. A resumed session (resume) runs again in its worktree, on the resume prompt.
-func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, binary, dir, worktree string, resume *worktreeMeta, emit func(string, func(context.Context) error)) (int, Observed, bool, error) {
-	fail := func(err error) (int, Observed, bool, error) { return -1, Observed{}, false, notStarted{err} }
+// execute prepares the worktree, runs the agent until it exits (or ctx ends, its token dies, collie stops it or it sits
+// idle) and returns its exit code (-1 when it never ran or was killed), the usage its output reported and how it
+// ended (ending: suspended by a graceful shutdown with what it needs to be resumed, or stopped at collie's request).
+// An error from before the agent started is a notStarted. A resumed session (resume) runs again in its worktree, on
+// the resume prompt.
+func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, binary, dir, worktree string, resume *worktreeMeta, emit func(string, func(context.Context) error)) (int, Observed, ending, error) {
+	fail := func(err error) (int, Observed, ending, error) { return -1, Observed{}, ending{}, notStarted{err} }
 	var agentSession, prompt, note string
 	prCheckout := false // the worktree is an unvetted PR head: the agent starts without the repo's own configuration
 	payload := payloadText(s.Dispatch)
@@ -968,10 +982,12 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		tick = t.C
 	}
 
+	stopReq := m.stopChan(s.ID)
 	var (
-		waitErr  error
-		shutdown bool
-		watch    busyWatch
+		waitErr   error
+		shutdown  bool
+		tokenGone bool
+		watch     busyWatch
 		// authLooked is the turn stop whose transcript was last read for a failed login or a usage limit: each stop is
 		// read once.
 		authLooked time.Time
@@ -997,6 +1013,13 @@ loop:
 		case err := <-tokenDead:
 			m.logf("session %d: stopping the agent, its token is no longer valid: %v", s.ID, err)
 			m.stop(cmd, waited)
+			waitErr = errors.New("stopped")
+			tokenGone = true
+			break loop
+		case reason := <-stopReq:
+			m.logf("session %d: collie asks to stop it now (%s), stopping the agent", s.ID, reason)
+			m.setBusy(s.ID, time.Time{})
+			m.killNow(ctx, s.ID, cmd, waited)
 			waitErr = errors.New("stopped")
 			break loop
 		case <-tick:
@@ -1027,9 +1050,6 @@ loop:
 			if !idle {
 				continue
 			}
-			// What the agent started outside its process group (a background command, in a session of its own)
-			// outlives it: collect its tree now, before the agent exits and its children reparent.
-			tree := descendantsOf(processTable(ctx), cmd.Process.Pid)
 			switch {
 			case noLogin != "":
 				m.logf("session %d: the agent stopped because it cannot log in, ending it", s.ID)
@@ -1043,11 +1063,7 @@ loop:
 				m.logf("session %d: the agent has been idle for %v, ending it", s.ID, m.idleTimeout())
 			}
 			m.setBusy(s.ID, time.Time{})
-			waitErr = m.end(cmd, tty, spec.ExitInput, waited)
-			if left := alive(pidsOf(tree)); len(left) > 0 {
-				m.logf("session %d: stopping %d process(es) its agent left running: %v", s.ID, len(left), left)
-				stopTree(tree, m.killGrace())
-			}
+			m.withTree(ctx, s.ID, cmd, func() { waitErr = m.end(cmd, tty, spec.ExitInput, waited) })
 			break loop
 		}
 	}
@@ -1062,8 +1078,10 @@ loop:
 	if resume != nil {
 		resumed("") // it ended before showing its link: collie hears of the resume before the end
 	}
+	// A stop collie asked for wins over a shutdown that came at the same time: its task is gone, nothing to resume.
+	stopped := m.stopRequested(s.ID)
 	suspend := false
-	if shutdown && !m.revokedNow() {
+	if shutdown && stopped == "" && !m.revokedNow() {
 		r, err := readMeta(dir)
 		suspend = err == nil && r.resumable() && a.HasTranscript(r.AgentSession)
 	}
@@ -1074,7 +1092,32 @@ loop:
 	if ship.Close(end, m.transcriptFlush()) && end == transcript.Finished {
 		m.drainOutbox(ctx, s.ID) // collie could not take it all in time: it goes on, apart from the session
 	}
-	return exitCode(cmd, waitErr), obs, suspend, nil
+	return exitCode(cmd, waitErr), obs, ending{suspend: suspend, stopped: stopped, dropReview: stopped != "" || tokenGone}, nil
+}
+
+// ending is how execute ended a session besides its exit code: suspended for a resume, stopped at collie's request
+// (its reason), and whether what the agent wrote must not be sent as its review.
+type ending struct {
+	suspend    bool
+	stopped    string
+	dropReview bool
+}
+
+// withTree runs end, which ends the agent, and then stops what the agent started outside its process group (a
+// background command, in a session of its own): that outlives it, so its tree is collected before the agent exits
+// and its children reparent.
+func (m *Manager) withTree(ctx context.Context, id int64, cmd *exec.Cmd, end func()) {
+	tree := descendantsOf(processTable(ctx), cmd.Process.Pid)
+	end()
+	if left := alive(pidsOf(tree)); len(left) > 0 {
+		m.logf("session %d: stopping %d process(es) its agent left running: %v", id, len(left), left)
+		stopTree(tree, m.killGrace())
+	}
+}
+
+// killNow stops the agent at once, mid-turn or not (no exit command is typed), and its whole process tree.
+func (m *Manager) killNow(ctx context.Context, id int64, cmd *exec.Cmd, waited <-chan error) {
+	m.withTree(ctx, id, cmd, func() { m.stop(cmd, waited) })
 }
 
 // shipTranscript starts shipping the session's transcript to collie, when its agent keeps one (TranscriptSource) and
@@ -1373,6 +1416,58 @@ func (m *Manager) MarkDone(sessionID int64) {
 	}
 	m.done[sessionID] = true
 	m.logf("session %d: collie says it has nothing left to do; it ends once its agent is idle", sessionID)
+}
+
+// Stop asks to end a running session now, mid-turn or not, and its whole process tree (the heartbeat's stop_sessions
+// or the cable's session_stop): collie cancelled its task. It is reported finished with exit code -1 and the reason,
+// it is never suspended, and the review it may have written is not sent. A session that is not running here is
+// ignored (collie keeps asking until it hears finished), and asking again changes nothing. It never blocks.
+func (m *Manager) Stop(sessionID int64, reason string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.running[sessionID]; !ok {
+		return
+	}
+	if _, ok := m.stopping[sessionID]; ok {
+		return
+	}
+	if m.stopping == nil {
+		m.stopping = map[int64]string{}
+	}
+	if reason == "" {
+		reason = "its task was cancelled"
+	}
+	m.stopping[sessionID] = reason
+	m.logf("session %d: collie asks to stop it now: %s", sessionID, reason)
+	select {
+	case m.stopChanLocked(sessionID) <- reason:
+	default:
+	}
+}
+
+// stopChan is where a running session hears Stop; a stop asked before the agent started waits in it.
+func (m *Manager) stopChan(id int64) chan string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stopChanLocked(id)
+}
+
+func (m *Manager) stopChanLocked(id int64) chan string {
+	if m.stops == nil {
+		m.stops = map[int64]chan string{}
+	}
+	ch, ok := m.stops[id]
+	if !ok {
+		ch = make(chan string, 1)
+		m.stops[id] = ch
+	}
+	return ch
+}
+
+func (m *Manager) stopRequested(id int64) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stopping[id]
 }
 
 func (m *Manager) isDone(id int64) bool {

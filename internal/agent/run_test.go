@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -92,6 +93,7 @@ type scripted struct {
 	errs []error
 	n    int
 	done []int64 // done_session_ids of every answer
+	stop []machine.SessionStop
 }
 
 func (s *scripted) Heartbeat(context.Context, machine.Heartbeat) (*machine.HeartbeatResponse, error) {
@@ -100,7 +102,7 @@ func (s *scripted) Heartbeat(context.Context, machine.Heartbeat) (*machine.Heart
 	if i < len(s.errs) && s.errs[i] != nil {
 		return nil, s.errs[i]
 	}
-	return &machine.HeartbeatResponse{BindingsVersion: "1", DoneSessionIDs: s.done}, nil
+	return &machine.HeartbeatResponse{BindingsVersion: "1", DoneSessionIDs: s.done, StopSessions: s.stop}, nil
 }
 
 // doneSessions is a dispatch.Sessions that records the sessions collie marked done.
@@ -108,6 +110,37 @@ type doneSessions struct {
 	dispatch.Unsupported
 	mu   sync.Mutex
 	done []int64
+}
+
+// stopSessions is a dispatch.Sessions that records the sessions collie asked to stop.
+type stopSessions struct {
+	dispatch.Unsupported
+	mu      sync.Mutex
+	stopped []string
+}
+
+func (s *stopSessions) Stop(id int64, reason string) {
+	s.mu.Lock()
+	s.stopped = append(s.stopped, fmt.Sprintf("%d %s", id, reason))
+	s.mu.Unlock()
+}
+
+func TestTheHeartbeatPassesStopSessionsOn(t *testing.T) {
+	p := testProfile(t, "")
+	sessions := &stopSessions{}
+	var waits []time.Duration
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	api := &scripted{stop: []machine.SessionStop{{SessionID: 2321, TaskID: 2390, Reason: "CI failed on 14c9e34"}}}
+	r := &Runner{Profile: p, MachineID: "1", API: api, Sessions: sessions, Sleep: fakeSleep(&waits, 1, cancel)}
+	if err := r.Loop(ctx); err != nil {
+		t.Fatalf("Loop = %v", err)
+	}
+	sessions.mu.Lock()
+	defer sessions.mu.Unlock()
+	if len(sessions.stopped) < 1 || sessions.stopped[0] != "2321 CI failed on 14c9e34" {
+		t.Errorf("stopped = %q, want session 2321 with its reason", sessions.stopped)
+	}
 }
 
 func (d *doneSessions) MarkDone(id int64) {

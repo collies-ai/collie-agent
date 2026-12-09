@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -118,12 +119,15 @@ func TestACodexSessionAtItsUsageLimitIsReportedAsAUsageLimitFailure(t *testing.T
 				if api.finished[0] != 1 || api.reviews[0] != nil {
 					t.Errorf("finished exit %d with review %s, want exit 1 and no review", api.finished[0], api.reviews[0])
 				}
-				want := "codex usage limit reached, resets at " + c.want.In(time.Local).Format("15:04")
-				if !strings.HasPrefix(api.reasons[0], want) {
-					t.Errorf("finished reason = %q, want it to start with %q", api.reasons[0], want)
+				// The reset reads as its local clock time, after the date when it is not today ("Dec 10 19:54"): which
+				// one depends on when and where the test runs.
+				prefix, clock := "codex usage limit reached, resets at ", c.want.In(time.Local).Format("15:04")
+				want := regexp.MustCompile(regexp.QuoteMeta(prefix) + `(?:[A-Z][a-z]{2} \d{1,2} )?` + regexp.QuoteMeta(clock) + `\b`)
+				if !want.MatchString(api.reasons[0]) || !strings.HasPrefix(api.reasons[0], prefix) {
+					t.Errorf("finished reason = %q, want %q followed by the reset at %s", api.reasons[0], prefix, clock)
 				}
-				if !strings.Contains(logs.String(), want) {
-					t.Errorf("no log line says %q; log:\n%s", want, logs.String())
+				if !want.MatchString(logs.String()) {
+					t.Errorf("no log line says %q with the reset at %s; log:\n%s", prefix, clock, logs.String())
 				}
 			})
 		}

@@ -93,6 +93,16 @@ type HeartbeatResponse struct {
 	Update *UpdateOffer
 	// DoneSessionIDs are this machine's open sessions collie marked done: nothing left to do, end them once idle.
 	DoneSessionIDs []int64
+	// StopSessions are this machine's open sessions collie asks to stop now, mid-turn or not: their task was
+	// cancelled. collie lists each one until it hears the session finished.
+	StopSessions []SessionStop
+}
+
+// SessionStop is collie asking to stop a session now: the session, its task and why (e.g. "CI failed on 14c9e34").
+type SessionStop struct {
+	SessionID int64  `json:"session_id"`
+	TaskID    int64  `json:"task_id"`
+	Reason    string `json:"reason"`
 }
 
 // VersionString turns a version as collie sends it (a number, a string or null) into a string, "" for none.
@@ -146,11 +156,17 @@ func (c *Client) Heartbeat(ctx context.Context, hb Heartbeat) (*HeartbeatRespons
 		CodebasesVersion json.RawMessage `json:"codebases_version"`
 		Update           *UpdateOffer    `json:"update"`
 		DoneSessionIDs   []int64         `json:"done_session_ids"`
+		StopSessions     []SessionStop   `json:"stop_sessions"`
 	}
 	if err := c.do(ctx, http.MethodPost, "/machine/v1/heartbeat", hb, &raw); err != nil {
 		return nil, err
 	}
 	resp := &HeartbeatResponse{BindingsVersion: VersionString(raw.BindingsVersion), CodebasesVersion: VersionString(raw.CodebasesVersion), DoneSessionIDs: raw.DoneSessionIDs}
+	for _, st := range raw.StopSessions {
+		if st.SessionID > 0 {
+			resp.StopSessions = append(resp.StopSessions, st)
+		}
+	}
 	if raw.Update != nil && raw.Update.ID > 0 && raw.Update.Version != "" {
 		resp.Update = raw.Update
 	}
