@@ -34,9 +34,9 @@ jobs:
       matrix:
         goos: [darwin, linux]
         goarch: [amd64, arm64]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v4
+      - uses: useblacksmith/checkout@v1
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -48,9 +48,9 @@ jobs:
         run: go build -trimpath -o dist/poimo-agent ./cmd/poimo-agent
 
   installer:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v4
+      - uses: useblacksmith/checkout@v1
       - name: shellcheck install.sh and scripts
         run: shellcheck install.sh scripts/*.sh
       - uses: goreleaser/goreleaser-action@v6
@@ -77,9 +77,9 @@ jobs:
   # The release version comes from the commit types (scripts/next-version.sh), so every commit of a PR must be one.
   conventional-commits:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v4
+      - uses: useblacksmith/checkout@v1
         with:
           fetch-depth: 0
       - name: Conventional Commits
