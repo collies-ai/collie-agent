@@ -869,8 +869,14 @@ loop:
 		case <-tick:
 			done := m.isDone(s.ID)
 			idle := m.idle(dir, started, time.Unix(0, lastOutput.Load()), done)
-			if !done && hooksRan(dir) {
+			switch {
+			case done:
+			case hooksRan(dir):
 				idle = watch.idle(ctx, m, s.ID, dir, cmd.Process.Pid)
+			case idle:
+				// No hooks (turned off): the agent counts as stopped since its output went quiet, and a background
+				// command keeps it alive the same way.
+				idle = watch.since(ctx, m, s.ID, latest(started, time.Unix(0, lastOutput.Load())), cmd.Process.Pid)
 			}
 			if !idle {
 				continue
@@ -1095,14 +1101,26 @@ func hooksRan(dir string) bool {
 func (w *busyWatch) idle(ctx context.Context, m *Manager, id int64, dir string, agent int) bool {
 	act, stopped := mtime(filepath.Join(dir, ActivityFile)), mtime(filepath.Join(dir, IdleFile))
 	if stopped.IsZero() || stopped.Before(act) { // working
-		if w.busy {
-			w.busy = false
-			m.setBusy(id, time.Time{})
-			m.logf("session %d: the agent is working again; no longer busy", id)
-		}
-		w.ended = time.Time{}
+		w.working(m, id)
 		return false
 	}
+	return w.since(ctx, m, id, stopped, agent)
+}
+
+// working notes the agent works again: it is no longer busy, and the idle timeout runs from its next stop.
+func (w *busyWatch) working(m *Manager, id int64) {
+	if w.busy {
+		w.busy = false
+		m.setBusy(id, time.Time{})
+		m.logf("session %d: the agent is working again; no longer busy", id)
+	}
+	w.ended = time.Time{}
+}
+
+// since is the idle check of an agent whose turn stopped at stopped: kept alive while a background command of its own
+// runs (up to BusyCap after stopped), idle once the idle timeout passed since stopped or since that command was seen
+// gone, whichever is later.
+func (w *busyWatch) since(ctx context.Context, m *Manager, id int64, stopped time.Time, agent int) bool {
 	if bg := backgroundOf(processTable(ctx), agent); len(bg) > 0 {
 		if time.Since(stopped) >= m.busyCap() {
 			w.capped = true
@@ -1127,6 +1145,13 @@ func (w *busyWatch) idle(ctx context.Context, m *Manager, id int64, dir string, 
 		from = w.ended
 	}
 	return time.Since(from) >= m.idleTimeout()
+}
+
+func latest(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }
 
 func pidsOf(procs []proc) []int {

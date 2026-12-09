@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"context"
 	"log"
 	"os"
 	"path/filepath"
@@ -14,8 +15,13 @@ import (
 )
 
 // busyCLI is fakeCLI whose claude, with FAKE_BG set, starts `sleep $FAKE_BG` in the background in a process group of
-// its own (as Claude Code's run_in_background Bash does) right before its turn stops, and writes its pid to bg.
+// its own (as Claude Code's run_in_background Bash does) right before its turn stops, and writes its pid to bg. With
+// FAKE_NO_HOOKS its hooks never touch the idle files (hooks disabled): poimo-agent only has its output to go by.
 var busyCLI = strings.NewReplacer(
+	`  touch "$sdir/activity"
+  printf 'Remote Control`,
+	`  [ -n "$FAKE_NO_HOOKS" ] || touch "$sdir/activity"
+  printf 'Remote Control`,
 	`    touch "$sdir/idle"
     read -r cmd`,
 	`    if [ -n "$FAKE_BG" ]; then
@@ -26,7 +32,7 @@ var busyCLI = strings.NewReplacer(
       fi
       echo $! > "$out/bg"
     fi
-    touch "$sdir/idle"
+    [ -n "$FAKE_NO_HOOKS" ] || touch "$sdir/idle"
     read -r cmd`,
 ).Replace(fakeCLI)
 
@@ -112,6 +118,8 @@ func TestAnIdleClaudeSessionWithALiveBackgroundCommandIsNotEnded(t *testing.T) {
 	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
 	if took < 4*time.Second {
 		t.Errorf("the session was ended for idleness after %v while its background command (pid %d) still ran; log:\n%s", took.Round(100*time.Millisecond), pid, logs.String())
+	} else if took < 4*time.Second+m.IdleTimeout {
+		t.Errorf("the session ended %v after it started, before the idle timeout passed from when its command exited; log:\n%s", took.Round(100*time.Millisecond), logs.String())
 	}
 	if took > 4*time.Second+m.IdleTimeout+3*time.Second {
 		t.Errorf("the session took %v to end: the idle timeout should run from when the command exited; log:\n%s", took.Round(100*time.Millisecond), logs.String())
@@ -227,5 +235,55 @@ func TestBackgroundOfSkipsTheAgentsOwnGroup(t *testing.T) {
 	}
 	if len(all) != 4 {
 		t.Errorf("descendants = %v, want 11 12 13 14", all)
+	}
+}
+
+// With its hooks off, an interactive agent counts as idle once its output stays quiet for the idle timeout: a
+// background command it started still keeps it alive, and is reported busy, the same as with hooks.
+func TestAnIdleClaudeSessionWithoutHooksAndALiveBackgroundCommandIsNotEnded(t *testing.T) {
+	m, api, repo, out, logs := busyEnv(t)
+	t.Setenv("FAKE_BG", "4")
+	t.Setenv("FAKE_NO_HOOKS", "1")
+	m.IdleTimeout = time.Second
+	m.IdlePoll = 20 * time.Millisecond
+	begin := time.Now()
+	done := make(chan struct{})
+	if err := m.Start(context.Background(), session(2865, "claude", repo, "auto"), func() { close(done) }); err != nil {
+		t.Fatal(err)
+	}
+	pid := bgPid(t, out)
+	waitUntil(t, "the session to be reported busy", func() bool {
+		select {
+		case <-done:
+			return true
+		default:
+		}
+		return len(busyIDs(m)) == 1
+	})
+	select {
+	case <-done:
+		t.Fatalf("the session ended after %v while its background command (pid %d) still ran; log:\n%s", time.Since(begin).Round(100*time.Millisecond), pid, logs.String())
+	default:
+	}
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the session did not end")
+	}
+	took := time.Since(begin)
+	if took < 4*time.Second+m.IdleTimeout {
+		t.Errorf("the session ended %v after it started, before the idle timeout passed from when its command exited; log:\n%s", took.Round(100*time.Millisecond), logs.String())
+	}
+	if got := read(t, filepath.Join(out, "claude", "typed")); got != "/exit" {
+		t.Errorf("typed %q, want /exit", got)
+	}
+	if ids := busyIDs(m); len(ids) != 0 {
+		t.Errorf("busy after it ended: %v", ids)
+	}
+	if _, finished := api.snapshot(); len(finished) != 1 || finished[0] != 0 {
+		t.Errorf("finished = %v, want 0", finished)
+	}
+	if !strings.Contains(logs.String(), "kept alive") {
+		t.Errorf("no log line says the session was kept alive while busy; log:\n%s", logs.String())
 	}
 }
