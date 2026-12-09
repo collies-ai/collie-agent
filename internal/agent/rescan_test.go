@@ -25,7 +25,7 @@ func inventorySleep(ctx context.Context, d time.Duration) error {
 // codebasesCable is a cable that subscribes and hands its codebases_changed callback to the test.
 type codebasesCable struct{ cb chan func(string) }
 
-func (c *codebasesCable) Run(ctx context.Context, onSubscribed func(), _ func(machine.Dispatch), onCodebasesChanged func(string), _ func(), _ func(int64)) error {
+func (c *codebasesCable) Run(ctx context.Context, onSubscribed func(), _ func(machine.Dispatch), onCodebasesChanged func(string), _ func(), _ func(int64), _ func(int64, string)) error {
 	onSubscribed()
 	select {
 	case c.cb <- onCodebasesChanged:

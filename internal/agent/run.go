@@ -71,7 +71,7 @@ type Remote interface {
 
 // Cable is the push channel (internal/cable.Client).
 type Cable interface {
-	Run(ctx context.Context, onSubscribed func(), onDispatch func(machine.Dispatch), onCodebasesChanged func(version string), onUpdateRequested func(), onSessionDone func(sessionID int64)) error
+	Run(ctx context.Context, onSubscribed func(), onDispatch func(machine.Dispatch), onCodebasesChanged func(version string), onUpdateRequested func(), onSessionDone func(sessionID int64), onSessionStop func(sessionID int64, reason string)) error
 }
 
 // DoneMarker is what Sessions implements (session.Manager) to hear that collie says a session has nothing left to do:
@@ -79,6 +79,19 @@ type Cable interface {
 type DoneMarker interface {
 	MarkDone(sessionID int64)
 }
+
+// StopRequester is what Sessions implements (session.Manager) to hear that collie asks to stop a session now, mid-turn
+// or not, because its task was cancelled: the heartbeat's stop_sessions and the cable's session_stop.
+type StopRequester interface {
+	Stop(sessionID int64, reason string)
+}
+
+// session.Manager hears collie's requests: without these a renamed method would silently drop them.
+var (
+	_ StopRequester = (*session.Manager)(nil)
+	_ DoneMarker    = (*session.Manager)(nil)
+	_ BusyReporter  = (*session.Manager)(nil)
+)
 
 // BusyReporter is what Sessions implements (session.Manager) to tell which running sessions are kept alive by a
 // background command their agent started: the heartbeat's busy_sessions, so collie keeps their tasks' leases.
@@ -506,6 +519,9 @@ func (r *Runner) heartbeatLoop(ctx context.Context, bound chan struct{}) error {
 			for _, id := range resp.DoneSessionIDs {
 				r.markDone(id)
 			}
+			for _, st := range resp.StopSessions {
+				r.stopSession(st.SessionID, st.Reason)
+			}
 			r.offerUpdate(ctx, resp.Update)
 			if r.Remote == nil {
 				markBound()
@@ -546,6 +562,14 @@ func (r *Runner) heartbeatLoop(ctx context.Context, bound chan struct{}) error {
 func (r *Runner) markDone(sessionID int64) {
 	if dm, ok := r.Sessions.(DoneMarker); ok {
 		dm.MarkDone(sessionID)
+	}
+}
+
+// stopSession passes collie's "stop this session now" (the cable's session_stop or the heartbeat's stop_sessions) to
+// the sessions, when they can act on it.
+func (r *Runner) stopSession(sessionID int64, reason string) {
+	if sr, ok := r.Sessions.(StopRequester); ok {
+		sr.Stop(sessionID, reason)
 	}
 }
 
@@ -725,7 +749,7 @@ func (r *Runner) connectionLoop(ctx context.Context) error {
 			}, func(version string) { r.codebasesChanged(version, true) }, func() {
 				r.logger().Print("collie asks to update poimo-agent: sending a heartbeat now")
 				r.signalBeat()
-			}, r.markDone)
+			}, r.markDone, r.stopSession)
 			stopCable()
 			if ctx.Err() != nil {
 				return nil
