@@ -80,6 +80,12 @@ type DoneMarker interface {
 	MarkDone(sessionID int64)
 }
 
+// BusyReporter is what Sessions implements (session.Manager) to tell which running sessions are kept alive by a
+// background command their agent started: the heartbeat's busy_sessions, so collie keeps their tasks' leases.
+type BusyReporter interface {
+	Busy() []machine.BusySession
+}
+
 // Runner is `poimo-agent run` for one profile.
 type Runner struct {
 	Profile   config.Profile
@@ -462,6 +468,9 @@ func (r *Runner) heartbeatLoop(ctx context.Context, bound chan struct{}) error {
 		}
 		if r.dispatcher != nil {
 			hb.Running = r.dispatcher.Running()
+		}
+		if br, ok := r.Sessions.(BusyReporter); ok {
+			hb.BusySessions = br.Busy()
 		}
 		resp, err := r.API.Heartbeat(ctx, hb)
 		switch {

@@ -82,6 +82,11 @@ type Manager struct {
 	// gets to exit after its exit command is typed (default 30 seconds) before it is stopped.
 	IdleTimeout time.Duration
 	IdlePoll    time.Duration
+	// BusyCap is how long an interactive agent whose turn stopped is kept alive while a background command it started
+	// still runs (busy: a `sleep`, a test run, a model check). Once its turn has been stopped that long it is ended
+	// anyway and its process tree killed, so a command that never ends (a dev server, tail -f) cannot hold the session
+	// forever. Default 2 hours, the cap collie applies to the lease of a busy session's task.
+	BusyCap time.Duration
 	// DoneQuiet is how long an interactive agent whose hooks never ran must write nothing before a session collie marked
 	// done (MarkDone) is taken for idle. Default 30 seconds.
 	DoneQuiet time.Duration
@@ -108,8 +113,9 @@ type Manager struct {
 	TranscriptDir   string
 
 	mu         sync.Mutex
-	running    map[int64]bool // session id → whether it counts against MaxConcurrency
-	done       map[int64]bool // running sessions collie said have nothing left to do (MarkDone)
+	running    map[int64]bool      // session id → whether it counts against MaxConcurrency
+	done       map[int64]bool      // running sessions collie said have nothing left to do (MarkDone)
+	busy       map[int64]time.Time // running sessions kept alive by a background command, since when
 	onRevoked  func(error)
 	isRevoked  bool
 	resumeNote ResumeNote
@@ -442,6 +448,7 @@ func (m *Manager) launch(id int64, done func(), f func()) {
 			m.mu.Lock()
 			delete(m.running, id)
 			delete(m.done, id)
+			delete(m.busy, id)
 			m.mu.Unlock()
 			if done != nil {
 				done()
@@ -834,6 +841,7 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 	var (
 		waitErr  error
 		shutdown bool
+		watch    busyWatch
 	)
 loop:
 	for {
@@ -860,15 +868,30 @@ loop:
 			break loop
 		case <-tick:
 			done := m.isDone(s.ID)
-			if !m.idle(dir, started, time.Unix(0, lastOutput.Load()), done) {
+			idle := m.idle(dir, started, time.Unix(0, lastOutput.Load()), done)
+			if !done && hooksRan(dir) {
+				idle = watch.idle(ctx, m, s.ID, dir, cmd.Process.Pid)
+			}
+			if !idle {
 				continue
 			}
-			if done {
+			// What the agent started outside its process group (a background command, in a session of its own)
+			// outlives it: collect its tree now, before the agent exits and its children reparent.
+			tree := descendantsOf(processTable(ctx), cmd.Process.Pid)
+			switch {
+			case done:
 				m.logf("session %d: collie says it has nothing left to do and the agent is idle, ending it", s.ID)
-			} else {
+			case watch.capped:
+				m.logf("session %d: the agent's turn stopped %v ago (the busy cap) and its background command still runs, ending it", s.ID, m.busyCap())
+			default:
 				m.logf("session %d: the agent has been idle for %v, ending it", s.ID, m.idleTimeout())
 			}
+			m.setBusy(s.ID, time.Time{})
 			waitErr = m.end(cmd, tty, spec.ExitInput, waited)
+			if left := alive(pidsOf(tree)); len(left) > 0 {
+				m.logf("session %d: stopping %d process(es) its agent left running: %v", s.ID, len(left), left)
+				stopTree(tree, m.killGrace())
+			}
 			break loop
 		}
 	}
@@ -1043,6 +1066,104 @@ func (m *Manager) idle(dir string, started, lastOutput time.Time, done bool) boo
 		timeout = 0
 	}
 	return !idle.IsZero() && !idle.Before(act) && time.Since(idle) >= timeout
+}
+
+func (m *Manager) busyCap() time.Duration {
+	if m.BusyCap > 0 {
+		return m.BusyCap
+	}
+	return 2 * time.Hour
+}
+
+// busyWatch follows one session's background commands between idle polls.
+type busyWatch struct {
+	busy   bool      // a background command ran at the last poll
+	ended  time.Time // when the last one was seen gone: the idle timeout runs from then
+	capped bool      // the session is ended at the busy cap
+}
+
+// hooksRan reports whether the agent's hooks ever touched its idle files.
+func hooksRan(dir string) bool {
+	return !mtime(filepath.Join(dir, ActivityFile)).IsZero() || !mtime(filepath.Join(dir, IdleFile)).IsZero()
+}
+
+// idle is the idle check of an agent whose hooks touch the idle files and that collie did not mark done (a done
+// session is never kept alive: idle() ends it once its turn stops). The agent whose turn stopped is idle when no
+// background command of its own runs and the idle timeout passed since its turn stopped or since its last background
+// command was seen gone, whichever is later. A background command keeps it alive (busy, reported in the heartbeat)
+// until its turn has been stopped for BusyCap.
+func (w *busyWatch) idle(ctx context.Context, m *Manager, id int64, dir string, agent int) bool {
+	act, stopped := mtime(filepath.Join(dir, ActivityFile)), mtime(filepath.Join(dir, IdleFile))
+	if stopped.IsZero() || stopped.Before(act) { // working
+		if w.busy {
+			w.busy = false
+			m.setBusy(id, time.Time{})
+		}
+		w.ended = time.Time{}
+		return false
+	}
+	if bg := backgroundOf(processTable(ctx), agent); len(bg) > 0 {
+		if time.Since(stopped) >= m.busyCap() {
+			w.capped = true
+			return true
+		}
+		if !w.busy {
+			w.busy = true
+			m.setBusy(id, time.Now())
+			m.logf("session %d: the agent's turn stopped but its background command still runs (pid %v); kept alive while it runs, up to %v after the turn stopped",
+				id, pidsOf(bg), m.busyCap())
+		}
+		return false
+	}
+	if w.busy {
+		w.busy = false
+		w.ended = time.Now()
+		m.setBusy(id, time.Time{})
+		m.logf("session %d: its background command ended; it ends if it stays idle for %v", id, m.idleTimeout())
+	}
+	from := stopped
+	if w.ended.After(from) {
+		from = w.ended
+	}
+	return time.Since(from) >= m.idleTimeout()
+}
+
+func pidsOf(procs []proc) []int {
+	out := make([]int, 0, len(procs))
+	for _, p := range procs {
+		out = append(out, p.pid)
+	}
+	return out
+}
+
+// setBusy records that a running session is busy since since, or no longer busy (zero since).
+func (m *Manager) setBusy(id int64, since time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if since.IsZero() {
+		delete(m.busy, id)
+		return
+	}
+	if _, ok := m.running[id]; !ok {
+		return
+	}
+	if m.busy == nil {
+		m.busy = map[int64]time.Time{}
+	}
+	m.busy[id] = since
+}
+
+// Busy returns the running sessions whose agent stopped its turn while a background command it started still runs,
+// with when that was first seen, by session id: the heartbeat's busy_sessions.
+func (m *Manager) Busy() []machine.BusySession {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]machine.BusySession, 0, len(m.busy))
+	for id, since := range m.busy {
+		out = append(out, machine.BusySession{SessionID: id, Since: since})
+	}
+	slices.SortFunc(out, func(a, b machine.BusySession) int { return int(a.SessionID - b.SessionID) })
+	return out
 }
 
 func (m *Manager) doneQuiet() time.Duration {
@@ -1221,12 +1342,16 @@ func typeKeys(tty *os.File, keys []string, settle, gap time.Duration) {
 	}
 }
 
+func (m *Manager) killGrace() time.Duration {
+	if m.KillGrace > 0 {
+		return m.KillGrace
+	}
+	return 10 * time.Second
+}
+
 // stop sends the agent's process group SIGTERM, then SIGKILL after KillGrace, and waits for it.
 func (m *Manager) stop(cmd *exec.Cmd, waited <-chan error) {
-	grace := m.KillGrace
-	if grace <= 0 {
-		grace = 10 * time.Second
-	}
+	grace := m.killGrace()
 	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
 	select {
 	case <-waited:

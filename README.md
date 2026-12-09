@@ -314,10 +314,21 @@ instead.
     key; if `claude --remote-control` asks you to enable Remote Control, run it once yourself and accept. An
     interactive session does not exit on its own: hooks mark when it works and when it waits, and once it has waited
     15 minutes with nothing to do poimo-agent types `/exit` (then stops it if it has not exited 30 seconds later).
+    A session whose agent stopped its turn while a background command it started still runs (a Bash
+    `run_in_background`: a test run, a model check, a `sleep` it waits on) is busy, not idle: poimo-agent sees the
+    agent's descendant processes that left its process group (Claude Code runs a background command in a session of
+    its own; its foreground tools and stdio MCP servers stay in its group), logs that it keeps the session alive,
+    and lists it in the heartbeat's `busy_sessions` so collie keeps the lease of the task it holds. Once the command
+    exits, the 15 minutes start again from then. A command that never ends (`bin/dev`, `tail -f`) does not hold the
+    session forever: once the agent's turn has been stopped for 2 hours (the busy cap, counted from its last turn
+    activity, not from when the command started), the session is ended anyway, its whole process tree is killed and
+    it is no longer reported busy. A command that daemonizes (double fork) leaves the agent's tree and is not seen;
+    the worktree's process sweep still stops it when the session is cleaned up.
     When collie says the session has nothing left to do (its work_goal session was told `finished`, or its one task
     or run closed), over the cable (`{"type":"session_done","session_id":…}`) or in a heartbeat answer
     (`done_session_ids`), poimo-agent does not wait the 15 minutes: it types `/exit` as soon as the agent stops, so
-    the machine's slot frees right away. An agent still working then, or working again (you typed into it over
+    the machine's slot frees right away. Busy never overrides done: background commands still running are killed
+    with the agent's process tree. An agent still working then, or working again (you typed into it over
     Remote Control), is left alone until it stops again; without its hooks it counts as stopped after 30 seconds
     with no output. Headless sessions (Codex, the coordinator, loops) exit on their own and are not affected.
     Claude reports its own usage to collie;
@@ -549,8 +560,10 @@ poimo-agent talks to collie over HTTPS:
   `POST /oauth/token` with `grant_type=urn:ietf:params:oauth:grant-type:device_code` until collie answers
   `{machine_id, machine_token}`. It waits `interval` seconds between polls and 5 more after every `slow_down`.
 - `POST /machine/v1/heartbeat` with `Authorization: Bearer <machine_token>` and
-  `{version, os, max_concurrency, agents, running, roots_count, self_update: {supported, reason}}` every 30 seconds (backing off up to 5 minutes on
-  errors). `roots_count` is the number of root folders configured, always sent (0 when there are none), so collie can
+  `{version, os, max_concurrency, agents, running, busy_sessions, roots_count, self_update: {supported, reason}}` every 30 seconds (backing off up to 5 minutes on
+  errors). `busy_sessions` (`[{session_id, since}]`, always sent, `[]` for none) lists the running sessions whose agent
+  stopped its turn while a background command it started still runs, since when poimo-agent first saw it; a session
+  leaves it when the command ends, when it reaches the 2-hour busy cap or when it ends. `roots_count` is the number of root folders configured, always sent (0 when there are none), so collie can
   tell a machine with no roots from one whose roots hold no matching repo. A 401 means the machine was revoked or its
   token is invalid. collie answers `{bindings_version, codebases_version, update, done_session_ids}`, where `update` is
   `{id, version}` while its owner's update request is in progress (null otherwise) and `done_session_ids` lists the
