@@ -333,6 +333,9 @@ instead.
     with the agent's process tree. An agent still working then, or working again (you typed into it over
     Remote Control), is left alone until it stops again; without its hooks it counts as stopped after 30 seconds
     with no output. Headless sessions (Codex, the coordinator, loops) exit on their own and are not affected.
+    A session whose agent cannot log in (Claude Code writes `authentication_failed` in its transcript when its
+    OAuth session expired and could not be refreshed, or when it is not logged in) is ended as soon as its turn
+    stops, not 15 minutes later, and reported as an auth failure (see **Agent logins**).
     Claude reports its own usage to collie;
   - **Codex** runs headless (`codex exec --json`), and the token usage of its turns goes to collie with the session's
     end;
@@ -554,6 +557,31 @@ The next release is signed, and the macOS smoke test checks it (`codesign --veri
 A machine that granted Full Disk Access to an ad-hoc signed poimo-agent has to grant it once more after the first
 signed update; from then on it holds across updates.
 
+### Agent logins
+
+A session whose agent CLI cannot log in does no work, so poimo-agent tells collie instead of reporting what it left:
+codex failing a turn on a token it could not refresh (its rollout's error event with `codex_error_info`
+`unauthorized`, or its `--json` error "Your access token could not be refreshed…"), and Claude Code's
+`authentication_failed` transcript entry. The session's `finished` event carries
+`failure: {kind: "auth", agent, message}` (with the agent's exit code, as for any session) instead of a review, and
+the log says which agent needs a login and the command to run (`codex login`, `claude auth login`), as the user
+poimo-agent runs as. collie then sends that machine none of that agent's work until it can log in again.
+
+poimo-agent re-checks each agent's login with the CLI's own status command, which makes no model call and spends no
+tokens (`claude auth status`, `codex login status`, 20-second timeout): every 3 minutes while the agent is failed,
+every 30 minutes otherwise, apart from the heartbeat, so a hung CLI never holds it. A check that fails marks the
+agent failed with no session run. The heartbeat's `agent_auth` reports the result. Neither check alone proves a failed
+login works again, so:
+
+- **claude** is back after 2 ok checks in a row (the first check after a failed refresh still answers logged in);
+- **codex** is back when `codex login status` answers logged in **and** codex stored a login after the failure
+  (`$CODEX_HOME/auth.json`, `~/.codex/auth.json` by default, is newer): `codex login status` never refreshes, so an
+  expired login still answers logged in. A `codex login` done outside poimo-agent clears it on the next check; with
+  keyring storage there is no file, and a person clears it in collie's Settings → Machines.
+
+poimo-agent never reads, logs or sends the agents' tokens: it only keeps the status commands' exit code and, when the
+login failed, their first line.
+
 ## Protocol
 
 poimo-agent talks to collie over HTTPS:
@@ -562,10 +590,13 @@ poimo-agent talks to collie over HTTPS:
   `POST /oauth/token` with `grant_type=urn:ietf:params:oauth:grant-type:device_code` until collie answers
   `{machine_id, machine_token}`. It waits `interval` seconds between polls and 5 more after every `slow_down`.
 - `POST /machine/v1/heartbeat` with `Authorization: Bearer <machine_token>` and
-  `{version, os, max_concurrency, agents, running, busy_sessions, roots_count, self_update: {supported, reason}}` every 30 seconds (backing off up to 5 minutes on
+  `{version, os, max_concurrency, agents, running, busy_sessions, agent_auth, roots_count, self_update: {supported, reason}}` every 30 seconds (backing off up to 5 minutes on
   errors). `busy_sessions` (`[{session_id, since}]`, always sent, `[]` for none) lists the running sessions whose agent
   stopped its turn while a background command it started still runs, since when poimo-agent first saw it; a session
-  leaves it when the command ends, when it reaches the 2-hour busy cap or when it ends. `roots_count` is the number of root folders configured, always sent (0 when there are none), so collie can
+  leaves it when the command ends, when it reaches the 2-hour busy cap or when it ends. `agent_auth`
+  (`[{agent, status: "ok"|"failed", message, at}]`, left out until an agent's login is known) is each agent CLI's
+  login as poimo-agent last saw it (see **Agent logins**); `at` is when, for failed the latest sign of the failure.
+  `roots_count` is the number of root folders configured, always sent (0 when there are none), so collie can
   tell a machine with no roots from one whose roots hold no matching repo. A 401 means the machine was revoked or its
   token is invalid. collie answers `{bindings_version, codebases_version, update, done_session_ids}`, where `update` is
   `{id, version}` while its owner's update request is in progress (null otherwise) and `done_session_ids` lists the
@@ -583,7 +614,8 @@ poimo-agent talks to collie over HTTPS:
 - `POST /machine/v1/sessions/:id/token` (renew; 409 means the session is gone),
   `POST /machine/v1/sessions/:id/token/reissue` (a new token for a session resumed after a restart; 409 when collie no
   longer holds it) and `POST /machine/v1/sessions/:id/events` (`started` with the session URL, `finished` with the exit
-  code and, when poimo-agent knows why the session failed, a `reason`, `suspended`, `resumed` with the session URL, `resume_failed` with the reason).
+  code and, when poimo-agent knows why the session failed, a `reason` and a `failure: {kind: "auth", agent, message}`
+  when its agent could not log in, `suspended`, `resumed` with the session URL, `resume_failed` with the reason).
 - `POST /machine/v1/sessions/:id/transcript {seq, events}`: a batch of a session's transcript (see **Transcripts**).
   collie answers `{acked_seq}`; a `seq` it already holds is not stored again; 409 `{acked_seq}` means a batch is
   missing (resend from `acked_seq + 1`); 410 means the session takes no more transcript; 404 is another machine's

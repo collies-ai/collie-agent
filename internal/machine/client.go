@@ -38,6 +38,19 @@ type Heartbeat struct {
 	// BusySessions are the running sessions whose agent stopped its turn while a background command it started still
 	// runs: collie keeps the lease of the task each holds alive (up to its cap). Always sent, [] for none.
 	BusySessions []BusySession `json:"busy_sessions"`
+	// AgentAuth is each agent CLI's login state as poimo-agent last saw it (a session that could not log in, or a
+	// login check): collie offers no work an agent with status failed would run until it reports ok again. Omitted
+	// until an agent was checked.
+	AgentAuth []AgentAuth `json:"agent_auth,omitempty"`
+}
+
+// AgentAuth is whether an agent CLI can log in on this machine: status ok or failed, at when that was last seen
+// (for failed, the latest evidence of the failure), and for failed what the agent said.
+type AgentAuth struct {
+	Agent   string    `json:"agent"`
+	Status  string    `json:"status"`
+	Message string    `json:"message,omitempty"`
+	At      time.Time `json:"at"`
 }
 
 // BusySession is a session kept alive by a background command, since when it was first seen.

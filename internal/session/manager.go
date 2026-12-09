@@ -40,7 +40,7 @@ type API interface {
 	RenewSessionToken(ctx context.Context, sessionID int64) (time.Time, error)
 	SessionStarted(ctx context.Context, sessionID int64, sessionURL string) error
 	// reason says why the session failed when poimo-agent knows (collie's MCP was not available in it), or "".
-	SessionFinished(ctx context.Context, sessionID int64, exitCode int, usage *machine.Usage, review json.RawMessage, reason string) error
+	SessionFinished(ctx context.Context, sessionID int64, exitCode int, usage *machine.Usage, review json.RawMessage, reason string, failure *machine.Failure) error
 	// Resuming after a restart: a new token for a session collie still holds, and the suspend/resume events.
 	ReissueSessionToken(ctx context.Context, sessionID int64) (*machine.Reissued, error)
 	SessionSuspended(ctx context.Context, sessionID int64) error
@@ -117,6 +117,7 @@ type Manager struct {
 	done       map[int64]bool      // running sessions collie said have nothing left to do (MarkDone)
 	busy       map[int64]time.Time // running sessions kept alive by a background command, since when
 	onRevoked  func(error)
+	onAuth     func(agent, message string)
 	isRevoked  bool
 	resumeNote ResumeNote
 	wg         sync.WaitGroup
@@ -128,6 +129,45 @@ func (m *Manager) OnRevoked(f func(error)) {
 	m.mu.Lock()
 	m.onRevoked = f
 	m.mu.Unlock()
+}
+
+// OnAuthFailure sets what to call when a session's agent could not log in (its agent name and what it said): the
+// runner then reports that agent failed in the heartbeat's agent_auth and checks its login on the fast beat.
+func (m *Manager) OnAuthFailure(f func(agent, message string)) {
+	m.mu.Lock()
+	m.onAuth = f
+	m.mu.Unlock()
+}
+
+func (m *Manager) authFailed(agent, message string) {
+	m.mu.Lock()
+	f := m.onAuth
+	m.mu.Unlock()
+	if f != nil {
+		f(agent, message)
+	}
+}
+
+// authFailureOf is what the agent said when the session ended on a failed login, from its output (obs) or, for an
+// agent that keeps a transcript, from that: "" when it did not.
+func authFailureOf(a Adapter, dir string, obs Observed, exitCode int) string {
+	if obs.AuthFailure != "" {
+		return obs.AuthFailure
+	}
+	ar, ok := a.(AuthReader)
+	src, sok := a.(TranscriptSource)
+	if !ok || !sok {
+		return ""
+	}
+	r, err := readMeta(dir)
+	if err != nil || r.AgentSession == "" {
+		return ""
+	}
+	path := src.TranscriptPath(r.AgentSession)
+	if path == "" {
+		return ""
+	}
+	return ar.AuthFailureIn(path, exitCode)
 }
 
 func (m *Manager) revoked(err error) {
@@ -409,7 +449,7 @@ func (m *Manager) Start(ctx context.Context, s dispatch.Session, done func()) er
 		m.wg.Add(1)
 		go func() {
 			defer m.wg.Done()
-			m.report(ctx, s.ID, "finished", func(c context.Context) error { return m.API.SessionFinished(c, s.ID, -1, nil, nil, "") })
+			m.report(ctx, s.ID, "finished", func(c context.Context) error { return m.API.SessionFinished(c, s.ID, -1, nil, nil, "", nil) })
 		}()
 	}
 	return err
@@ -529,14 +569,39 @@ func (m *Manager) run(ctx context.Context, s dispatch.Session, a Adapter, binary
 		if err != nil {
 			m.logf("session %d: %v", s.ID, err)
 		}
-		review := m.readReview(s.ID, dir)
-		emit("finished", func(c context.Context) error { return m.API.SessionFinished(c, s.ID, exitCode, usage, review, reason) })
+		var (
+			review  json.RawMessage
+			failure *machine.Failure
+		)
+		// An agent that could not log in did no work: what it left is no review, and collie hears why it failed.
+		if msg := authFailureOf(a, dir, obs, exitCode); msg != "" {
+			failure = &machine.Failure{Kind: "auth", Agent: s.Agent, Message: msg}
+			m.logf("session %d: %s cannot log in on this machine: %s (run `%s` as the user poimo-agent runs as; collie sends this machine no %s work until it can)",
+				s.ID, s.Agent, msg, loginCommand(s.Agent), s.Agent)
+			m.authFailed(s.Agent, msg)
+		} else {
+			review = m.readReview(s.ID, dir)
+		}
+		emit("finished", func(c context.Context) error {
+			return m.API.SessionFinished(c, s.ID, exitCode, usage, review, reason, failure)
+		})
 		if reason != "" {
 			m.logf("session %d finished with exit code %d: %s", s.ID, exitCode, reason)
 		} else {
 			m.logf("session %d finished with exit code %d", s.ID, exitCode)
 		}
 	}
+}
+
+// loginCommand is how a person logs the agent's CLI in again.
+func loginCommand(agent string) string {
+	switch agent {
+	case "claude":
+		return "claude auth login"
+	case "codex":
+		return "codex login"
+	}
+	return agent + " login"
 }
 
 // cleanup removes a session's worktree, branch and directory.
@@ -842,6 +907,8 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		waitErr  error
 		shutdown bool
 		watch    busyWatch
+		// authLooked is the turn stop whose transcript was last read for a failed login: each stop is read once.
+		authLooked time.Time
 	)
 loop:
 	for {
@@ -878,6 +945,14 @@ loop:
 				// command keeps it alive the same way.
 				idle = watch.since(ctx, m, s.ID, latest(started, time.Unix(0, lastOutput.Load())), cmd.Process.Pid)
 			}
+			// An interactive agent that could not log in stops its turn on the error and would sit there until the
+			// idle timeout: it can do nothing more, so it is ended now.
+			noLogin := ""
+			if stopped := turnStoppedAt(dir); !idle && !stopped.IsZero() && !stopped.Equal(authLooked) {
+				authLooked = stopped
+				noLogin = authFailureOf(a, dir, Observed{}, -1)
+				idle = noLogin != ""
+			}
 			if !idle {
 				continue
 			}
@@ -885,6 +960,8 @@ loop:
 			// outlives it: collect its tree now, before the agent exits and its children reparent.
 			tree := descendantsOf(processTable(ctx), cmd.Process.Pid)
 			switch {
+			case noLogin != "":
+				m.logf("session %d: the agent stopped because it cannot log in, ending it", s.ID)
 			case done:
 				m.logf("session %d: collie says it has nothing left to do and the agent is idle, ending it", s.ID)
 			case watch.capped:
@@ -1089,6 +1166,15 @@ type busyWatch struct {
 }
 
 // hooksRan reports whether the agent's hooks ever touched its idle files.
+// turnStoppedAt is when the agent's turn stopped (its idle file), or zero while it works or its hooks never ran.
+func turnStoppedAt(dir string) time.Time {
+	act, stopped := mtime(filepath.Join(dir, ActivityFile)), mtime(filepath.Join(dir, IdleFile))
+	if stopped.IsZero() || stopped.Before(act) {
+		return time.Time{}
+	}
+	return stopped
+}
+
 func hooksRan(dir string) bool {
 	return !mtime(filepath.Join(dir, ActivityFile)).IsZero() || !mtime(filepath.Join(dir, IdleFile)).IsZero()
 }
