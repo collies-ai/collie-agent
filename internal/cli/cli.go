@@ -417,6 +417,7 @@ func (a *App) run(p config.Profile, args []string) int {
 		return discovery.DiscoverAll(a.Home, sources, roots)
 	}
 	r.ReloadSettings = p.LoadSettings
+	r.CheckLogin = discovery.CheckLogin
 	if exe != "" {
 		r.Updater = a.updater(exe)
 	} else {

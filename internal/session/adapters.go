@@ -144,6 +144,39 @@ type Observed struct {
 	MCPUnavailable string
 	// Thread is the agent's own session id when its output tells it (codex's thread.started).
 	Thread string
+	// AuthFailure is what the agent said when its output tells it could not log in (codex's turn failing on a token it
+	// could not refresh): the session is reported as an auth failure, not as work that went wrong.
+	AuthFailure string
+}
+
+// AuthReader is an Adapter that can tell, from the transcript it keeps (TranscriptSource), that its session ended on a
+// failed login. AuthFailureIn returns the agent's message, or "" when the transcript shows none; exitCode is how the
+// agent exited (-1 while it runs).
+type AuthReader interface {
+	AuthFailureIn(transcript string, exitCode int) string
+}
+
+// authTail is how much of the end of a transcript AuthFailureIn reads: a login failure is the last thing the agent did.
+const authTail = 256 * 1024
+
+// readTail returns the complete lines of the last authTail bytes of the file at path.
+func readTail(path string) []string {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var off int64
+	if st, err := f.Stat(); err == nil && st.Size() > authTail {
+		off = st.Size() - authTail
+	}
+	b := make([]byte, authTail)
+	n, _ := f.ReadAt(b, off)
+	lines := strings.Split(string(b[:n]), "\n")
+	if off > 0 && len(lines) > 0 {
+		lines = lines[1:] // cut in the middle
+	}
+	return lines
 }
 
 // Adapters are the agents poimo-agent can run, by the name collie uses in bindings.
@@ -593,6 +626,46 @@ func claudeMCPUnavailable(line string) string {
 	return ""
 }
 
+// claudeEntry is the part of a Claude Code transcript line that tells an API error: Claude Code writes a synthetic
+// assistant entry with isApiErrorMessage and error "authentication_failed" when it cannot log in (an expired OAuth
+// session it could not refresh, or no login at all).
+type claudeEntry struct {
+	Type              string `json:"type"`
+	IsAPIErrorMessage bool   `json:"isApiErrorMessage"`
+	Error             string `json:"error"`
+	Message           struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	} `json:"message"`
+}
+
+// AuthFailureIn says whether the session's last assistant entry is Claude Code failing to log in, with its text.
+func (Claude) AuthFailureIn(path string, _ int) string {
+	msg := ""
+	for _, line := range readTail(path) {
+		if !strings.Contains(line, `"assistant"`) {
+			continue
+		}
+		var e claudeEntry
+		if json.Unmarshal([]byte(line), &e) != nil || e.Type != "assistant" {
+			continue
+		}
+		msg = ""
+		if e.IsAPIErrorMessage && e.Error == "authentication_failed" {
+			msg = "authentication_failed"
+			for _, c := range e.Message.Content {
+				if c.Type == "text" && strings.TrimSpace(c.Text) != "" {
+					msg = strings.TrimSpace(c.Text)
+					break
+				}
+			}
+		}
+	}
+	return msg
+}
+
 // mainModel is the model of a result event's modelUsage that wrote the most output: a session also uses a small model
 // for housekeeping, which is not the one it ran on.
 func mainModel(models map[string]json.RawMessage) string {
@@ -776,7 +849,11 @@ func (Codex) Command(l Launch) (Command, error) {
 type codexEvent struct {
 	Type     string `json:"type"`
 	ThreadID string `json:"thread_id"`
-	Usage    *struct {
+	Message  string `json:"message"`
+	Error    *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+	Usage *struct {
 		InputTokens       int64 `json:"input_tokens"`
 		CachedInputTokens int64 `json:"cached_input_tokens"`
 		OutputTokens      int64 `json:"output_tokens"`
@@ -798,6 +875,16 @@ func (Codex) Observe(line string, o *Observed) {
 		o.Thread = e.ThreadID
 		return
 	}
+	if e.Type == "error" || e.Type == "turn.failed" {
+		msg := e.Message
+		if e.Error != nil {
+			msg = e.Error.Message
+		}
+		if codexAuthMessage(msg) && o.AuthFailure == "" {
+			o.AuthFailure = msg
+		}
+		return
+	}
 	if e.Type != "turn.completed" || e.Usage == nil {
 		return
 	}
@@ -808,6 +895,48 @@ func (Codex) Observe(line string, o *Observed) {
 	o.Usage.InputTokens += e.Usage.InputTokens - e.Usage.CachedInputTokens
 	o.Usage.CacheReadInputTokens += e.Usage.CachedInputTokens
 	o.Usage.OutputTokens += e.Usage.OutputTokens
+}
+
+// codexAuthMessage says whether an error message of codex is its login failing: every message codex gives when it
+// cannot refresh its token (expired, reused or revoked refresh token, another account) starts the same way. The
+// rollout's codex_error_info is the sure sign (AuthFailureIn); --json output carries only the message.
+func codexAuthMessage(msg string) bool {
+	return strings.HasPrefix(strings.TrimSpace(msg), "Your access token could not be refreshed")
+}
+
+// codexRolloutLine is the part of a rollout line that tells an error event and its kind.
+type codexRolloutLine struct {
+	Type    string `json:"type"`
+	Payload struct {
+		Type           string          `json:"type"`
+		Message        string          `json:"message"`
+		CodexErrorInfo json.RawMessage `json:"codex_error_info"`
+	} `json:"payload"`
+}
+
+// AuthFailureIn finds, in a codex session that failed (exitCode not 0), the error event codex writes when it cannot
+// log in: codex_error_info "unauthorized" (a refresh token that expired, was reused or revoked).
+func (Codex) AuthFailureIn(path string, exitCode int) string {
+	if exitCode == 0 {
+		return ""
+	}
+	msg := ""
+	for _, line := range readTail(path) {
+		if !strings.Contains(line, "unauthorized") {
+			continue
+		}
+		var e codexRolloutLine
+		if json.Unmarshal([]byte(line), &e) != nil || e.Type != "event_msg" || e.Payload.Type != "error" {
+			continue
+		}
+		if strings.Trim(string(e.Payload.CodexErrorInfo), `"`) == "unauthorized" {
+			msg = e.Payload.Message
+			if msg == "" {
+				msg = "unauthorized"
+			}
+		}
+	}
+	return msg
 }
 
 // NewSessionID is empty: codex names its thread and tells it in thread.started.

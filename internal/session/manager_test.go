@@ -36,6 +36,7 @@ type fakeAPI struct {
 	usage     []*machine.Usage
 	reviews   []json.RawMessage
 	reasons   []string // reason of each finished event
+	failures  []*machine.Failure
 	// resuming
 	reissued     []int64
 	reissueErr   error
@@ -98,7 +99,7 @@ func (f *fakeAPI) SessionStarted(_ context.Context, _ int64, url string) error {
 	return nil
 }
 
-func (f *fakeAPI) SessionFinished(_ context.Context, _ int64, code int, usage *machine.Usage, review json.RawMessage, reason string) error {
+func (f *fakeAPI) SessionFinished(_ context.Context, _ int64, code int, usage *machine.Usage, review json.RawMessage, reason string, failure *machine.Failure) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(f.finishErr) > 0 {
@@ -110,6 +111,7 @@ func (f *fakeAPI) SessionFinished(_ context.Context, _ int64, code int, usage *m
 	f.usage = append(f.usage, usage)
 	f.reviews = append(f.reviews, review)
 	f.reasons = append(f.reasons, reason)
+	f.failures = append(f.failures, failure)
 	return nil
 }
 
@@ -200,6 +202,23 @@ else
     if [ "$prev" = "-o" ]; then outfile="$a"; fi
     prev="$a"
   done
+  # FAKE_AUTH: codex cannot refresh its login, as codex 0.1xx fails a turn (G286): the -o file stays empty, the rollout
+  # gets an error event with codex_error_info unauthorized (FAKE_AUTH=stdout: only its --json output tells), exit 1.
+  if [ -n "$FAKE_AUTH" ]; then
+    msg="Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again."
+    if [ -n "$outfile" ]; then : > "$outfile"; fi
+    r="$CODEX_HOME/sessions/2026/12/09/rollout-2026-12-09T13-21-00-t1.jsonl"
+    mkdir -p "$(dirname "$r")"
+    echo '{"timestamp":"2026-12-09T16:21:00.000Z","type":"session_meta","payload":{"id":"t1","cwd":"'"$PWD"'"}}' > "$r"
+    if [ "$FAKE_AUTH" != stdout ]; then
+      echo '{"timestamp":"2026-12-09T16:21:03.000Z","type":"event_msg","payload":{"type":"error","message":"'"$msg"'","codex_error_info":"unauthorized"}}' >> "$r"
+    fi
+    echo '{"type":"thread.started","thread_id":"t1"}'
+    echo '{"type":"turn.started"}'
+    echo '{"type":"error","message":"'"$msg"'"}'
+    echo '{"type":"turn.failed","error":{"message":"'"$msg"'"}}'
+    exit 1
+  fi
   if [ -n "$FAKE_REVIEW" ] && [ -n "$outfile" ]; then printf '%s' "$FAKE_REVIEW" > "$outfile"; fi
   # What a real codex would expose: the MCP servers of $CODEX_HOME/config.toml (unless --ignore-user-config) plus those
   # set with -c mcp_servers.<name>.*, and its shell (unless --disable shell_tool).

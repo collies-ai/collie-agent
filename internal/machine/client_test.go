@@ -134,10 +134,10 @@ func TestSessionFinishedSendsTheReview(t *testing.T) {
 	defer srv.Close()
 	c := NewClient(srv.URL, "tok", "test")
 	review := json.RawMessage(`{"verdict":"approve","summary":"ok","reason":"","findings":[]}`)
-	if err := c.SessionFinished(context.Background(), 7, 0, nil, review, ""); err != nil {
+	if err := c.SessionFinished(context.Background(), 7, 0, nil, review, "", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.SessionFinished(context.Background(), 8, 0, nil, nil, ""); err != nil {
+	if err := c.SessionFinished(context.Background(), 8, 0, nil, nil, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if string(bodies[0]["review"]) != string(review) {
@@ -161,13 +161,13 @@ func TestSessionFinishedSendsTheReason(t *testing.T) {
 	defer srv.Close()
 	c := NewClient(srv.URL, "tok", "test")
 	reason := "collie MCP unavailable in the session: needs auth"
-	if err := c.SessionFinished(context.Background(), 7, 143, nil, nil, reason); err != nil {
+	if err := c.SessionFinished(context.Background(), 7, 143, nil, nil, reason, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.SessionFinished(context.Background(), 8, 0, nil, nil, ""); err != nil {
+	if err := c.SessionFinished(context.Background(), 8, 0, nil, nil, "", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.SessionFinished(context.Background(), 9, 1, nil, nil, strings.Repeat("x", FinishedReasonMax+50)); err != nil {
+	if err := c.SessionFinished(context.Background(), 9, 1, nil, nil, strings.Repeat("x", FinishedReasonMax+50), nil); err != nil {
 		t.Fatal(err)
 	}
 	if bodies[0]["event"] != "finished" || bodies[0]["reason"] != reason {
@@ -178,6 +178,37 @@ func TestSessionFinishedSendsTheReason(t *testing.T) {
 	}
 	if got, _ := bodies[2]["reason"].(string); len(got) != FinishedReasonMax {
 		t.Errorf("long reason sent with %d bytes, want %d", len(got), FinishedReasonMax)
+	}
+}
+
+// G286: an agent that could not log in travels as failure {kind, agent, message} on the finished event; without one the
+// field is left out.
+func TestSessionFinishedSendsTheFailure(t *testing.T) {
+	var bodies []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		bodies = append(bodies, b)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "tok", "test")
+	f := &Failure{Kind: "auth", Agent: "codex", Message: strings.Repeat("y", FinishedReasonMax+5)}
+	if err := c.SessionFinished(context.Background(), 7, 1, nil, nil, "", f); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SessionFinished(context.Background(), 8, 0, nil, nil, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := bodies[0]["failure"].(map[string]any)
+	if got["kind"] != "auth" || got["agent"] != "codex" || len(got["message"].(string)) != FinishedReasonMax {
+		t.Errorf("finished with a failure sent %v", bodies[0])
+	}
+	if f.Message == "" || len(f.Message) != FinishedReasonMax+5 {
+		t.Error("SessionFinished changed the caller's failure")
+	}
+	if _, ok := bodies[1]["failure"]; ok {
+		t.Error("a finished event without a failure sent the field")
 	}
 }
 
@@ -299,5 +330,32 @@ func TestHeartbeatSendsBusySessions(t *testing.T) {
 	}
 	if got := string(bodies[1]["busy_sessions"]); got != `[]` {
 		t.Errorf("busy_sessions with none = %s, want []", got)
+	}
+}
+
+// G286: agent_auth carries each checked agent's login state; it is left out until an agent was checked.
+func TestHeartbeatSendsAgentAuth(t *testing.T) {
+	var bodies []map[string]json.RawMessage
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]json.RawMessage
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		bodies = append(bodies, b)
+		_, _ = w.Write([]byte(`{"bindings_version": 1}`))
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "tok", "test")
+	at := time.Date(2026, 12, 9, 16, 21, 3, 0, time.UTC)
+	auth := []AgentAuth{{Agent: "codex", Status: "failed", Message: "Your access token could not be refreshed", At: at}}
+	if _, err := c.Heartbeat(context.Background(), Heartbeat{AgentAuth: auth}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Heartbeat(context.Background(), Heartbeat{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(bodies[0]["agent_auth"]); got != `[{"agent":"codex","status":"failed","message":"Your access token could not be refreshed","at":"2026-12-09T16:21:03Z"}]` {
+		t.Errorf("agent_auth = %s", got)
+	}
+	if _, ok := bodies[1]["agent_auth"]; ok {
+		t.Errorf("agent_auth sent with no agent checked: %s", bodies[1]["agent_auth"])
 	}
 }

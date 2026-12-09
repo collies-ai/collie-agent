@@ -226,12 +226,27 @@ func (c *Client) SessionStarted(ctx context.Context, sessionID int64, sessionURL
 // FinishedReasonMax is the longest reason collie takes on a finished event.
 const FinishedReasonMax = 1000
 
+// Failure is why a session's agent could not do its job, sent with its finished event. Kind "auth": the agent CLI
+// could not log in (Agent names it), so collie sends that machine none of its work until it can again.
+type Failure struct {
+	Kind    string `json:"kind"`
+	Agent   string `json:"agent,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
 // SessionFinished reports that the agent process ended, with its exit code and, when known, its usage, the review the
-// agent answered with (a review session whose agent takes an output schema) and why it failed (reason, e.g. "collie
-// MCP unavailable in the session: needs auth"): collie fails the run the session left unfinished with it. A collie
-// that does not know reason ignores it.
-func (c *Client) SessionFinished(ctx context.Context, sessionID int64, exitCode int, usage *Usage, review json.RawMessage, reason string) error {
+// agent answered with (a review session whose agent takes an output schema), why it failed (reason, e.g. "collie
+// MCP unavailable in the session: needs auth") and what failed (failure, e.g. the agent could not log in): collie
+// fails the run the session left unfinished with it. A collie that does not know reason or failure ignores them.
+func (c *Client) SessionFinished(ctx context.Context, sessionID int64, exitCode int, usage *Usage, review json.RawMessage, reason string, failure *Failure) error {
 	body := map[string]any{"event": "finished", "exit_code": exitCode}
+	if failure != nil {
+		f := *failure
+		if len(f.Message) > FinishedReasonMax {
+			f.Message = f.Message[:FinishedReasonMax]
+		}
+		body["failure"] = f
+	}
 	if reason != "" {
 		if len(reason) > FinishedReasonMax {
 			reason = reason[:FinishedReasonMax]

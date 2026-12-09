@@ -114,6 +114,12 @@ type Runner struct {
 	// ReloadSettings rereads config.json; every heartbeat calls it, so a change applies without a restart. Nil keeps
 	// the Settings given at start.
 	ReloadSettings func() (*config.Settings, error)
+	// CheckLogin checks an agent CLI's login without a model call (discovery.CheckLogin): with it, the runner
+	// re-checks the login of each agent it found, every AuthRecheckFailed while that agent is failed and every
+	// AuthRecheckOK otherwise (0: the defaults), and reports it in the heartbeat's agent_auth. Nil turns that off.
+	CheckLogin        func(ctx context.Context, agent string) discovery.LoginCheck
+	AuthRecheckFailed time.Duration
+	AuthRecheckOK     time.Duration
 	// Updater replaces this binary with the release collie asks for (see update.go). Nil: the agent tells collie it
 	// cannot update itself.
 	Updater Updater
@@ -155,6 +161,8 @@ type Runner struct {
 	// sessions is what runs the accepted offers (Sessions, or a stand-in that declines them).
 	sessions dispatch.Sessions
 	upd      updateState
+	// auth is each agent's login as last seen (a session that could not log in, or a login check).
+	auth authWatch
 }
 
 // signalRescan asks the inventory loop for a rescan without blocking; one already pending covers this one too.
@@ -377,6 +385,11 @@ func (r *Runner) Loop(ctx context.Context) error {
 	if rv, ok := sessions.(interface{ OnRevoked(func(error)) }); ok {
 		rv.OnRevoked(r.stop)
 	}
+	// A session whose agent could not log in makes that agent failed in agent_auth until a login check says it is back.
+	r.auth.kick = make(chan struct{}, 1)
+	if an, ok := sessions.(AuthFailureNotifier); ok {
+		an.OnAuthFailure(r.authFailed)
+	}
 	// Before taking new work, sessions that keep files on disk resume what the last run left (they are in the first
 	// heartbeat's running sessions) or, without resume, sweep it.
 	if rs, ok := sessions.(interface {
@@ -405,6 +418,9 @@ func (r *Runner) Loop(ctx context.Context) error {
 	}
 	bound := make(chan struct{})
 	start(func(ctx context.Context) error { return r.heartbeatLoop(ctx, bound) })
+	if r.CheckLogin != nil {
+		start(r.authLoop)
+	}
 	if r.Remote != nil {
 		start(r.inventoryLoop)
 		start(func(ctx context.Context) error {
@@ -472,6 +488,7 @@ func (r *Runner) heartbeatLoop(ctx context.Context, bound chan struct{}) error {
 		if br, ok := r.Sessions.(BusyReporter); ok {
 			hb.BusySessions = br.Busy()
 		}
+		hb.AgentAuth = r.auth.snapshot()
 		resp, err := r.API.Heartbeat(ctx, hb)
 		switch {
 		case err == nil:
