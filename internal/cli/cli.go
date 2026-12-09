@@ -390,6 +390,9 @@ func (a *App) run(p config.Profile, args []string) int {
 			return exitOK
 		}
 	}
+	if *asService && a.agentEnv("NO_SERVICE_REFRESH") == "" && a.refreshService(p, exe, logger) {
+		return exitOK
+	}
 	creds, err := p.LoadCredentials()
 	if errors.Is(err, config.ErrNotPaired) {
 		logger.Printf("profile %q is not paired: run `poimo-agent pair` and then start the service again", p.Name)
@@ -461,6 +464,56 @@ func (a *App) run(p config.Profile, args []string) int {
 
 // serviceLockWait is how many seconds `run --service` waits for the profile's lock before it gives up.
 const serviceLockWait = 60
+
+// serviceRefreshWait is how long `run --service` waits for the service manager to restart it on a refreshed plist or
+// unit before it goes on running as it is.
+const serviceRefreshWait = 2 * time.Minute
+
+// refreshService applies what an update changed in the service's own definition (the plist's ProcessType, say): a
+// self-update replaces only the binary, and `service install` is not run again. When the installed plist or unit is
+// not the one this version writes, it is rewritten and reloaded, which restarts this process: refreshService then
+// waits to be stopped and returns true. It runs before any session starts, so the restart drops nothing. Any failure
+// is logged and the agent goes on as it is; the new file applies at the next login anyway.
+// POIMO_AGENT_NO_SERVICE_REFRESH=1 keeps a plist or unit edited by hand.
+func (a *App) refreshService(p config.Profile, exe string, logger *log.Logger) bool {
+	if exe == "" {
+		return false
+	}
+	m, err := a.serviceManager(p)
+	if err != nil {
+		return false
+	}
+	env, err := envFrom(a.Getenv)
+	if err != nil {
+		logger.Printf("kept the %s service as it is: %v", m.Name(), err)
+		return false
+	}
+	changed, err := m.Refresh(service.Spec{Profile: p, Executable: exe, Env: env})
+	if err != nil {
+		if changed {
+			logger.Printf("rewrote %s but could not reload it (%v): it applies at the next login", m.Path(), err)
+		} else {
+			logger.Printf("could not check the %s service: %v", m.Name(), err)
+		}
+		return false
+	}
+	if !changed {
+		return false
+	}
+	logger.Printf("updated %s to this version's service definition; restarting on it", m.Path())
+	ctx, cancel := context.WithTimeout(a.ctx(), serviceRefreshWait)
+	defer cancel()
+	if a.RunSleep != nil {
+		_ = a.RunSleep(ctx, serviceRefreshWait)
+	} else {
+		<-ctx.Done()
+	}
+	if a.ctx().Err() != nil {
+		return true
+	}
+	logger.Printf("the %s service was not restarted within %s: running on as it is", m.Name(), serviceRefreshWait)
+	return false
+}
 
 // sleep waits d, or not at all in tests that set RunSleep.
 func (a *App) sleep(d time.Duration) {

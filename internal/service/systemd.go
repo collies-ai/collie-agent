@@ -246,3 +246,53 @@ func (d *Systemd) Retire() error {
 	}
 	return nil
 }
+
+// Refresh rewrites the unit when it is not the one Install writes now, reloads systemd and queues a restart of the
+// unit. --no-block: systemd stops the calling process to restart it, so waiting for the job would never return.
+func (d *Systemd) Refresh(s Spec) (bool, error) {
+	unit, err := refreshed(d.Path(), s, d.Render, unitExecutable)
+	if err != nil || unit == "" {
+		return false, err
+	}
+	if err := writeFile(d.Path(), unit); err != nil {
+		return false, err
+	}
+	if out, err := d.Run("systemctl", "--user", "daemon-reload"); err != nil {
+		return true, fmt.Errorf("systemctl --user daemon-reload: %v: %s", err, out)
+	}
+	if out, err := d.Run("systemctl", "--user", "restart", "--no-block", d.Name()); err != nil {
+		return true, fmt.Errorf("systemctl --user restart %s: %v: %s", d.Name(), err, out)
+	}
+	return true, nil
+}
+
+// unitExecutable is the first word of a unit's ExecStart= as systemdQuote writes it, or "".
+func unitExecutable(unit string) string {
+	for _, line := range strings.Split(unit, "\n") {
+		v, ok := strings.CutPrefix(line, "ExecStart=\"")
+		if !ok {
+			continue
+		}
+		var b strings.Builder
+		for i := 0; i < len(v); i++ {
+			switch c := v[i]; {
+			case c == '"':
+				return b.String()
+			case c == '\\' && i+1 < len(v):
+				i++
+				if v[i] == 'n' {
+					b.WriteByte('\n')
+				} else {
+					b.WriteByte(v[i])
+				}
+			case (c == '%' || c == '$') && i+1 < len(v) && v[i+1] == c:
+				i++
+				b.WriteByte(c)
+			default:
+				b.WriteByte(c)
+			}
+		}
+		return ""
+	}
+	return ""
+}

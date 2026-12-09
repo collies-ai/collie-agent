@@ -85,7 +85,9 @@ without retrying. To pair again, run `poimo-agent pair --force`.
 ### The service
 
 - **macOS:** `~/Library/LaunchAgents/ai.poimo.poimo-agent.plist`, started at login, restarted if it crashes.
-  Logs: `~/Library/Logs/poimo-agent.log`.
+  Logs: `~/Library/Logs/poimo-agent.log`. It runs as `ProcessType` `Interactive`, the priority of an app: as
+  `Background` or `Standard` launchd runs it and every session's tests and builds at a daemon's lower priority, up to
+  twice as slow on a busy Mac.
 - **Linux:** `~/.config/systemd/user/poimo-agent.service`, restarted on failure. Logs:
   `journalctl --user -u poimo-agent -f`. A user service stops when your last session ends (an SSH logout
   included) unless lingering is on, so `service install` turns it on with `loginctl enable-linger`; it then runs
@@ -114,6 +116,13 @@ It reports each step to collie (`downloading`, `installed`, or `failed` with the
 `not_writable`, `replace`, `version_check`, `sessions_running`). On a failure the old binary stays and keeps running,
 and that request is not retried: press Update again. Profiles share the binary: the first one to update downloads it,
 and another one asked for the same version only restarts on it.
+
+An update can also change the service itself (the plist or unit `service install` writes). When `run --service`
+starts and finds the installed one is not what its version writes, it rewrites it, keeping the binary it names, and
+has the service manager reload it before any session starts: systemd restarts the unit; launchd only rereads a plist
+when the job is loaded again, so a one-shot helper job (`ai.poimo.poimo-agent.reload`, its plist in the profile's
+directory) boots the agent out and loads it again. `POIMO_AGENT_NO_SERVICE_REFRESH=1` in the service's environment
+keeps a plist or unit edited by hand.
 
 poimo-agent tells collie it cannot update itself (and why) for a `dev` build, an OS other than macOS and Linux, a
 binary installed by Nix or Homebrew, and a binary in a folder it cannot write to (e.g. `/usr/local/bin` installed as

@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"html"
 	"os"
 	"path/filepath"
 	"sort"
@@ -92,11 +93,12 @@ func (l *Launchd) Render(s Spec) (string, error) {
 	b.WriteString("\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n")
 	key(&b, "ThrottleInterval")
 	b.WriteString("\t<integer>10</integer>\n")
-	// Standard, not Background: macOS keeps a Background job and everything it starts (the agent sessions, their test
-	// suites and builds) on the efficiency cores with throttled I/O. A collie Rails suite took 238 s that way instead of
-	// 27 s, and vitest tests timed out at random. The sessions do work a person asked for.
+	// Interactive, the priority of an app: the sessions do work a person asked for. Background kept the agent and
+	// everything it starts (the sessions, their test suites and builds) on the efficiency cores with throttled I/O: a
+	// collie Rails suite took 238 s instead of 27 s. Standard still makes launchd spawn it as a daemon, at base
+	// priority 20 instead of an app's 31: on a busy Mac 8 CPU-bound workers took 19 s instead of 9 s.
 	key(&b, "ProcessType")
-	str(&b, "Standard")
+	str(&b, "Interactive")
 	key(&b, "StandardOutPath")
 	str(&b, l.LogPath())
 	key(&b, "StandardErrorPath")
@@ -354,4 +356,94 @@ func (l *Launchd) Retire() error {
 		return fmt.Errorf("launchctl bootout %s: %v: %s", l.target(), err, out)
 	}
 	return nil
+}
+
+// Refresh rewrites the plist when it is not the one Install writes now and reloads the job. launchd reads a plist
+// only when the job is bootstrapped (kickstart -k reuses the loaded one), and a job cannot reload itself: booting it
+// out ends the process that would bootstrap it again. So a one-shot helper job, reloadLabel, does it: it removes its
+// boots the agent out, bootstraps and starts it from the new plist, removes its own plist and boots itself out.
+func (l *Launchd) Refresh(s Spec) (bool, error) {
+	plist, err := refreshed(l.Path(), s, l.Render, plistExecutable)
+	if err != nil || plist == "" {
+		return false, err
+	}
+	if err := writeFile(l.Path(), plist); err != nil {
+		return false, err
+	}
+	if err := writeFile(l.reloadPath(), l.renderReload()); err != nil {
+		return true, err
+	}
+	helper := l.domain() + "/" + l.reloadLabel()
+	_, _ = l.Run("launchctl", "bootout", helper) // one left over from an earlier attempt
+	if out, err := l.Run("launchctl", "bootstrap", l.domain(), l.reloadPath()); err != nil {
+		_ = os.Remove(l.reloadPath())
+		return true, fmt.Errorf("launchctl bootstrap %s: %v: %s", l.reloadPath(), err, out)
+	}
+	// launchd may leave a job it just loaded waiting for a "speculative" spawn that never comes.
+	if out, err := l.Run("launchctl", "kickstart", helper); err != nil {
+		return true, fmt.Errorf("launchctl kickstart %s: %v: %s", helper, err, out)
+	}
+	return true, nil
+}
+
+// plistExecutable is the first of a plist's ProgramArguments, or "".
+func plistExecutable(plist string) string {
+	_, rest, ok := strings.Cut(plist, "<key>ProgramArguments</key>")
+	if !ok {
+		return ""
+	}
+	_, rest, ok = strings.Cut(rest, "<string>")
+	if !ok {
+		return ""
+	}
+	v, _, ok := strings.Cut(rest, "</string>")
+	if !ok {
+		return ""
+	}
+	return html.UnescapeString(v)
+}
+
+// reloadLabel is the label of Refresh's helper job: <label>.reload.
+func (l *Launchd) reloadLabel() string { return l.Name() + ".reload" }
+
+// reloadPath is the helper's plist, in the profile's directory: launchd ends a job whose plist leaves
+// ~/Library/LaunchAgents, and one left there by a helper that never ran would run at every login.
+func (l *Launchd) reloadPath() string {
+	return filepath.Join(l.Profile.Dir, l.reloadLabel()+".plist")
+}
+
+// renderReload is the helper job's plist: a one-line shell script that writes to the agent's log. It waits up to 30 s for
+// launchd to let go of the agent (as Install does) and retries the bootstrap while launchd answers EIO.
+func (l *Launchd) renderReload() string {
+	q := shellQuote
+	target := l.target()
+	script := strings.Join([]string{
+		"launchctl bootout " + q(target),
+		"i=0; while launchctl print " + q(target) + " >/dev/null 2>&1 && [ $i -lt 120 ]; do sleep 0.25; i=$((i+1)); done",
+		"i=0; until launchctl bootstrap " + q(l.domain()) + " " + q(l.Path()) + "; do i=$((i+1)); [ $i -ge 10 ] && break; sleep 1; done",
+		"launchctl kickstart " + q(target),
+		"rm -f " + q(l.reloadPath()),
+		"launchctl bootout " + q(l.domain()+"/"+l.reloadLabel()),
+	}, "; ") // one line: launchd keeps only the first line of an argument
+	var b bytes.Buffer
+	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
+	b.WriteString(`<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">` + "\n")
+	b.WriteString("<plist version=\"1.0\">\n<dict>\n")
+	key(&b, "Label")
+	str(&b, l.reloadLabel())
+	key(&b, "ProgramArguments")
+	b.WriteString("\t<array>\n")
+	for _, a := range []string{"/bin/sh", "-c", script} {
+		b.WriteString("\t")
+		str(&b, a)
+	}
+	b.WriteString("\t</array>\n")
+	key(&b, "RunAtLoad")
+	b.WriteString("\t<true/>\n")
+	key(&b, "StandardOutPath")
+	str(&b, l.LogPath())
+	key(&b, "StandardErrorPath")
+	str(&b, l.LogPath())
+	b.WriteString("</dict>\n</plist>\n")
+	return b.String()
 }

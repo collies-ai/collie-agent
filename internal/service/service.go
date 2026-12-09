@@ -70,6 +70,10 @@ type Manager interface {
 	// Retire removes the plist or unit first and then stops the service, so it is never started again. Unlike
 	// Uninstall it works from inside the service itself, which stopping it ends.
 	Retire() error
+	// Refresh brings an installed plist or unit up to what Install writes for the spec now, after an update changed
+	// it, and has the service manager reload it, which restarts the service: called from inside the service, it ends
+	// the calling process soon after. It returns false and does nothing when the file is current or not installed.
+	Refresh(Spec) (bool, error)
 }
 
 // ErrNotInstalled means start or restart found no plist or unit file.
@@ -131,6 +135,27 @@ func exitCode(err error) int {
 		return ee.ExitCode()
 	}
 	return -1
+}
+
+// refreshed is what Refresh writes at path: render(s), with the binary the installed file already runs when it names
+// one, so a refresh changes the service's definition and never which binary it runs (s.Executable may be a resolved
+// symlink, such as a versioned Homebrew path). It returns "" when the file is missing or already current.
+func refreshed(path string, s Spec, render func(Spec) (string, error), executable func(string) string) (string, error) {
+	got, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if exe := executable(string(got)); filepath.IsAbs(exe) {
+		s.Executable = exe
+	}
+	want, err := render(s)
+	if err != nil || want == string(got) {
+		return "", err
+	}
+	return want, nil
 }
 
 func writeFile(path, contents string) error {

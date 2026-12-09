@@ -194,8 +194,8 @@ func TestLaunchdPlist(t *testing.T) {
 	if v["RunAtLoad"] != true {
 		t.Error("RunAtLoad must be true")
 	}
-	if v["ProcessType"] != "Standard" {
-		t.Errorf("ProcessType = %v, want Standard: Background throttles the sessions and everything they run", v["ProcessType"])
+	if v["ProcessType"] != "Interactive" {
+		t.Errorf("ProcessType = %v, want Interactive: Background and Standard run the sessions and everything they start at a daemon's lower priority", v["ProcessType"])
 	}
 	ka, _ := v["KeepAlive"].(map[string]any)
 	if ka["SuccessfulExit"] != false {
