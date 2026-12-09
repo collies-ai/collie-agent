@@ -1098,6 +1098,7 @@ func (w *busyWatch) idle(ctx context.Context, m *Manager, id int64, dir string, 
 		if w.busy {
 			w.busy = false
 			m.setBusy(id, time.Time{})
+			m.logf("session %d: the agent is working again; no longer busy", id)
 		}
 		w.ended = time.Time{}
 		return false
