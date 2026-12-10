@@ -488,3 +488,68 @@ func TestABatchWrittenBeforeACrashIsNotCutAgain(t *testing.T) {
 		t.Fatalf("collie holds %v, want %v", got, want)
 	}
 }
+
+// A shipper that starts From the size of a transcript earlier sessions shipped sends only what is added after it, and
+// still redacts a credential those earlier lines carried.
+func TestShipperStartsFromWhereAnEarlierSessionLeftTheTranscript(t *testing.T) {
+	fc := &fakeCollie{}
+	srv := httptest.NewServer(fc)
+	defer srv.Close()
+	tf := &testFile{t: t, path: filepath.Join(t.TempDir(), "uuid.jsonl")}
+	tf.add(3)
+	fi, err := os.Stat(tf.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newShipper(t, srv, t.TempDir(), tf.path)
+	s.From = fi.Size()
+	s.Start(Started)
+	tf.add(2)
+	s.Close(Finished, 2*time.Second)
+
+	want := append([]string{"lifecycle:started"}, tf.labels(4, 5)...)
+	want = append(want, "lifecycle:finished")
+	if got := fc.labels(); !equal(got, want) {
+		t.Fatalf("collie holds %v, want %v", got, want)
+	}
+}
+
+// With Relocate, a shipper follows the transcript Locate names once it changes, from its start: the fresh session
+// started after a resume that failed.
+func TestShipperRelocatesToTheFreshSessionsTranscript(t *testing.T) {
+	fc := &fakeCollie{}
+	srv := httptest.NewServer(fc)
+	defer srv.Close()
+	dir := t.TempDir()
+	old := &testFile{t: t, path: filepath.Join(dir, "old.jsonl")}
+	old.add(2)
+	fi, _ := os.Stat(old.path)
+	fresh := &testFile{t: t, path: filepath.Join(dir, "fresh.jsonl"), n: 10}
+
+	var mu sync.Mutex
+	current := old.path
+	s := newShipper(t, srv, t.TempDir(), "")
+	s.Locate = func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		if _, err := os.Stat(current); err != nil {
+			return ""
+		}
+		return current
+	}
+	s.From, s.Relocate = fi.Size(), true
+	s.Start(Started)
+	time.Sleep(30 * time.Millisecond)
+	mu.Lock()
+	current = fresh.path
+	mu.Unlock()
+	time.Sleep(20 * time.Millisecond)
+	fresh.add(2)
+	s.Close(Finished, 2*time.Second)
+
+	want := append([]string{"lifecycle:started"}, fresh.labels(11, 12)...)
+	want = append(want, "lifecycle:finished")
+	if got := fc.labels(); !equal(got, want) {
+		t.Fatalf("collie holds %v, want %v", got, want)
+	}
+}
