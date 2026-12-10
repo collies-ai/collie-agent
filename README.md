@@ -346,6 +346,11 @@ instead.
     OAuth session expired and could not be refreshed, or when it is not logged in) is ended as soon as its turn
     stops, not 15 minutes later, and reported as an auth failure (see **Agent logins**). A session whose agent hit
     its usage limit is ended the same way, and reported as a usage limit (see **Agent usage limits**).
+    A turn that stops on a passing API error (Claude Code writes an API error entry with error `server_error` in its
+    transcript: "Connection lost mid-response", "Can't reach the API server"…) waits for a person to say go on, so
+    poimo-agent says it: after 30 seconds, then 2 and 5 minutes, it types a message telling the agent to check what
+    it already did and continue. A turn that stops on one again after the third retry ends the session at once, with
+    the reason `claude API error after 3 retries: <the error>`. A turn that ends normally starts the count again.
     Claude reports its own usage to collie;
   - **Codex** runs headless (`codex exec --json`), and the token usage of its turns goes to collie with the session's
     end;
