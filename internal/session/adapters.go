@@ -175,6 +175,13 @@ type AuthReader interface {
 	AuthFailureIn(transcript string, exitCode int) string
 }
 
+// APIErrorReader is an Adapter that can tell, from the transcript it keeps (TranscriptSource), that its turn stopped on
+// a passing API error (the connection lost mid-response, the API unreachable): one a person gets past by telling the
+// agent to go on. APIErrorIn returns the agent's message, or "" when the last thing in the transcript is not one.
+type APIErrorReader interface {
+	APIErrorIn(transcript string) string
+}
+
 // authTail is how much of the end of a transcript AuthFailureIn reads: a login failure is the last thing the agent did.
 const authTail = 256 * 1024
 
@@ -676,6 +683,34 @@ func (Claude) AuthFailureIn(path string, _ int) string {
 		msg = ""
 		if e.IsAPIErrorMessage && e.Error == "authentication_failed" {
 			msg = "authentication_failed"
+			for _, c := range e.Message.Content {
+				if c.Type == "text" && strings.TrimSpace(c.Text) != "" {
+					msg = strings.TrimSpace(c.Text)
+					break
+				}
+			}
+		}
+	}
+	return msg
+}
+
+// APIErrorIn says whether the session's last assistant entry is Claude Code stopping its turn on a passing API error,
+// with its text: an API error entry with error "server_error" ("API Error: Connection lost mid-response. The response
+// above may be incomplete.", "Can't reach the API server", "Connection refused", "No response from API"). Claude Code
+// already retried the request; what is left is the turn, which waits for a person to say go on.
+func (Claude) APIErrorIn(path string) string {
+	msg := ""
+	for _, line := range readTail(path) {
+		if !strings.Contains(line, `"assistant"`) {
+			continue
+		}
+		var e claudeEntry
+		if json.Unmarshal([]byte(line), &e) != nil || e.Type != "assistant" {
+			continue
+		}
+		msg = ""
+		if e.IsAPIErrorMessage && e.Error == "server_error" {
+			msg = "server_error"
 			for _, c := range e.Message.Content {
 				if c.Type == "text" && strings.TrimSpace(c.Text) != "" {
 					msg = strings.TrimSpace(c.Text)

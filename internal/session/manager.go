@@ -101,6 +101,10 @@ type Manager struct {
 	AnswerSettle time.Duration
 	AnswerKeyGap time.Duration
 	ExitGrace    time.Duration
+	// APIErrorWaits are the retries of an interactive agent whose turn stopped on a passing API error (APIErrorReader):
+	// how long to wait before each one, when poimo-agent tells it to go on as a person would. A turn that stops on one
+	// again after the last retry ends the session. Default 30 seconds, 2 minutes and 5 minutes.
+	APIErrorWaits []time.Duration
 	// ResumeURLWait is how long a resumed interactive agent gets to show its session link before the resumed event goes
 	// out without one (default 30 seconds).
 	ResumeURLWait time.Duration
@@ -222,6 +226,39 @@ func authFailureOf(a Adapter, dir string, obs Observed, exitCode int) string {
 		return ""
 	}
 	return ar.AuthFailureIn(path, exitCode)
+}
+
+// apiErrorOf is what the agent said when its turn stopped on a passing API error, from the transcript it keeps: "" when
+// it did not.
+func apiErrorOf(a Adapter, dir string) string {
+	er, ok := a.(APIErrorReader)
+	src, sok := a.(TranscriptSource)
+	if !ok || !sok {
+		return ""
+	}
+	r, err := readMeta(dir)
+	if err != nil || r.AgentSession == "" {
+		return ""
+	}
+	path := src.TranscriptPath(r.AgentSession)
+	if path == "" {
+		return ""
+	}
+	return er.APIErrorIn(path)
+}
+
+func (m *Manager) apiErrorWaits() []time.Duration {
+	if m.APIErrorWaits != nil {
+		return m.APIErrorWaits
+	}
+	return []time.Duration{30 * time.Second, 2 * time.Minute, 5 * time.Minute}
+}
+
+// goOnAfter is what poimo-agent types into an interactive agent whose turn stopped on a passing API error: what a person
+// would say. The response that was cut off may have left a tool call or a commit half done, so the agent looks first.
+func goOnAfter(apiError string) string {
+	return "Your last response was cut off by an API error (" + strings.Join(strings.Fields(apiError), " ") + "). " +
+		"Check what you already did (git status, the last tool results) before you redo anything, and continue where you left off."
 }
 
 func (m *Manager) revoked(err error) {
@@ -606,6 +643,8 @@ func (m *Manager) run(ctx context.Context, s dispatch.Session, a Adapter, binary
 	usage, reason := obs.Usage, obs.MCPUnavailable
 	if end.stopped != "" {
 		reason = "stopped by poimo: " + end.stopped
+	} else if reason == "" {
+		reason = end.reason
 	}
 	var ns notStarted
 	switch {
@@ -988,9 +1027,18 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		shutdown  bool
 		tokenGone bool
 		watch     busyWatch
-		// authLooked is the turn stop whose transcript was last read for a failed login or a usage limit: each stop is
-		// read once.
+		// authLooked is the turn stop whose transcript was last read for a failed login, a usage limit or an API
+		// error: each stop is read once.
 		authLooked time.Time
+		// A turn that stopped on a passing API error is told to go on (goOn) once goOnAt comes, while that stop
+		// (goOnFor) is still the last one. apiErrors counts the turns in a row that stopped on one; apiError is the last
+		// one's message, the session's reason when they run out.
+		goOnAt, goOnFor time.Time
+		goOn            string
+		apiErrors       int
+		apiError        string
+		// ended is why poimo-agent ended the agent, for the finished event's reason, when the agent cannot tell it.
+		ended string
 	)
 loop:
 	for {
@@ -1038,7 +1086,7 @@ loop:
 			// idle timeout: it can do nothing more, so it is ended now.
 			// One at its usage limit would wait there for the reset (hours, or days for a weekly limit) while its task's
 			// lease lapses: it is ended too, so collie gives the task to another runner at once.
-			noLogin, limited := "", false
+			noLogin, limited, gaveUp := "", false, false
 			if stopped := turnStoppedAt(dir); !idle && !stopped.IsZero() && !stopped.Equal(authLooked) {
 				authLooked = stopped
 				noLogin = authFailureOf(a, dir, Observed{}, -1)
@@ -1046,6 +1094,30 @@ loop:
 					limited = usageLimitOf(a, dir, Observed{}, -1) != nil
 				}
 				idle = noLogin != "" || limited
+				// A turn stopped on a passing API error waits for a person to say go on: poimo-agent says it, after a
+				// while (the network or the API may need it), a few times in a row at most.
+				goOnAt, goOn = time.Time{}, ""
+				if msg := apiErrorOf(a, dir); !idle && msg != "" {
+					apiError = msg
+					waits := m.apiErrorWaits()
+					if apiErrors < len(waits) {
+						goOnAt, goOnFor, goOn = time.Now().Add(waits[apiErrors]), stopped, goOnAfter(msg)
+						apiErrors++
+						m.logf("session %d: the agent's turn stopped on an API error (%s); telling it to go on in %v (retry %d of %d)",
+							s.ID, msg, waits[apiErrors-1], apiErrors, len(waits))
+					} else {
+						idle, gaveUp = true, true
+					}
+				} else if !idle {
+					apiErrors, apiError = 0, ""
+				}
+			}
+			if goOn != "" && !idle && !time.Now().Before(goOnAt) {
+				if tty != nil && turnStoppedAt(dir).Equal(goOnFor) {
+					m.logf("session %d: telling the agent to go on after the API error", s.ID)
+					go typeKeys(tty, []string{goOn, "\r"}, 0, m.answerSettle())
+				}
+				goOnAt, goOn = time.Time{}, ""
 			}
 			if !idle {
 				continue
@@ -1055,6 +1127,9 @@ loop:
 				m.logf("session %d: the agent stopped because it cannot log in, ending it", s.ID)
 			case limited:
 				m.logf("session %d: the agent stopped on its usage limit, ending it", s.ID)
+			case gaveUp:
+				m.logf("session %d: the agent's turn stopped on an API error again after %d retries (%s), ending it", s.ID, apiErrors, apiError)
+				ended = fmt.Sprintf("%s API error after %d retries: %s", s.Agent, apiErrors, apiError)
 			case done:
 				m.logf("session %d: collie says it has nothing left to do and the agent is idle, ending it", s.ID)
 			case watch.capped:
@@ -1092,15 +1167,17 @@ loop:
 	if ship.Close(end, m.transcriptFlush()) && end == transcript.Finished {
 		m.drainOutbox(ctx, s.ID) // collie could not take it all in time: it goes on, apart from the session
 	}
-	return exitCode(cmd, waitErr), obs, ending{suspend: suspend, stopped: stopped, dropReview: stopped != "" || tokenGone}, nil
+	return exitCode(cmd, waitErr), obs, ending{suspend: suspend, stopped: stopped, dropReview: stopped != "" || tokenGone, reason: ended}, nil
 }
 
 // ending is how execute ended a session besides its exit code: suspended for a resume, stopped at collie's request
-// (its reason), and whether what the agent wrote must not be sent as its review.
+// (its reason), whether what the agent wrote must not be sent as its review, and why poimo-agent ended it otherwise
+// (reason: the API errors it retried ran out).
 type ending struct {
 	suspend    bool
 	stopped    string
 	dropReview bool
+	reason     string
 }
 
 // withTree runs end, which ends the agent, and then stops what the agent started outside its process group (a
