@@ -152,6 +152,11 @@ type Observed struct {
 	// hit your usage limit"): the session is reported as a usage limit, not as work that went wrong. Its transcript
 	// (LimitReader) is the surer source, with the reset time.
 	UsageLimit string
+	// Initialized says the agent started its session (a headless Claude session's init event).
+	Initialized bool
+	// NoTurn is why the agent ended before its first turn, when its output says so (a headless Claude session whose
+	// --resume found no session: "No conversation found with session ID", or a failed result with no turn).
+	NoTurn string
 }
 
 // UsageLimit is an agent hitting its plan's usage limit: what it said, and when the limit lifts (zero when its output
@@ -461,9 +466,16 @@ var claudeCoordinatorSettings = map[string]any{"disableAllHooks": true}
 //
 // A claude too old for these flags refuses to start, and the session ends with that exit code: it never runs with less
 // isolation.
+//
+// Resume continues the goal's earlier coordinator session (AgentSession) with --resume: the same session id, never
+// --fork-session, so the tool-results rule still names it and collie sees the same id again. Claude Code finds it
+// from any working dir, even after the earlier run's scratch dir was removed.
 func claudeCoordinator(l Launch, mcpPath, settingsPath string, env []string) Command {
 	var args []string
-	if l.AgentSession != "" {
+	switch {
+	case l.AgentSession != "" && l.Resume:
+		args = append(args, "--resume", l.AgentSession)
+	case l.AgentSession != "":
 		args = append(args, "--session-id", l.AgentSession)
 	}
 	// Without a session id the tool-results dir cannot be named: no Read at all.
@@ -572,12 +584,19 @@ var claudeCompactHook = []any{map[string]any{"matcher": "compact", "hooks": []an
 // code sessions get them: a reviewer never merges.
 var claudeMergeRules = []string{"Bash(gh pr merge *)", "Bash(gh stack merge *)"}
 
+// claudeNoConversation starts what Claude Code prints when --resume names a session it does not have.
+const claudeNoConversation = "No conversation found with session ID"
+
 var claudeURL = regexp.MustCompile(`https://claude\.ai/code/session_[A-Za-z0-9_-]+`)
 
 // claudeResult is the part of a headless session's final stream-json event (type result) that carries its usage.
 type claudeResult struct {
-	Type      string `json:"type"`
-	SessionID string `json:"session_id"`
+	Type      string   `json:"type"`
+	Subtype   string   `json:"subtype"`
+	IsError   bool     `json:"is_error"`
+	NumTurns  int      `json:"num_turns"`
+	Errors    []string `json:"errors"`
+	SessionID string   `json:"session_id"`
 	Usage     *struct {
 		InputTokens              int64 `json:"input_tokens"`
 		CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
@@ -596,12 +615,27 @@ func (Claude) Observe(line string, o *Observed) {
 		if reason := claudeMCPUnavailable(trimmed); reason != "" && o.MCPUnavailable == "" {
 			o.MCPUnavailable = reason
 		}
+		o.Initialized = true
+		return
+	}
+	if strings.HasPrefix(trimmed, claudeNoConversation) && o.NoTurn == "" {
+		o.NoTurn = trimmed
 		return
 	}
 	// The result event is one JSON object per line; its "type" key is not always first.
 	if strings.HasPrefix(trimmed, "{") && strings.Contains(trimmed, `"type":"result"`) {
 		var r claudeResult
-		if json.Unmarshal([]byte(trimmed), &r) == nil && r.Type == "result" && r.Usage != nil {
+		if json.Unmarshal([]byte(trimmed), &r) != nil || r.Type != "result" {
+			return
+		}
+		if r.IsError && r.NumTurns == 0 && o.NoTurn == "" {
+			// It ended before its first turn: with --resume, the session could not be found or loaded.
+			o.NoTurn = r.Subtype
+			if len(r.Errors) > 0 {
+				o.NoTurn = r.Errors[0]
+			}
+		}
+		if r.Usage != nil {
 			o.Usage = &machine.Usage{
 				SessionID:                r.SessionID,
 				Model:                    mainModel(r.ModelUsage),

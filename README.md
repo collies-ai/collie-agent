@@ -227,6 +227,27 @@ instead.
 
   Coordinator sessions are never resumed after a restart: a stop reports them finished and collie runs the
   coordinator again. `session_setup` runs for them too, under the `coordinator` purpose, in the scratch dir.
+
+  **A goal's next run resumes its Claude session.** A coordinate dispatch names its goal (`goal_id`) and, when the
+  goal's previous run ended recently on this machine and agent, that run's Claude session (`resume_agent_session`;
+  collie decides the time window, poimo-agent applies none). A Claude Code coordinator then launches with
+  `--resume <id>` instead of `--session-id <new id>` (never `--fork-session`: the id stays the same, and so does the
+  tool-results rule), so it keeps the goal's context from the earlier runs. It resumes only when all of these hold:
+  - the id is in `<profile dir>/coordinator-sessions.json` (0600) for the same project and goal. poimo-agent writes an
+    entry `{"<id>": {"project", "goal_id", "created_at"}}` every time a coordinator session starts, and drops entries
+    after 30 days (when Claude Code deletes old transcripts). An id that is not there, such as one of your own Claude
+    sessions, is never resumed with collie's MCP;
+  - Claude Code still has the session's transcript;
+  - no other running coordinator session holds the id.
+
+  Otherwise it starts a fresh session. The resumed run works from its own new scratch dir, which is removed at its
+  end as always: Claude Code finds a session from any working dir. A resume that ends before its first turn ("No
+  conversation found with session ID", or a failed result with no turn) is launched once more with a new
+  `--session-id`, in the same collie session, so the run still answers. The `started` event of a coordinator session
+  carries `agent_session_id`, `resumed` and, when collie named a session and a fresh one started instead,
+  `resume_error` (why). A resumed run waits for Claude's `init` event before it sends `started`, so a failed resume
+  sends none of its own. The usage on `finished` covers only that process. Its transcript is shipped from where the
+  file was when it resumed: the earlier runs went with their own sessions. Codex coordinators always start fresh.
 - **Loops.** A collie loop (a recurring job a person sets up: on a schedule or on a collie event) can run on this
   machine. collie dispatches each run as `collie loop #<run>` (kind and purpose `loop`), and its `loop_workspace` says
   where the session runs:
@@ -659,10 +680,12 @@ poimo-agent talks to collie over HTTPS:
   `{type: "codebases_changed", codebases_version}`, `{type: "update_requested", update_id, version}` and
   `{type: "session_done", session_id}` and `{type: "session_stop", session_id, task_id, reason}` messages; others are
   ignored), with `GET /machine/v1/dispatches?wait=25`
-  as the fallback, and `POST /machine/v1/dispatches/:id/ack {accepted, reason}`.
+  as the fallback, and `POST /machine/v1/dispatches/:id/ack {accepted, reason}`. A coordinate dispatch also carries
+  `goal_id` and, optionally, `resume_agent_session` (see **Coordinator**).
 - `POST /machine/v1/sessions/:id/token` (renew; 409 means the session is gone),
   `POST /machine/v1/sessions/:id/token/reissue` (a new token for a session resumed after a restart; 409 when collie no
-  longer holds it) and `POST /machine/v1/sessions/:id/events` (`started` with the session URL, `finished` with the exit
+  longer holds it) and `POST /machine/v1/sessions/:id/events` (`started` with the session URL and, for a Claude
+  coordinator session, `agent_session_id`, `resumed` and `resume_error`; `finished` with the exit
   code and, when poimo-agent knows why the session failed, a `reason` and a `failure: {kind: "auth", agent, message}`
   when its agent could not log in or `{kind: "usage_limit", agent, message, resets_at}` when it hit its usage limit, `suspended`, `resumed` with the session URL, `resume_failed` with the reason).
 - `POST /machine/v1/sessions/:id/transcript {seq, events}`: a batch of a session's transcript (see **Transcripts**).

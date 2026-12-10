@@ -76,6 +76,12 @@ type Dispatch struct {
 	// PullRequest is what a review session reviews (purpose reviewer): poimo-agent starts the session's worktree at
 	// its head. Absent for other purposes, when collie knows no PR, and from an older collie.
 	PullRequest *PullRequest `json:"pull_request,omitempty"`
+	// GoalID is the goal a coordinator run is for (purpose coordinator; 0 from an older collie). ResumeAgentSession is
+	// the agent session id this goal's previous coordinator run reported from this machine and agent: collie sends it
+	// only while that run ended recently, and poimo-agent resumes it only when its own allow-list says it started that
+	// session for the same project and goal (session.CoordinatorSessions).
+	GoalID             int64  `json:"goal_id,omitempty"`
+	ResumeAgentSession string `json:"resume_agent_session,omitempty"`
 }
 
 // PullRequest names a pull request: its repo ("owner/name"), number and, when collie knows it, its head commit.
@@ -214,11 +220,28 @@ func (c *Client) RenewSessionToken(ctx context.Context, sessionID int64) (time.T
 	return out.ExpiresAt, nil
 }
 
-// SessionStarted reports that the agent process started, with the link to watch it when there is one.
-func (c *Client) SessionStarted(ctx context.Context, sessionID int64, sessionURL string) error {
+// AgentStart is what a started event tells about the agent's own session, for a coordinator session: its id, whether
+// it resumed the session collie named (Dispatch.ResumeAgentSession) and, when collie named one and a fresh session
+// started instead, why.
+type AgentStart struct {
+	AgentSessionID string
+	Resumed        bool
+	ResumeError    string
+}
+
+// SessionStarted reports that the agent process started, with the link to watch it when there is one and, for a
+// coordinator session, its agent session (nil: none sent).
+func (c *Client) SessionStarted(ctx context.Context, sessionID int64, sessionURL string, agent *AgentStart) error {
 	body := map[string]any{"event": "started"}
 	if sessionURL != "" {
 		body["session_url"] = sessionURL
+	}
+	if agent != nil {
+		body["agent_session_id"] = agent.AgentSessionID
+		body["resumed"] = agent.Resumed
+		if agent.ResumeError != "" {
+			body["resume_error"] = agent.ResumeError
+		}
 	}
 	return sessionError(c.do(ctx, http.MethodPost, fmt.Sprintf("/machine/v1/sessions/%d/events", sessionID), body, nil))
 }

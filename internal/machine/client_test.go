@@ -430,3 +430,49 @@ func TestSessionFinishedSendsTheUsageLimit(t *testing.T) {
 		t.Errorf("failures = %q, want %q", failures, want)
 	}
 }
+
+// A coordinate dispatch names its goal and, when collie wants it resumed, the goal's agent session (G291).
+func TestACoordinateDispatchCarriesItsGoalAndSessionToResume(t *testing.T) {
+	raw := `{"type":"dispatch","dispatch_id":92,"session_id":8,"kind":"coordinate","purpose":"coordinator","reference":501,
+	"payload":"collie coordinate #501","project":"collies","goal_id":291,"resume_agent_session":"0b6a7f9e-1111-4222-8333-944455556666"}`
+	var d Dispatch
+	if err := json.Unmarshal([]byte(raw), &d); err != nil {
+		t.Fatal(err)
+	}
+	if d.GoalID != 291 || d.ResumeAgentSession != "0b6a7f9e-1111-4222-8333-944455556666" {
+		t.Errorf("dispatch = %+v", d)
+	}
+}
+
+// A coordinator's started event says which agent session runs, whether it resumed and, when it could not, why; other
+// sessions send none of it.
+func TestSessionStartedSendsTheAgentSession(t *testing.T) {
+	var bodies []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		bodies = append(bodies, b)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "tok", "test")
+	ctx := context.Background()
+	if err := c.SessionStarted(ctx, 7, "", &AgentStart{AgentSessionID: "u1", Resumed: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SessionStarted(ctx, 8, "", &AgentStart{AgentSessionID: "u2", ResumeError: "could not resume u1: gone"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SessionStarted(ctx, 9, "https://claude.ai/code/session_x", nil); err != nil {
+		t.Fatal(err)
+	}
+	if b := bodies[0]; b["agent_session_id"] != "u1" || b["resumed"] != true || b["resume_error"] != nil {
+		t.Errorf("resumed started = %v", b)
+	}
+	if b := bodies[1]; b["agent_session_id"] != "u2" || b["resumed"] != false || b["resume_error"] != "could not resume u1: gone" {
+		t.Errorf("fresh started = %v", b)
+	}
+	if b := bodies[2]; b["session_url"] != "https://claude.ai/code/session_x" || b["agent_session_id"] != nil || b["resumed"] != nil {
+		t.Errorf("other started = %v", b)
+	}
+}

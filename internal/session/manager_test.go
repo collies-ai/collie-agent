@@ -41,8 +41,9 @@ type fakeAPI struct {
 	reissued     []int64
 	reissueErr   error
 	suspended    []int64
-	resumed      []string // session_url of each resumed event
-	resumeFailed []string // reason of each resume_failed event
+	resumed      []string              // session_url of each resumed event
+	resumeFailed []string              // reason of each resume_failed event
+	agentStarts  []*machine.AgentStart // agent session of each started event (nil: none sent)
 }
 
 func (f *fakeAPI) ReissueSessionToken(_ context.Context, id int64) (*machine.Reissued, error) {
@@ -86,7 +87,7 @@ func (f *fakeAPI) RenewSessionToken(context.Context, int64) (time.Time, error) {
 	return time.Now().Add(time.Hour), nil
 }
 
-func (f *fakeAPI) SessionStarted(_ context.Context, _ int64, url string) error {
+func (f *fakeAPI) SessionStarted(_ context.Context, _ int64, url string, agent *machine.AgentStart) error {
 	if f.startHold != nil {
 		<-f.startHold
 	}
@@ -96,6 +97,7 @@ func (f *fakeAPI) SessionStarted(_ context.Context, _ int64, url string) error {
 		return f.startErr
 	}
 	f.started = append(f.started, url)
+	f.agentStarts = append(f.agentStarts, agent)
 	return nil
 }
 
@@ -132,13 +134,32 @@ name=$(basename "$0")
 out="$FAKE_OUT/$name"
 mkdir -p "$out"
 printf '%s\n' "$@" > "$out/args"
+echo "$1 $2" >> "$out/launches"
 pwd -P > "$out/pwd"
 printf '%s' "$COLLIE_SESSION_TOKEN" > "$out/token"
 printf '%s' "$COLLIE_MCP_URL" > "$out/mcp_url"
 echo "$COLLIE_PURPOSE $COLLIE_SESSION_ID $COLLIE_PROJECT $COLLIE_CODEBASE" > "$out/session_env"
 git rev-parse --abbrev-ref HEAD > "$out/branch" 2>/dev/null
 git log --format=%s > "$out/log" 2>/dev/null
-if [ "$name" = claude ] && [ "$1" = --session-id ] && [ "$3" = -p ]; then
+if [ "$name" = claude ] && { [ "$1" = --session-id ] || [ "$1" = --resume ]; } && [ "$3" = -p ]; then
+  # Headless, it keeps a transcript as Claude Code does: a new session in the project dir of its cwd, a resumed one
+  # appended to the file it already has (found from any cwd). A resume of a session it does not have fails before any
+  # turn (FAKE_NO_CONVERSATION: even when it has it).
+  if [ -n "$CLAUDE_CONFIG_DIR" ]; then
+    t=""
+    if [ "$1" = --resume ]; then
+      t=$(ls "$CLAUDE_CONFIG_DIR"/projects/*/"$2".jsonl 2>/dev/null | head -n 1)
+      if [ -z "$t" ] || [ -n "$FAKE_NO_CONVERSATION" ]; then
+        echo "No conversation found with session ID: $2"
+        echo '{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"session_id":"'"$2"'","usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0},"modelUsage":{},"errors":["No conversation found with session ID: '"$2"'"]}'
+        exit 1
+      fi
+    else
+      d="$CLAUDE_CONFIG_DIR/projects/$(pwd -P | tr '/.' '--')"
+      mkdir -p "$d"; t="$d/$2.jsonl"
+    fi
+    printf '{"type":"user","timestamp":"2026-12-09T17:00:00Z","message":{"role":"user","content":"run in %s token %s"}}\n' "$(pwd -P)" "$COLLIE_SESSION_TOKEN" >> "$t"
+  fi
   # FAKE_MCP_STATUS is how collie's server came up, as Claude Code's init event reports it: anything but connected,
   # and the agent goes on without collie's tools (and would take a while to give up).
   echo '{"type":"system","subtype":"init","session_id":"'"$2"'","mcp_servers":[{"name":"collie_agent","status":"'"${FAKE_MCP_STATUS:-connected}"'","source":"dynamic"}]}'

@@ -38,7 +38,7 @@ const TokenEnv = "COLLIE_SESSION_TOKEN"
 // API is the part of the machine API a session needs.
 type API interface {
 	RenewSessionToken(ctx context.Context, sessionID int64) (time.Time, error)
-	SessionStarted(ctx context.Context, sessionID int64, sessionURL string) error
+	SessionStarted(ctx context.Context, sessionID int64, sessionURL string, agent *machine.AgentStart) error
 	// reason says why the session failed when poimo-agent knows (collie's MCP was not available in it), or "".
 	SessionFinished(ctx context.Context, sessionID int64, exitCode int, usage *machine.Usage, review json.RawMessage, reason string, failure *machine.Failure) error
 	// Resuming after a restart: a new token for a session collie still holds, and the suspend/resume events.
@@ -115,19 +115,24 @@ type Manager struct {
 	Secrets         []string
 	TranscriptFlush time.Duration
 	TranscriptDir   string
+	// CoordinatorSessions is the allow-list of the coordinator agent sessions that may be resumed (default:
+	// CoordinatorSessionsFile next to Dir, in the profile's config dir).
+	CoordinatorSessions *CoordinatorSessions
 
-	mu         sync.Mutex
-	running    map[int64]bool        // session id → whether it counts against MaxConcurrency
-	done       map[int64]bool        // running sessions collie said have nothing left to do (MarkDone)
-	stopping   map[int64]string      // running sessions collie asked to stop now, with its reason (Stop)
-	stops      map[int64]chan string // where each running session's execute hears Stop (buffer 1)
-	busy       map[int64]time.Time   // running sessions kept alive by a background command, since when
-	onRevoked  func(error)
-	onAuth     func(agent, message string)
-	onLimit    func(agent string, limit UsageLimit)
-	isRevoked  bool
-	resumeNote ResumeNote
-	wg         sync.WaitGroup
+	mu       sync.Mutex
+	running  map[int64]bool        // session id → whether it counts against MaxConcurrency
+	done     map[int64]bool        // running sessions collie said have nothing left to do (MarkDone)
+	stopping map[int64]string      // running sessions collie asked to stop now, with its reason (Stop)
+	stops    map[int64]chan string // where each running session's execute hears Stop (buffer 1)
+	busy     map[int64]time.Time   // running sessions kept alive by a background command, since when
+	// agentSessions are the agent session ids running coordinator sessions hold, so two never run one at once.
+	agentSessions map[string]bool
+	onRevoked     func(error)
+	onAuth        func(agent, message string)
+	onLimit       func(agent string, limit UsageLimit)
+	isRevoked     bool
+	resumeNote    ResumeNote
+	wg            sync.WaitGroup
 }
 
 // OnRevoked sets what to call when a session endpoint answers 401: the machine was revoked, so the whole runner stops,
@@ -638,7 +643,21 @@ func (m *Manager) run(ctx context.Context, s dispatch.Session, a Adapter, binary
 		<-sent
 	}()
 
-	exitCode, obs, end, err := m.execute(ctx, s, a, binary, dir, worktree, resume, emit)
+	// A coordinator session may resume the goal's earlier agent session (coordinatorResume). A resume that fails
+	// before its first turn is launched once more, fresh, in the same collie session, so the run still answers.
+	var co *coordinatorLaunch
+	if resume == nil && resumesCoordinator(s) {
+		id, why := m.coordinatorResume(s, a)
+		co = &coordinatorLaunch{Resume: id}
+		if why != "" {
+			co.ResumeError = resumeFailedError(s.Dispatch.ResumeAgentSession, why)
+			m.logf("session %d: starting a fresh coordinator session: %s", s.ID, co.ResumeError)
+		}
+	}
+	exitCode, obs, end, err := m.execute(ctx, s, a, binary, dir, worktree, resume, emit, co)
+	if end.retry != nil {
+		exitCode, obs, end, err = m.execute(ctx, s, a, binary, dir, worktree, resume, emit, end.retry)
+	}
 	suspend := end.suspend
 	usage, reason := obs.Usage, obs.MCPUnavailable
 	if end.stopped != "" {
@@ -771,16 +790,31 @@ func (m *Manager) reviewHead(ctx context.Context, s dispatch.Session, dir string
 // ended (ending: suspended by a graceful shutdown with what it needs to be resumed, or stopped at collie's request).
 // An error from before the agent started is a notStarted. A resumed session (resume) runs again in its worktree, on
 // the resume prompt.
-func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, binary, dir, worktree string, resume *worktreeMeta, emit func(string, func(context.Context) error)) (int, Observed, ending, error) {
+//
+// co is a coordinator session's launch (nil for other sessions): it resumes the goal's earlier agent session when
+// co.Resume names one, and its started event tells collie which agent session runs. A resume that ends before its
+// first turn returns ending.retry, the fresh launch to run next, instead of finishing.
+func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, binary, dir, worktree string, resume *worktreeMeta, emit func(string, func(context.Context) error), co *coordinatorLaunch) (int, Observed, ending, error) {
 	fail := func(err error) (int, Observed, ending, error) { return -1, Observed{}, ending{}, notStarted{err} }
 	var agentSession, prompt, note string
-	prCheckout := false // the worktree is an unvetted PR head: the agent starts without the repo's own configuration
+	prCheckout := false  // the worktree is an unvetted PR head: the agent starts without the repo's own configuration
+	agentResume := false // a new collie session that resumes an earlier agent session (a coordinator's)
 	payload := payloadText(s.Dispatch)
+	if co != nil && co.Resume != "" {
+		defer m.releaseAgentSession(co.Resume)
+	}
 	if resume == nil {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fail(err)
 		}
-		agentSession = a.NewSessionID()
+		if co != nil && co.Resume != "" {
+			agentSession, agentResume = co.Resume, true
+		} else {
+			agentSession = a.NewSessionID()
+			if co != nil && agentSession != "" && m.holdAgentSession(agentSession) {
+				defer m.releaseAgentSession(agentSession)
+			}
+		}
 		d := s.Dispatch
 		if err := updateMeta(dir, func(r *worktreeMeta) {
 			r.SessionID, r.Dispatch, r.Agent, r.PermissionMode, r.AgentSession = s.ID, &d, s.Agent, s.Binding.PermissionMode, agentSession
@@ -818,8 +852,10 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 				note, prCheckout = prHeadNote(*s.Dispatch.PullRequest, commit, branch), true
 			}
 		}
-		if err := m.setup(ctx, s, worktree); err != nil {
-			return fail(err)
+		if co == nil || !co.Retry { // a retry's setup already ran
+			if err := m.setup(ctx, s, worktree); err != nil {
+				return fail(err)
+			}
 		}
 		prompt = promptWithNote(s.Dispatch.Purpose, s.Dispatch.LoopWorkspace, payload, note)
 	} else {
@@ -838,7 +874,7 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 	spec, err := a.Command(Launch{
 		Name: name, Worktree: worktree, Prompt: prompt, MCPURL: mcpURL(s),
 		PermissionMode: s.Binding.PermissionMode, Purpose: s.Dispatch.Purpose, LoopWorkspace: s.Dispatch.LoopWorkspace, Binary: binary, TokenEnv: TokenEnv, SessionDir: dir,
-		PhoneNotifications: m.PhoneNotifications, RemoteControl: m.RemoteControl, AgentSession: agentSession, Resume: resume != nil,
+		PhoneNotifications: m.PhoneNotifications, RemoteControl: m.RemoteControl, AgentSession: agentSession, Resume: resume != nil || agentResume,
 		PRCheckout: prCheckout, Repo: s.Binding.Folder,
 	})
 	if err != nil {
@@ -872,6 +908,19 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		tty   *os.File       // the terminal of an interactive agent
 		pipeW *io.PipeWriter // the output pipe of a headless one
 	)
+	// A resumed agent session's transcript already holds the earlier runs, shipped with their own collie sessions:
+	// this one ships only what is added from here on.
+	var shipFrom int64
+	if src, ok := a.(TranscriptSource); ok && agentResume {
+		if fi, err := os.Stat(src.TranscriptPath(agentSession)); err == nil {
+			shipFrom = fi.Size()
+		}
+	}
+	if co != nil {
+		if err := m.coordinatorSessions().Add(agentSession, s.Dispatch.Project, s.Dispatch.GoalID, time.Now()); err != nil {
+			m.logf("session %d: recording its agent session in the coordinator allow-list: %v", s.ID, err)
+		}
+	}
 	if spec.TTY {
 		// A new session with the terminal as its controlling one: the agent leads its own process group.
 		tty, err = pty.StartWithSize(cmd, &pty.Winsize{Rows: 50, Cols: 220})
@@ -892,7 +941,24 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		out = r
 	}
 	started := time.Now()
-	ship := m.shipTranscript(s, a, dir, resume != nil)
+	var ship *transcript.Shipper
+	if co != nil && co.ship != nil {
+		ship = co.ship // a retry: the failed resume's shipper follows the fresh session's transcript (Relocate)
+	} else {
+		ship = m.shipTranscript(s, a, dir, resume != nil, shipFrom, co != nil)
+	}
+	// A coordinator's started event names its agent session. One that resumes waits for the agent's init event, so a
+	// resume that fails before it (and is launched again fresh) sends no started event of its own.
+	var agentStart *machine.AgentStart
+	if co != nil {
+		agentStart = &machine.AgentStart{AgentSessionID: agentSession, Resumed: agentResume, ResumeError: co.ResumeError}
+	}
+	var startedOnce sync.Once
+	sendStarted := func() {
+		startedOnce.Do(func() {
+			emit("started", func(c context.Context) error { return m.API.SessionStarted(c, s.ID, "", agentStart) })
+		})
+	}
 	// A resumed session sends one resumed event (collie counts each one): with the session link when the agent shows
 	// one soon enough, else without it.
 	var resumedOnce sync.Once
@@ -917,8 +983,12 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 			resumed("")
 		}
 	} else {
-		m.logf("session %d: started %s in %s (%s)", s.ID, a.Binary(), worktree, payload)
-		emit("started", func(c context.Context) error { return m.API.SessionStarted(c, s.ID, "") })
+		if agentResume {
+			m.logf("session %d: started %s in %s (%s), resuming agent session %s", s.ID, a.Binary(), worktree, payload, agentSession)
+		} else {
+			m.logf("session %d: started %s in %s (%s)", s.ID, a.Binary(), worktree, payload)
+			sendStarted()
+		}
 	}
 
 	waited := make(chan error, 1)
@@ -959,8 +1029,11 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 			if strings.TrimSpace(text) != "" {
 				fmt.Fprintln(logFile, text)
 			}
-			hadURL, hadThread, hadMCP := obs.URL != "", obs.Thread != "", obs.MCPUnavailable != ""
+			hadURL, hadThread, hadMCP, hadInit := obs.URL != "", obs.Thread != "", obs.MCPUnavailable != "", obs.Initialized
 			a.Observe(raw, &obs)
+			if !hadInit && obs.Initialized && agentResume {
+				sendStarted()
+			}
 			if !hadMCP && obs.MCPUnavailable != "" {
 				noMCP <- obs.MCPUnavailable
 			}
@@ -970,7 +1043,7 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 				if resume != nil {
 					resumed(url)
 				} else {
-					emit("started", func(c context.Context) error { return m.API.SessionStarted(c, s.ID, url) })
+					emit("started", func(c context.Context) error { return m.API.SessionStarted(c, s.ID, url, agentStart) })
 				}
 			}
 			if !hadThread && obs.Thread != "" && resume == nil {
@@ -1155,6 +1228,14 @@ loop:
 	}
 	// A stop collie asked for wins over a shutdown that came at the same time: its task is gone, nothing to resume.
 	stopped := m.stopRequested(s.ID)
+	if agentResume && obs.NoTurn != "" && !shutdown && !tokenGone && stopped == "" && ctx.Err() == nil {
+		why := resumeFailedError(agentSession, obs.NoTurn)
+		m.logf("session %d: %s; starting a fresh agent session instead", s.ID, why)
+		return exitCode(cmd, waitErr), obs, ending{retry: &coordinatorLaunch{ResumeError: why, Retry: true, ship: ship}}, nil
+	}
+	if agentResume {
+		sendStarted() // it ended before its init event: collie still hears it started, before it finished
+	}
 	suspend := false
 	if shutdown && stopped == "" && !m.revokedNow() {
 		r, err := readMeta(dir)
@@ -1178,6 +1259,9 @@ type ending struct {
 	stopped    string
 	dropReview bool
 	reason     string
+	// retry is the fresh launch to run next, in the same collie session, after a coordinator's resume failed before
+	// its first turn.
+	retry *coordinatorLaunch
 }
 
 // withTree runs end, which ends the agent, and then stops what the agent started outside its process group (a
@@ -1200,22 +1284,32 @@ func (m *Manager) killNow(ctx context.Context, id int64, cmd *exec.Cmd, waited <
 // shipTranscript starts shipping the session's transcript to collie, when its agent keeps one (TranscriptSource) and
 // the machine API takes it. The shipper runs on its own: whatever happens to it, the agent's session goes on. A resumed
 // session continues from what its last run shipped (transcript.StateFile in its dir).
-func (m *Manager) shipTranscript(s dispatch.Session, a Adapter, dir string, resumed bool) *transcript.Shipper {
+//
+// from is where shipping starts in the transcript (its size when the agent resumed an agent session an earlier collie
+// session ran: that one shipped it). relocate follows the agent session the record names when it changes (a
+// coordinator's fresh launch after a failed resume).
+func (m *Manager) shipTranscript(s dispatch.Session, a Adapter, dir string, resumed bool, from int64, relocate bool) *transcript.Shipper {
 	src, ok := a.(TranscriptSource)
 	poster, pok := m.API.(transcript.Poster)
 	if !ok || !pok {
 		return nil
 	}
+	var lastSession, lastPath string
 	sh := &transcript.Shipper{
 		SessionID: s.ID, Dir: m.outboxDir(s.ID), API: poster, NewAdapter: src.TranscriptAdapter, Logf: m.logf,
 		Redactor: transcript.NewRedactor(append([]string{s.Accepted.SessionToken}, m.Secrets...)...),
+		From:     from, Relocate: relocate,
 		// The agent's session id is read from the record each time: an agent that names its own (codex) tells it later.
+		// It is looked up again only when the record names another agent session (Relocate calls it on every read).
 		Locate: func() string {
 			r, err := readMeta(dir)
 			if err != nil {
 				return ""
 			}
-			return src.TranscriptPath(r.AgentSession)
+			if r.AgentSession != lastSession || lastPath == "" {
+				lastSession, lastPath = r.AgentSession, src.TranscriptPath(r.AgentSession)
+			}
+			return lastPath
 		},
 	}
 	state := transcript.Started

@@ -108,7 +108,13 @@ type Shipper struct {
 	// Dir is the session's outbox (created when needed).
 	Dir string
 	// Locate returns the transcript file's path, or "" while it does not exist yet. Called until it finds one.
-	Locate     func() string
+	Locate func() string
+	// From is where reading starts in the transcript file once Locate finds it, for an outbox that shipped nothing of
+	// it yet: the file's size when the agent resumed a session whose earlier runs another collie session shipped.
+	// Relocate calls Locate on every read, and moves to the start of the file it names when that changes (an agent
+	// session started fresh after a resume of another one failed).
+	From       int64
+	Relocate   bool
 	NewAdapter func() Adapter
 	Redactor   *Redactor
 	API        Poster
@@ -402,6 +408,18 @@ func (s *Shipper) read() bool {
 		}
 		if s.st.Path = s.Locate(); s.st.Path == "" {
 			return false
+		}
+		if s.From > 0 && s.readPos == (Position{}) {
+			// The earlier runs were shipped already: only what is added from here on is this session's. Their
+			// credentials are learned all the same (warm), so this session never ships one of them in plain text.
+			s.readPos = Position{Offset: s.From}
+			s.st.Pos = s.readPos
+			s.warm()
+		}
+	} else if s.Relocate && s.Locate != nil && len(s.buf) == 0 {
+		if p := s.Locate(); p != "" && p != s.st.Path {
+			s.st.Path, s.readPos, s.st.Pos = p, Position{}, Position{}
+			s.adapter = s.NewAdapter()
 		}
 	}
 	f, err := os.Open(s.st.Path)
