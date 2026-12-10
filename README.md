@@ -294,7 +294,8 @@ instead.
     the startup sweep, if a crash came in between): no lasting ref per PR. The fetched commit must be `head_sha` or a
     descendant of it (the PR moved on); with no `head_sha` it is taken as it is. The reviewer's prompt then says its
     worktree is already at that PR and commit, and that for that PR at that commit it must review and post from there
-    without fetching or cloning; any other PR the session reviews (a stack's, the next review it is handed) is not
+    without fetching or cloning, and to name that commit as the head it reviewed (in `review_head_sha` and in the
+    review file's `reviewed_heads`); any other PR the session reviews (a stack's, the next review it is handed) is not
     checked out. A PR head is code nobody vetted yet, so the agent starts without the repo's own agent configuration,
     on a resume too: Claude Code with `--setting-sources user` (no project or local settings, so none of the PR's
     hooks; its `.mcp.json` is already ignored), Codex with the repo and the worktree marked untrusted for that run (no
@@ -376,8 +377,9 @@ instead.
   - **Codex** runs headless (`codex exec --json`), and the token usage of its turns goes to collie with the session's
     end;
   - a review session, whatever its agent, gets `COLLIE_REVIEW_FILE` and `COLLIE_REVIEW_SCHEMA`: where to write its verdict
-    in collie's review shape (verdict, summary, reason and findings with file, line, whether it blocks, severity and
-    origin), as collie's review steps ask. Codex is also held to that shape (`--output-schema` / `-o`). poimo-agent
+    in collie's review shape (verdict, summary, reason, findings with file, line, whether it blocks, severity and
+    origin, and `reviewed_heads`: one `{pr_number, head_sha}` per PR the review read, every PR of a stack, the head it
+    reviewed, which collie needs to auto-merge an approved PR at that head), as collie's review steps ask. Codex is also held to that shape (`--output-schema` / `-o`). poimo-agent
     checks the answer and sends it to collie with the session's end;
   - output goes to `<profile dir>/sessions/<id>/agent.log`, next to the session's private files (MCP config, hooks)
     and its record, `session.json` (0600: repo, worktree, branch, the dispatch, agent, permission mode and the agent's

@@ -3,11 +3,24 @@
   "title": "collie code review",
   "type": "object",
   "additionalProperties": false,
-  "required": ["verdict", "summary", "reason", "findings"],
+  "required": ["verdict", "summary", "reason", "findings", "reviewed_heads"],
   "properties": {
     "verdict": { "type": "string", "enum": ["approve", "changes_requested", "escalate"] },
     "summary": { "type": "string", "description": "Two to five sentences on the change, what you verified (files read, tests run) and the verdict." },
     "reason": { "type": "string", "description": "With escalate: what a person has to decide and why. Otherwise empty." },
+    "reviewed_heads": {
+      "type": "array",
+      "description": "One entry per PR you read (every PR of a stack): the head commit you reviewed of it, as you pass it to report_progress in review_head_sha or review_head_shas. poimo merges an approved PR only at that head.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pr_number", "head_sha"],
+        "properties": {
+          "pr_number": { "type": "integer", "description": "The PR's number." },
+          "head_sha": { "type": "string", "description": "The full sha of the PR's head commit you reviewed." }
+        }
+      }
+    },
     "findings": {
       "type": "array",
       "items": {
