@@ -1496,7 +1496,7 @@ func TestOpsSessionsRunInAWorktreeWithTheirEnvironment(t *testing.T) {
 	m.Setup = map[string]string{"ops": `pwd -P > "` + marker + `"; echo "$COLLIE_PURPOSE $COLLIE_ENVIRONMENT" >> "` + marker + `"`}
 	s := session(91, "codex", repo, "auto")
 	s.Dispatch.Purpose, s.Dispatch.Kind, s.Dispatch.Reference, s.Dispatch.Environment = "ops", "ops", "3200", "production"
-	s.Dispatch.Payload = nil // rebuilt from the kind and reference: collie ops #3200
+	s.Dispatch.Payload = nil // rebuilt from the kind and reference: ops #3200
 	s.Binding.Purpose, s.Binding.Environment = "ops", "production"
 	s.Binding.Agents = map[string]string{"ops": "codex"}
 	run(t, m, s)
@@ -1506,7 +1506,7 @@ func TestOpsSessionsRunInAWorktreeWithTheirEnvironment(t *testing.T) {
 	}
 	args := read(t, filepath.Join(out, "codex", "args"))
 	if !strings.Contains(args, "You are an ops runner for poimo.") || !strings.Contains(args, "do not change the code, commit, push or open a pull request") ||
-		!strings.Contains(args, "<routine-fire-payload>\ncollie ops #3200\n</routine-fire-payload>") {
+		!strings.Contains(args, "<routine-fire-payload>\nops #3200\n</routine-fire-payload>") {
 		t.Errorf("the ops agent was told:\n%s", args)
 	}
 
