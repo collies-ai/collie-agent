@@ -322,7 +322,7 @@ func takes(binding, dispatch string) bool {
 
 // agentFor is the binding's agent for the dispatch's purpose. Research with no research agent of its own runs on the
 // code agent: collie offers research to a codebase's code bindings when it has no research binding (RunnerPool), and
-// the worker prompt takes "collie research #N". A loop on a code binding runs on its code agent the same way, unless
+// the worker prompt takes "research #N". A loop on a code binding runs on its code agent the same way, unless
 // the binding names a loop agent.
 func agentFor(b bindings.Binding, purpose string) string {
 	if purpose == "" {

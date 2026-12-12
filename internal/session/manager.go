@@ -1904,7 +1904,7 @@ func mcpURL(s dispatch.Session) string {
 }
 
 // payloadText is the job reference as collie writes it (RunnerDispatch#payload), from the offer's payload field or,
-// when missing, rebuilt from its kind and reference.
+// when missing, rebuilt from its kind and reference, without the "collie " prefix older collies wrote.
 func payloadText(d machine.Dispatch) string {
 	var p string
 	if len(d.Payload) > 0 && d.Payload[0] == '"' {
@@ -1914,7 +1914,7 @@ func payloadText(d machine.Dispatch) string {
 		return p
 	}
 	if d.Kind == "work_goal" && d.Codebase != "" {
-		return fmt.Sprintf("collie work_goal #%s in %s", d.Reference, d.Codebase)
+		return fmt.Sprintf("work_goal #%s in %s", d.Reference, d.Codebase)
 	}
-	return fmt.Sprintf("collie %s #%s", d.Kind, d.Reference)
+	return fmt.Sprintf("%s #%s", d.Kind, d.Reference)
 }
