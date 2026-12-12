@@ -339,3 +339,35 @@ func TestRepolessDispatch(t *testing.T) {
 		}
 	}
 }
+
+// An ops binding is one per codebase × environment: a pin naming an environment matches only that binding, and a pin
+// without one matches any.
+func TestAPinWithAnEnvironmentMatchesOnlyThatOpsBinding(t *testing.T) {
+	root := realDir(t)
+	prod, staging := filepath.Join(root, "prod"), filepath.Join(root, "staging")
+	for _, d := range []string{prod, staging} {
+		_ = os.MkdirAll(d, 0o755)
+	}
+	server := []machine.Binding{
+		{RunnerID: 1, Project: "collies", Codebase: "collie", Purpose: "ops", Environment: "production", Folder: root,
+			Agents: map[string]string{"ops": "claude"}},
+		{RunnerID: 2, Project: "collies", Codebase: "collie", Purpose: "ops", Environment: "staging", Folder: root,
+			Agents: map[string]string{"ops": "claude"}},
+		{RunnerID: 3, Project: "collies", Codebase: "collie", Purpose: "code", Folder: root,
+			Agents: map[string]string{"code": "claude"}},
+	}
+	s := &config.Settings{RootFolders: []string{root}, Bindings: []config.PinnedBinding{
+		{Project: "collies", Codebase: "collie", Purpose: "ops", Environment: "production", Folder: prod},
+		{Project: "collies", Codebase: "collie", Purpose: "ops", Folder: staging},
+	}}
+	got := Resolve(server, s, roots(root))
+	if got[0].Folder != prod || got[0].Environment != "production" {
+		t.Errorf("production binding: %+v", got[0])
+	}
+	if got[1].Folder != staging || got[1].Environment != "staging" {
+		t.Errorf("staging binding (pin without an environment): %+v", got[1])
+	}
+	if got[2].Pinned || got[2].Folder != root {
+		t.Errorf("code binding: %+v", got[2])
+	}
+}

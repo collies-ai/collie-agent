@@ -713,6 +713,7 @@ func TestPromptsPerPurpose(t *testing.T) {
 		"reviewer":    "You are poimo's code reviewer",
 		"coordinator": "You are poimo's coordinator for this project",
 		"loop":        "You are running one run of a poimo loop",
+		"ops":         "You are an ops runner for poimo.",
 	}
 	for purpose, start := range cases {
 		p := PromptFor(purpose, "", "collie review #230")
@@ -1484,6 +1485,48 @@ func reviewSession(id int64, agent, repo string) dispatch.Session {
 	s.Dispatch.Purpose, s.Dispatch.Kind = "reviewer", "review"
 	s.Binding.Agents = map[string]string{"reviewer": agent}
 	return s
+}
+
+// An ops session (collie goal 357) runs in a worktree of the binding's folder, like a build, with the ops prompt and
+// the environment it acts on: session_setup {"ops": ...} and the agent both get COLLIE_ENVIRONMENT.
+func TestOpsSessionsRunInAWorktreeWithTheirEnvironment(t *testing.T) {
+	t.Setenv("COLLIE_ENVIRONMENT", "inherited-from-the-machine")
+	m, _, repo, out := env(t)
+	marker := filepath.Join(out, "setup")
+	m.Setup = map[string]string{"ops": `pwd -P > "` + marker + `"; echo "$COLLIE_PURPOSE $COLLIE_ENVIRONMENT" >> "` + marker + `"`}
+	s := session(91, "codex", repo, "auto")
+	s.Dispatch.Purpose, s.Dispatch.Kind, s.Dispatch.Reference, s.Dispatch.Environment = "ops", "ops", "3200", "production"
+	s.Dispatch.Payload = nil // rebuilt from the kind and reference: collie ops #3200
+	s.Binding.Purpose, s.Binding.Environment = "ops", "production"
+	s.Binding.Agents = map[string]string{"ops": "codex"}
+	run(t, m, s)
+	got := strings.Split(read(t, marker), "\n")
+	if got[0] != WorktreePath(repo, 91) || got[1] != "ops production" {
+		t.Errorf("setup saw %q", got)
+	}
+	args := read(t, filepath.Join(out, "codex", "args"))
+	if !strings.Contains(args, "You are an ops runner for poimo.") || !strings.Contains(args, "do not change the code, commit, push or open a pull request") ||
+		!strings.Contains(args, "<routine-fire-payload>\ncollie ops #3200\n</routine-fire-payload>") {
+		t.Errorf("the ops agent was told:\n%s", args)
+	}
+
+	// An older collie sends no environment: the binding's is used, and with neither the session gets an empty one,
+	// never the machine's own.
+	s = session(92, "codex", repo, "auto")
+	s.Dispatch.Purpose, s.Dispatch.Kind, s.Dispatch.Reference = "ops", "ops", "3201"
+	s.Binding.Purpose, s.Binding.Environment = "ops", "staging"
+	s.Binding.Agents = map[string]string{"ops": "codex"}
+	run(t, m, s)
+	if got := strings.Split(read(t, marker), "\n"); got[1] != "ops staging" {
+		t.Errorf("binding environment: setup saw %q", got)
+	}
+	s = session(93, "codex", repo, "auto")
+	s.Dispatch.Purpose, s.Dispatch.Kind, s.Dispatch.Reference = "ops", "ops", "3202"
+	s.Binding.Agents = map[string]string{"ops": "codex"}
+	run(t, m, s)
+	if got := strings.Split(read(t, marker), "\n"); strings.TrimSpace(got[1]) != "ops" {
+		t.Errorf("no environment: setup saw %q", got)
+	}
 }
 
 // The local config's session_setup runs in the worktree before the agent, with the session's details.

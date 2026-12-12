@@ -12,7 +12,7 @@ import (
 	"github.com/collies-ai/collie-agent/internal/machine"
 )
 
-// The fixed prompts, copied word for word from collie's Runner::WORKER_PROMPT, QA_PROMPT, REVIEWER_PROMPT,
+// The fixed prompts, copied word for word from collie's Runner::WORKER_PROMPT, QA_PROMPT, REVIEWER_PROMPT, OPS_PROMPT,
 // COORDINATOR_PROMPT, LOOP_PROMPT_REPOLESS and LOOP_PROMPT_CODEBASE (collies-ai/collie, app/models/runner.rb, with
 // McpTools::RunnerRules::ASK_RULE interpolated into WORKER_PROMPT). The prompt lives on the machine: collie only ever
 // sends a job reference. Keep them in sync with collie when they change: collie's CI compares these files with its
@@ -25,6 +25,10 @@ var (
 	qaPrompt string
 	//go:embed prompts/reviewer.txt
 	reviewerPrompt string
+	// opsPrompt runs an ops task (purpose ops, job reference "collie ops #N"): an action on one environment of the
+	// codebase, in the binding's folder, that never commits or pushes.
+	//go:embed prompts/ops.txt
+	opsPrompt string
 	//go:embed prompts/coordinator.txt
 	coordinatorPrompt string
 	//go:embed prompts/loop_repoless.txt
@@ -42,6 +46,11 @@ var (
 	//go:embed prompts/review.schema.json
 	reviewSchema []byte
 )
+
+// OpsPurpose is the purpose of a binding and a dispatch that run ops tasks: actions on one environment of a codebase
+// (Dispatch.Environment), never a code change. Its sessions keep the binding's folder and a worktree, for the repo's
+// ops scripts, and run only on the binding's ops agent: an ops dispatch never falls back to the code agent.
+const OpsPurpose = "ops"
 
 // PromptFor returns the fixed prompt for a purpose (code and research share the worker prompt, which handles
 // "collie work_goal" and "collie research"; a loop's prompt goes by its loop_workspace, as collie's Runner.loop_prompt
@@ -65,6 +74,8 @@ func promptWithNote(purpose, loopWorkspace, payload, note string) string {
 		p = qaPrompt
 	case "reviewer":
 		p = reviewerPrompt
+	case OpsPurpose:
+		p = opsPrompt
 	case bindings.CoordinatorPurpose:
 		p = coordinatorPrompt
 	case bindings.LoopPurpose:

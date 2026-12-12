@@ -277,6 +277,18 @@ instead.
   a restart: a stop reports them finished and removes their worktree, and the loop runs again on its next trigger.
   `session_setup` runs for them under the `loop` purpose, in the scratch dir or the worktree. A coordinator, reviewer
   or other binding declines loops, and a loop binding declines everything else.
+- **Ops.** A binding with purpose `ops` operates one environment of its codebase (collie binds ops per codebase ×
+  environment, and the binding's `environment` says which: `production`, `staging`...). collie hands it an ops task
+  (`collie ops #N`): an action on that environment, such as a configuration change, a command, a restart or a
+  backfill, never a code change. The session runs like a build, in a worktree of the binding's folder, so it has the
+  shell and the repo's own ops scripts, on the binding's `ops` agent: an ops dispatch never falls back to the code
+  agent, and a binding without an `ops` agent declines it. Its prompt is collie's ops runner prompt (`OPS_PROMPT`):
+  claim the task with purpose `ops`, do only what its risk level allows, never change the code, commit, push or open
+  a pull request, and never write a secret, or where one is kept, into poimo. The environment comes from the
+  dispatch's `environment`, else the binding's, and reaches `session_setup` and the agent as `COLLIE_ENVIRONMENT`:
+  that is where your own setup gives the session access to that environment (credentials stay on this machine; poimo
+  never sees them). An older collie that sends no environment still works: `COLLIE_ENVIRONMENT` is then the binding's,
+  or empty.
 - **Sessions.** An accepted dispatch runs as one agent session:
   - a git worktree of the bound repo in `<repo>/.claude/worktrees/collie-session-<id>` (where Claude Code's own
     `--worktree` puts them; poimo-agent adds `/.claude/worktrees/` to the repo's `.git/info/exclude` when it is not
@@ -305,7 +317,7 @@ instead.
     no remote is the PR's repo, or the fetch or the sha check fails, the review starts from the default branch
     with the usual prompt, and the reason is logged: the session never fails for it;
   - the agent CLI runs there with collie's runner prompt for the binding's purpose (worker, `qa-browser` or
-    `reviewer`; a coordinator or a loop targeted at the machine runs outside any repo, see **Coordinator** and **Loops** above) and the job reference appended in `<routine-fire-payload>`;
+    `reviewer`, `ops`; a coordinator or a loop targeted at the machine runs outside any repo, see **Coordinator** and **Loops** above) and the job reference appended in `<routine-fire-payload>`;
   - it reaches collie's MCP server with a short-lived session token (1 hour, renewed 10 minutes before it expires)
     passed only in the `COLLIE_SESSION_TOKEN` environment variable: Claude Code gets an MCP config that references
     the variable, Codex `bearer_token_env_var`. The server is named `collie_agent` (its tools are
@@ -461,20 +473,23 @@ instead.
   "bindings": [
     { "project": "collies", "codebase": "collie", "agents": { "code": "codex" }, "max_concurrency": 2 },
     { "runner_id": 12, "folder": "~/code/poimo-agent", "permission_mode": "plan" },
-    { "runner_id": 13, "disabled": true }
+    { "runner_id": 13, "disabled": true },
+    { "project": "collies", "codebase": "collie", "purpose": "ops", "environment": "production", "agents": { "ops": "claude" } }
   ]
 }
 ```
 
 `session_setup` runs a command in each session's worktree before its agent starts, by the dispatch's purpose (`code`,
-`research`, `reviewer`, `qa-browser`, `coordinator` and `loop`; a coordinator's or a machine loop's scratch dir), with `COLLIE_SESSION_ID`, `COLLIE_PURPOSE`, `COLLIE_PROJECT` and `COLLIE_CODEBASE`
-set: for example, a script of yours that gives the reviewer its own git and GitHub identity in that worktree. Its output
+`research`, `reviewer`, `qa-browser`, `ops`, `coordinator` and `loop`; a coordinator's or a machine loop's scratch dir), with `COLLIE_SESSION_ID`, `COLLIE_PURPOSE`, `COLLIE_PROJECT`, `COLLIE_CODEBASE`
+and `COLLIE_ENVIRONMENT` (the environment an ops session acts on; empty for the other purposes)
+set: for example, a script of yours that gives the reviewer its own git and GitHub identity in that worktree, or one
+that gives an ops session the access it needs to the environment in `COLLIE_ENVIRONMENT`. Its output
 goes to the session's log; if it fails (or runs past two minutes) the session stops before the agent starts. poimo-agent
-knows nothing about what the command does. The agent gets the same four variables, so a tool it runs (a `gh` wrapper
+knows nothing about what the command does. The agent gets the same variables, so a tool it runs (a `gh` wrapper
 that picks the GitHub identity by purpose) knows its session even outside the worktree.
 
 ```json
-{ "session_setup": { "reviewer": "~/bin/use-review-identity" } }
+{ "session_setup": { "reviewer": "~/bin/use-review-identity", "ops": "~/bin/ops-access-for \"$COLLIE_ENVIRONMENT\"" } }
 ```
 
 Claude Code sessions don't push to your phone: poimo-agent points `CLAUDE_CLIENT_PRESENCE_FILE` at a file in the
@@ -487,9 +502,9 @@ session links until you turn it on. It applies after `poimo-agent service restar
 
 `permission_mode` (`auto`, `full` or `plan`) is the mode of every binding on this machine: when it is set, the mode
 chosen in collie is ignored. A pin matches a binding from collie by `runner_id`, or by `project` + `codebase`
-(+ `purpose`), and replaces the fields it sets, its `permission_mode` included (it wins over the machine's);
+(+ `purpose`, + `environment` for an ops binding: a pin without them matches any), and replaces the fields it sets, its `permission_mode` included (it wins over the machine's);
 `disabled` turns that binding off on this machine. An unknown permission mode is an error, never a silent default.
-`poimo-agent status` shows each binding's mode and where it comes from. A pinned folder must still be inside the root
+`poimo-agent status` shows each binding's mode and where it comes from, and an ops binding's environment. A pinned folder must still be inside the root
 folders or be a discovered repo. `discover` lists the discovery sources (`claude`, `codex`); `[]` turns discovery off.
 
 The running agent rereads `config.json` at every heartbeat (30 seconds): new root folders or discovery sources make it
@@ -683,7 +698,8 @@ poimo-agent talks to collie over HTTPS:
   `{type: "session_done", session_id}` and `{type: "session_stop", session_id, task_id, reason}` messages; others are
   ignored), with `GET /machine/v1/dispatches?wait=25`
   as the fallback, and `POST /machine/v1/dispatches/:id/ack {accepted, reason}`. A coordinate dispatch also carries
-  `goal_id` and, optionally, `resume_agent_session` (see **Coordinator**).
+  `goal_id` and, optionally, `resume_agent_session` (see **Coordinator**). An ops binding and an ops dispatch carry
+  `environment` (left out when blank, and by an older collie; see **Ops**).
 - `POST /machine/v1/sessions/:id/token` (renew; 409 means the session is gone),
   `POST /machine/v1/sessions/:id/token/reissue` (a new token for a session resumed after a restart; 409 when collie no
   longer holds it) and `POST /machine/v1/sessions/:id/events` (`started` with the session URL and, for a Claude

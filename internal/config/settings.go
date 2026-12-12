@@ -41,12 +41,14 @@ type Settings struct {
 }
 
 // PinnedBinding overrides the fields it sets on the matching binding from collie. Disabled turns that binding off on
-// this machine whatever collie says.
+// this machine whatever collie says. Purpose and Environment only narrow a match by project + codebase (an ops
+// binding is one per codebase × environment); they are never overridden.
 type PinnedBinding struct {
 	RunnerID       int64             `json:"runner_id,omitempty"`
 	Project        string            `json:"project,omitempty"`
 	Codebase       string            `json:"codebase,omitempty"`
 	Purpose        string            `json:"purpose,omitempty"`
+	Environment    string            `json:"environment,omitempty"`
 	Folder         string            `json:"folder,omitempty"`
 	Agents         map[string]string `json:"agents,omitempty"`
 	PermissionMode string            `json:"permission_mode,omitempty"`
