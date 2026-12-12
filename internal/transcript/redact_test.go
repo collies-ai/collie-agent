@@ -107,6 +107,44 @@ func TestRedactorPatterns(t *testing.T) {
 	}
 }
 
+// Stripe keys, credentials in a URL and values named *_key or *_key_base (what an ops session touches in an
+// environment, collie goal 357) are never shipped.
+func TestRedactorOpsSecrets(t *testing.T) {
+	stripe := strings.Repeat("a1B2", 6)
+	cases := map[string]string{
+		"STRIPE sk_live_" + stripe + " end":                      "STRIPE [REDACTED] end",
+		"sk_test_" + stripe:                                      "[REDACTED]",
+		"restricted rk_live_" + stripe:                           "restricted [REDACTED]",
+		"rk_test_" + stripe + ".":                                "[REDACTED].",
+		"signing whsec_" + stripe:                                "signing [REDACTED]",
+		"postgres://app:s3cr3t-Pa55@db.internal:5432/app":        "postgres://[REDACTED]@db.internal:5432/app",
+		"git clone https://x-access-token:abc123@github.com/o/r": "git clone https://[REDACTED]@github.com/o/r",
+		`{"url":"redis://default:hunter22@cache:6379/0"}`:        `{"url":"redis://[REDACTED]@cache:6379/0"}`,
+		"SECRET_KEY_BASE=" + strings.Repeat("f0", 32) + " rails": "SECRET_KEY_BASE=[REDACTED] rails",
+		"STRIPE_SECRET_KEY: sk_wrong_shape_but_named":            "STRIPE_SECRET_KEY: [REDACTED]",
+		`export SIGNING_KEY="abcdefgh12345678"`:                  `export SIGNING_KEY="[REDACTED]"`,
+		`{"stripe_key":"opaque-value-1234","id":7}`:              `{"stripe_key":"[REDACTED]","id":7}`,
+		`{'secret_key_base': 'opaque-value-1234'}`:               `{'secret_key_base': '[REDACTED]'}`,
+		// Not credentials: a URL without a password, an email, a mention of a key's name, test-mode prose.
+		"https://github.com/collies-ai/collie-agent":           "https://github.com/collies-ai/collie-agent",
+		"ssh://git@github.com/o/r and git@github.com:o/r":      "ssh://git@github.com/o/r and git@github.com:o/r",
+		"mail someone@example.com about http://host:8080/path": "mail someone@example.com about http://host:8080/path",
+		"set STRIPE_SECRET_KEY in the environment":             "set STRIPE_SECRET_KEY in the environment",
+		"the sk_live_ prefix is a live key":                    "the sk_live_ prefix is a live key",
+		"if api_key == nil {":                                  "if api_key == nil {",
+	}
+	for in, want := range cases {
+		if got := NewRedactor().String(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+	// A structured field named like a key is not a credential by its name alone: only text is matched by *_key.
+	e := NewRedactor().Prepare(Event{"type": "tool_use", "input": map[string]any{"cache_key": "builds/main"}})
+	if got := e["input"].(map[string]any)["cache_key"]; got != "builds/main" {
+		t.Errorf("cache_key = %v", got)
+	}
+}
+
 func TestPrepareCutsHugeEventsAndKeepsCharacters(t *testing.T) {
 	r := NewRedactor()
 	e := r.Prepare(NewEvent(ToolCall, time.Time{}, map[string]any{"call_id": "1", "name": "Write", "input": map[string]any{"content": strings.Repeat("é", 100*1024)}}))

@@ -120,7 +120,8 @@ func Resolve(server []machine.Binding, s *config.Settings, allowed Allowed) []Bi
 }
 
 func findPin(pins []config.PinnedBinding, sb machine.Binding) *config.PinnedBinding {
-	// A pin by runner_id wins over one by project + codebase.
+	// A pin by runner_id wins over one by project + codebase (narrowed by purpose and environment when the pin names
+	// them: a pin with an environment matches only the binding of that environment).
 	for i := range pins {
 		if pins[i].RunnerID != 0 && pins[i].RunnerID == sb.RunnerID {
 			return &pins[i]
@@ -131,7 +132,8 @@ func findPin(pins []config.PinnedBinding, sb machine.Binding) *config.PinnedBind
 		if p.RunnerID != 0 || p.Project == "" || p.Codebase == "" {
 			continue
 		}
-		if p.Project == sb.Project && p.Codebase == sb.Codebase && (p.Purpose == "" || p.Purpose == sb.Purpose) {
+		if p.Project == sb.Project && p.Codebase == sb.Codebase && (p.Purpose == "" || p.Purpose == sb.Purpose) &&
+			(p.Environment == "" || p.Environment == sb.Environment) {
 			return p
 		}
 	}

@@ -1742,12 +1742,24 @@ func (m *Manager) setup(ctx context.Context, s dispatch.Session, worktree string
 	return nil
 }
 
-// sessionEnv is what session_setup and the agent learn about their session.
+// sessionEnv is what session_setup and the agent learn about their session. COLLIE_ENVIRONMENT is the environment an
+// ops session acts on: the dispatch's, else its binding's; it is always set, empty when there is none, so a value
+// inherited from the machine's own environment never reaches a session.
 func sessionEnv(s dispatch.Session) []string {
 	return []string{
 		"COLLIE_SESSION_ID=" + strconv.FormatInt(s.ID, 10), "COLLIE_PURPOSE=" + s.Dispatch.Purpose,
 		"COLLIE_PROJECT=" + s.Dispatch.Project, "COLLIE_CODEBASE=" + s.Dispatch.Codebase,
+		"COLLIE_ENVIRONMENT=" + sessionEnvironment(s),
 	}
+}
+
+// sessionEnvironment is the environment a session acts on: the dispatch's, else its binding's (an ops binding is
+// scoped to one environment), else none.
+func sessionEnvironment(s dispatch.Session) string {
+	if s.Dispatch.Environment != "" {
+		return s.Dispatch.Environment
+	}
+	return s.Binding.Environment
 }
 
 // writeReviewSchema writes the review shape to the session dir and returns its path.

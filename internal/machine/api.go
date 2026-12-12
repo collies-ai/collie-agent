@@ -50,6 +50,9 @@ type Binding struct {
 	Agents         map[string]string `json:"agents"`
 	PermissionMode string            `json:"permission_mode"`
 	MaxConcurrency int               `json:"max_concurrency"`
+	// Environment is the one environment of the codebase an ops binding operates (production, staging...): collie
+	// binds ops per purpose × codebase × environment. Empty for the other purposes and from an older collie.
+	Environment string `json:"environment,omitempty"`
 }
 
 // Dispatch is an offer of work to this machine, pushed over MachineChannel or served by the long-poll. It is only a
@@ -82,6 +85,9 @@ type Dispatch struct {
 	// session for the same project and goal (session.CoordinatorSessions).
 	GoalID             int64  `json:"goal_id,omitempty"`
 	ResumeAgentSession string `json:"resume_agent_session,omitempty"`
+	// Environment is the environment an ops session acts on (purpose ops, job reference "collie ops #N"), exported to
+	// the session as COLLIE_ENVIRONMENT. Empty for the other purposes and from an older collie.
+	Environment string `json:"environment,omitempty"`
 }
 
 // PullRequest names a pull request: its repo ("owner/name"), number and, when collie knows it, its head commit.

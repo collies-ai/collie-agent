@@ -605,6 +605,9 @@ func (a *App) status(p config.Profile, args []string) int {
 			if b.Purpose != "" {
 				line += " " + b.Purpose
 			}
+			if b.Environment != "" {
+				line += " on " + b.Environment
+			}
 			if b.Folder != "" {
 				line += " in " + b.Folder
 			} else if bindings.RepolessPurpose(b.Purpose) {
