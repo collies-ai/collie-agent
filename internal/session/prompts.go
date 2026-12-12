@@ -44,7 +44,7 @@ var (
 )
 
 // PromptFor returns the fixed prompt for a purpose (code and research share the worker prompt, which handles
-// "collie work_goal" and "collie research"; a loop's prompt goes by its loop_workspace, as collie's Runner.loop_prompt
+// "work_goal" and "research"; a loop's prompt goes by its loop_workspace, as collie's Runner.loop_prompt
 // does: absent or unknown is repoless), followed by the job reference in the <routine-fire-payload> block the
 // prompt waits for.
 func PromptFor(purpose, loopWorkspace, payload string) string {

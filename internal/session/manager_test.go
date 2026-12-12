@@ -732,10 +732,10 @@ func TestPromptsPerPurpose(t *testing.T) {
 	if p := PromptFor("code", "", "collie work_goal #31"); !strings.Contains(p, "status merge is authorized by the person who runs this agent") {
 		t.Errorf("code prompt lacks the merge authorization:\n%s", p)
 	}
-	if got := payloadText(machine.Dispatch{Kind: "verify", Reference: "212"}); got != "collie verify #212" {
+	if got := payloadText(machine.Dispatch{Kind: "verify", Reference: "212"}); got != "verify #212" {
 		t.Errorf("rebuilt payload = %q", got)
 	}
-	if got := payloadText(machine.Dispatch{Kind: "work_goal", Reference: "31", Codebase: "api"}); got != "collie work_goal #31 in api" {
+	if got := payloadText(machine.Dispatch{Kind: "work_goal", Reference: "31", Codebase: "api"}); got != "work_goal #31 in api" {
 		t.Errorf("rebuilt payload = %q", got)
 	}
 }
