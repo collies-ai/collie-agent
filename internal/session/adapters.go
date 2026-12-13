@@ -157,6 +157,12 @@ type Observed struct {
 	// NoTurn is why the agent ended before its first turn, when its output says so (a headless Claude session whose
 	// --resume found no session: "No conversation found with session ID", or a failed result with no turn).
 	NoTurn string
+	// RateLimit is the last usage state the output showed (a headless Claude session's rate_limit_event), UsedCredit
+	// whether any of them was on credit, and APIKey whether the agent runs on an API key (its init event's
+	// apiKeySource): the session's billing comes from them.
+	RateLimit  *machine.AgentUsage
+	UsedCredit bool
+	APIKey     bool
 }
 
 // UsageLimit is an agent hitting its plan's usage limit: what it said, and when the limit lifts (zero when its output
@@ -615,7 +621,17 @@ func (Claude) Observe(line string, o *Observed) {
 		if reason := claudeMCPUnavailable(trimmed); reason != "" && o.MCPUnavailable == "" {
 			o.MCPUnavailable = reason
 		}
+		if apiKey, ok := claudeAPIKeySource(trimmed); ok && apiKey {
+			o.APIKey = true
+		}
 		o.Initialized = true
+		return
+	}
+	if u, ok := ClaudeRateLimit(trimmed, time.Now()); ok {
+		o.RateLimit = &u
+		if u.State == machine.UsageOnCredit {
+			o.UsedCredit = true
+		}
 		return
 	}
 	if strings.HasPrefix(trimmed, claudeNoConversation) && o.NoTurn == "" {

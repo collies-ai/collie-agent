@@ -418,6 +418,7 @@ func (a *App) run(p config.Profile, args []string) int {
 	}
 	r.ReloadSettings = p.LoadSettings
 	r.CheckLogin = discovery.CheckLogin
+	r.ProbeUsage = session.ProbeClaudeUsage
 	if exe != "" {
 		r.Updater = a.updater(exe)
 	} else {

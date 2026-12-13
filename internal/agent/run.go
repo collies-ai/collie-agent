@@ -133,6 +133,9 @@ type Runner struct {
 	CheckLogin        func(ctx context.Context, agent string) discovery.LoginCheck
 	AuthRecheckFailed time.Duration
 	AuthRecheckOK     time.Duration
+	// ProbeUsage reads Claude's usage state with a cheap model call (session.ProbeClaudeUsage): with it, the heartbeat
+	// loop runs it in the background when Claude's cached state is older than UsageProbeEvery. Nil turns it off.
+	ProbeUsage func(ctx context.Context) (machine.AgentUsage, error)
 	// Updater replaces this binary with the release collie asks for (see update.go). Nil: the agent tells collie it
 	// cannot update itself.
 	Updater Updater
@@ -178,6 +181,8 @@ type Runner struct {
 	auth authWatch
 	// limits are the agents whose usage limit is in force (a session that hit it), until it lifts.
 	limits limitWatch
+	// usage is each agent's last usage state (plan, near its limit, on credit), from sessions and the probe.
+	usage usageWatch
 }
 
 // signalRescan asks the inventory loop for a rescan without blocking; one already pending covers this one too.
@@ -409,6 +414,11 @@ func (r *Runner) Loop(ctx context.Context) error {
 	if ln, ok := sessions.(UsageLimitNotifier); ok {
 		ln.OnUsageLimit(r.limitHit)
 	}
+	// Each session's usage state (plan, near its limit, on credit) is kept per agent and sent in agent_usage.
+	if un, ok := sessions.(UsageNotifier); ok {
+		un.OnAgentUsage(r.usageSeen)
+		un.UsageStateFrom(r.usageOf)
+	}
 	// Before taking new work, sessions that keep files on disk resume what the last run left (they are in the first
 	// heartbeat's running sessions) or, without resume, sweep it.
 	if rs, ok := sessions.(interface {
@@ -511,6 +521,8 @@ func (r *Runner) heartbeatLoop(ctx context.Context, bound chan struct{}) error {
 		}
 		hb.AgentAuth = r.auth.snapshot()
 		hb.AgentLimits = r.limits.snapshot(r.now())
+		hb.AgentUsage = r.usageSnapshot(r.now())
+		r.maybeProbe(ctx)
 		resp, err := r.API.Heartbeat(ctx, hb)
 		switch {
 		case err == nil:

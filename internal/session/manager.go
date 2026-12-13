@@ -130,6 +130,8 @@ type Manager struct {
 	onRevoked     func(error)
 	onAuth        func(agent, message string)
 	onLimit       func(agent string, limit UsageLimit)
+	onUsage       func(agent string, u machine.AgentUsage)
+	usageState    func(agent string) (machine.AgentUsage, bool)
 	isRevoked     bool
 	resumeNote    ResumeNote
 	wg            sync.WaitGroup
@@ -166,6 +168,112 @@ func (m *Manager) limitHit(agent string, limit UsageLimit) {
 	if f != nil {
 		f(agent, limit)
 	}
+}
+
+// OnAgentUsage sets what to call with the usage state a session's own output or transcript showed at its end: the
+// runner keeps it per agent and reports it in the heartbeat's agent_usage.
+func (m *Manager) OnAgentUsage(f func(agent string, u machine.AgentUsage)) {
+	m.mu.Lock()
+	m.onUsage = f
+	m.mu.Unlock()
+}
+
+// UsageStateFrom sets where the manager reads the runner's last known usage state of an agent: a session whose own
+// output shows none (an interactive Claude session) is billed api when its agent was on credit at its start or end.
+func (m *Manager) UsageStateFrom(f func(agent string) (machine.AgentUsage, bool)) {
+	m.mu.Lock()
+	m.usageState = f
+	m.mu.Unlock()
+}
+
+// onCredit says whether the runner last saw the agent on credit.
+func (m *Manager) onCredit(agent string) bool {
+	m.mu.Lock()
+	f := m.usageState
+	m.mu.Unlock()
+	if f == nil {
+		return false
+	}
+	u, ok := f(agent)
+	return ok && u.State == machine.UsageOnCredit
+}
+
+func (m *Manager) agentUsage(agent string, u machine.AgentUsage) {
+	m.mu.Lock()
+	f := m.onUsage
+	m.mu.Unlock()
+	if f != nil {
+		f(agent, u)
+	}
+}
+
+// transcriptOf is the session's agent transcript (TranscriptSource), or "" when the agent keeps none or it is not
+// there.
+func transcriptOf(a Adapter, dir string) string {
+	src, ok := a.(TranscriptSource)
+	if !ok {
+		return ""
+	}
+	r, err := readMeta(dir)
+	if err != nil || r.AgentSession == "" {
+		return ""
+	}
+	return src.TranscriptPath(r.AgentSession)
+}
+
+// sessionUsage puts together what the session's output (obs) and its transcript (UsageReader) told about its agent's
+// usage.
+func sessionUsage(a Adapter, dir string, obs Observed) SessionUsage {
+	var u SessionUsage
+	if ur, ok := a.(UsageReader); ok {
+		if path := transcriptOf(a, dir); path != "" {
+			u = ur.UsageIn(path)
+		}
+	}
+	if obs.RateLimit != nil {
+		st := *obs.RateLimit
+		u.State = &st
+	}
+	u.UsedCredit = u.UsedCredit || obs.UsedCredit
+	u.APIKey = u.APIKey || obs.APIKey
+	if u.State != nil && u.APIKey {
+		u.State.Billing = machine.BillingAPI
+	}
+	return u
+}
+
+// billUsage is the finished event's usage, with its billing: it reads the session's usage state (and passes it on to
+// the runner), reports a hard limit it showed (Codex credits depleted) when the session reported no limit already
+// (noLimit), and bills the session api when it ran on an API key or on credit at any point. A session whose own
+// output and transcript show no usage state (an interactive Claude session) is billed api when the runner saw its
+// agent on credit at its start or end. An interactive Claude session reports no usage in its output: its transcript's
+// totals are sent instead, so the billing travels with them.
+func (m *Manager) billUsage(s dispatch.Session, a Adapter, dir string, obs Observed, usage *machine.Usage, noLimit, creditAtStart bool) *machine.Usage {
+	su := sessionUsage(a, dir, obs)
+	if su.State != nil {
+		m.agentUsage(s.Agent, *su.State)
+	}
+	if su.Hard != nil && noLimit {
+		m.logf("session %d: %s (collie sends this machine no %s work until it lifts)", s.ID, limitReason(s.Agent, *su.Hard, time.Now()), s.Agent)
+		m.limitHit(s.Agent, *su.Hard)
+	}
+	billing := su.Billing()
+	if su.State == nil && (creditAtStart || m.onCredit(s.Agent)) {
+		billing = machine.BillingAPI
+	}
+	if usage == nil {
+		if tr, ok := a.(TokenReader); ok {
+			if path := transcriptOf(a, dir); path != "" {
+				usage = tr.TokensIn(path)
+			}
+		}
+	}
+	if usage == nil {
+		return nil
+	}
+	u := *usage
+	u.Billing = billing
+	return &u
 }
 
 // usageLimitOf is the usage limit the session ended on, from the agent's transcript when it keeps one (LimitReader,
@@ -654,6 +762,7 @@ func (m *Manager) run(ctx context.Context, s dispatch.Session, a Adapter, binary
 			m.logf("session %d: starting a fresh coordinator session: %s", s.ID, co.ResumeError)
 		}
 	}
+	creditAtStart := m.onCredit(s.Agent)
 	exitCode, obs, end, err := m.execute(ctx, s, a, binary, dir, worktree, resume, emit, co)
 	if end.retry != nil {
 		exitCode, obs, end, err = m.execute(ctx, s, a, binary, dir, worktree, resume, emit, end.retry)
@@ -718,6 +827,7 @@ func (m *Manager) run(ctx context.Context, s dispatch.Session, a Adapter, binary
 		} else {
 			review = m.readReview(s.ID, dir)
 		}
+		usage = m.billUsage(s, a, dir, obs, usage, failure == nil, creditAtStart)
 		emit("finished", func(c context.Context) error {
 			return m.API.SessionFinished(c, s.ID, s.Agent, exitCode, usage, review, reason, failure)
 		})

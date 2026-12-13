@@ -673,6 +673,35 @@ unknown"), which the log also says; review.json is not read. Every heartbeat unt
 `agent_limits`, and collie sends that machine none of that agent's work until then. A limit with no reset time is
 reported for 1 hour.
 
+### Agent usage and billing
+
+Before an agent stops on its limit, poimo-agent tells collie where it stands, per agent on this machine, so collie
+can move work to the next agent of a purpose: `plan` (inside the plan), `near_limit` (a usage window at 90% or more) or
+`on_credit` (past the plan and still running, paid: Claude's extra usage, Codex credits). Every heartbeat carries it
+in `agent_usage`, with the billing a session would get now, the plan's windows, `until` (when a near_limit or on_credit
+state is expected to lift: the window's reset, or 1 hour later when unknown; it is dropped then, until something tells
+again), where it was seen (`session` or `probe`) and when. The last state of each agent is kept in
+`agent-usage.json` in the profile dir.
+
+- **Claude Code**: a headless session (coordinator, loop) prints a `rate_limit_event` right after its init event: on
+  credit when `isUsingOverage`, near its limit when a window's `utilization` is 0.9 or more. Interactive sessions (the
+  other purposes) show none, so poimo-agent runs a cheap probe in the background:
+  `claude -p ok --model haiku --tools "" --strict-mcp-config --no-session-persistence --output-format stream-json --verbose`
+  in a scratch dir (about $0.0007). It runs from the heartbeat loop when Claude is installed, a binding may run it and
+  the last state is older than 30 minutes (so every 30 minutes, also while on credit, to see it lift), at most once in
+  that time. It never delays a dispatch: an offer is accepted with the last known state.
+- **codex**: the rollout's `token_count` events (`rate_limits.limit_id` `codex`): near its limit when a window's
+  `used_percent` is 90 or more, on credit when a window is at 100 and the account has credits (`credits.has_credits`
+  or `unlimited`). A `rate_limit_reached_type` ending in `credits_depleted` is a hard limit, reported in
+  `agent_limits`. The on-credit shape was inferred: no rollout was sampled while on credit.
+
+A session's `finished` event carries `usage.billing`: `api` when the agent ran on an API key (Claude's
+`apiKeySource` or the transcript's `api-request-route` credential is not a login; codex's `$CODEX_HOME/auth.json`
+`auth_mode` is `apikey`) or on credit at any point of the session, which bills the whole session as api on purpose;
+`subscription` otherwise. An interactive Claude session, whose own output shows no state, is api when the last known
+state was on credit at its start or its end. Its `usage` is its transcript's totals (each message once), the same
+cumulative totals it reports itself, so collie charges nothing twice.
+
 ## Protocol
 
 poimo-agent talks to collie over HTTPS:
@@ -681,7 +710,7 @@ poimo-agent talks to collie over HTTPS:
   `POST /oauth/token` with `grant_type=urn:ietf:params:oauth:grant-type:device_code` until collie answers
   `{machine_id, machine_token}`. It waits `interval` seconds between polls and 5 more after every `slow_down`.
 - `POST /machine/v1/heartbeat` with `Authorization: Bearer <machine_token>` and
-  `{version, os, max_concurrency, agents, running, busy_sessions, agent_auth, agent_limits, roots_count, self_update: {supported, reason}, capabilities: {dispatch_agent}, allowed_agents}` every 30 seconds (backing off up to 5 minutes on
+  `{version, os, max_concurrency, agents, running, busy_sessions, agent_auth, agent_limits, roots_count, self_update: {supported, reason}, capabilities: {dispatch_agent}, allowed_agents, agent_usage}` every 30 seconds (backing off up to 5 minutes on
   errors). `busy_sessions` (`[{session_id, since}]`, always sent, `[]` for none) lists the running sessions whose agent
   stopped its turn while a background command it started still runs, since when poimo-agent first saw it; a session
   leaves it when the command ends, when it reaches the 2-hour busy cap or when it ends. `agent_auth`
@@ -695,6 +724,9 @@ poimo-agent talks to collie over HTTPS:
   `allowed_agents` (`[{runner_id, purpose, agents}]`, always sent, `[]` for none) lists each binding × purpose whose
   local `agents` pin leaves out an agent collie configured for it, with the agents this machine will run there; on a
   code binding, research and loops that run on the code agent follow the code pin. collie then names only those.
+  `agent_usage` (`[{agent, state: "plan"|"near_limit"|"on_credit", billing: "subscription"|"api", windows: [{name,
+  used_percent, resets_at}], until, source: "session"|"probe", at}]`, always sent, `[]` when nothing is known) is each
+  agent's usage state (see **Agent usage and billing**).
   `roots_count` is the number of root folders configured, always sent (0 when there are none), so collie can
   tell a machine with no roots from one whose roots hold no matching repo. A 401 means the machine was revoked or its
   token is invalid. collie answers `{bindings_version, codebases_version, update, done_session_ids, stop_sessions}`,
@@ -722,7 +754,7 @@ poimo-agent talks to collie over HTTPS:
   `POST /machine/v1/sessions/:id/token/reissue` (a new token for a session resumed after a restart; 409 when collie no
   longer holds it) and `POST /machine/v1/sessions/:id/events` (`started` with the session URL and, for a Claude
   coordinator session, `agent_session_id`, `resumed` and `resume_error`; `finished` with the exit
-  code, the `agent` the session ran and, when poimo-agent knows why the session failed, a `reason` and a `failure: {kind: "auth", agent, message}`
+  code, the `agent` the session ran, its `usage` with `billing` (see **Agent usage and billing**) and, when poimo-agent knows why the session failed, a `reason` and a `failure: {kind: "auth", agent, message}`
   when its agent could not log in or `{kind: "usage_limit", agent, message, resets_at}` when it hit its usage limit, `suspended`, `resumed` with the session URL, `resume_failed` with the reason).
 - `POST /machine/v1/sessions/:id/transcript {seq, events}`: a batch of a session's transcript (see **Transcripts**).
   collie answers `{acked_seq}`; a `seq` it already holds is not stored again; 409 `{acked_seq}` means a batch is

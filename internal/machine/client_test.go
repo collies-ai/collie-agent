@@ -553,3 +553,39 @@ func TestHeartbeatSendsAllowedAgents(t *testing.T) {
 		t.Errorf("allowed_agents = %s, want %s", got, want)
 	}
 }
+
+// agent_usage is always sent with the contract's fields: [] when no state is known, windows [] when none.
+func TestHeartbeatSendsAgentUsage(t *testing.T) {
+	var bodies []map[string]json.RawMessage
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]json.RawMessage
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		bodies = append(bodies, b)
+		_, _ = w.Write([]byte(`{"bindings_version": 1}`))
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "tok", "test")
+	at := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	until := time.Date(2026, 12, 13, 15, 0, 0, 0, time.UTC)
+	usage := []AgentUsage{
+		{Agent: "claude", State: UsageOnCredit, Billing: BillingAPI, Windows: []UsageWindow{{Name: "seven_day", UsedPercent: 100, ResetsAt: &until}}, Until: &until, Source: UsageFromProbe, At: at},
+		{Agent: "codex", State: UsagePlan, Billing: BillingSubscription, Source: UsageFromSession, At: at},
+	}
+	if _, err := c.Heartbeat(context.Background(), Heartbeat{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Heartbeat(context.Background(), Heartbeat{AgentUsage: usage}); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(bodies[0]["agent_usage"]); got != `[]` {
+		t.Errorf("agent_usage with no state = %s, want []", got)
+	}
+	want := `[{"agent":"claude","state":"on_credit","billing":"api","windows":[{"name":"seven_day","used_percent":100,"resets_at":"2026-12-13T15:00:00Z"}],"until":"2026-12-13T15:00:00Z","source":"probe","at":"2026-12-13T10:00:00Z"},` +
+		`{"agent":"codex","state":"plan","billing":"subscription","windows":[],"until":null,"source":"session","at":"2026-12-13T10:00:00Z"}]`
+	if got := string(bodies[1]["agent_usage"]); got != want {
+		t.Errorf("agent_usage = %s\nwant %s", got, want)
+	}
+	if usage[1].Windows != nil {
+		t.Error("Heartbeat changed the caller's agent_usage")
+	}
+}
