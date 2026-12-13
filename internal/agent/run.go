@@ -504,6 +504,7 @@ func (r *Runner) heartbeatLoop(ctx context.Context, bound chan struct{}) error {
 		}
 		if r.dispatcher != nil {
 			hb.Running = r.dispatcher.Running()
+			hb.AllowedAgents = r.dispatcher.AllowedAgents()
 		}
 		if br, ok := r.Sessions.(BusyReporter); ok {
 			hb.BusySessions = br.Busy()

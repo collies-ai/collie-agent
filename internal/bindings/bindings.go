@@ -23,6 +23,8 @@ type Binding struct {
 	// AgentPins are the agents the local config allows for each purpose it pins (config.PinnedBinding.Agents), the
 	// preferred one first; that one is also in Agents. A purpose with no pin allows any agent collie names.
 	AgentPins map[string][]string
+	// collieAgents is Agents as collie sent it, before pins.
+	collieAgents map[string]string
 	// PermissionFrom says where PermissionMode comes from: "collie", "machine" (the config's permission_mode, which
 	// overrides collie) or "pin" (the binding's pin, which overrides both).
 	PermissionFrom string
@@ -90,6 +92,7 @@ func Resolve(server []machine.Binding, s *config.Settings, allowed Allowed) []Bi
 	for _, sb := range server {
 		b := Binding{Binding: sb, PermissionFrom: "collie"}
 		b.Agents = copyMap(sb.Agents)
+		b.collieAgents = copyMap(sb.Agents)
 		b.AgentOrder = copyLists(sb.AgentOrder)
 		if s.PermissionMode != "" {
 			b.PermissionMode = s.PermissionMode
@@ -267,6 +270,86 @@ func copyMap(m map[string]string) map[string]string {
 		out[k] = v
 	}
 	return out
+}
+
+// AgentKey is the purpose whose agent (and agents pin) a dispatch of this purpose uses: its own, or code for research
+// and loops when the binding names no agent for them (collie offers those to code bindings).
+func (b Binding) AgentKey(purpose string) string {
+	if purpose == "" {
+		purpose = "code"
+	}
+	if b.Agents[purpose] != "" || (purpose != "research" && purpose != LoopPurpose) {
+		return purpose
+	}
+	return "code"
+}
+
+// AgentFor is the binding's agent for a dispatch of this purpose ("" when it has none): the pinned one when the local
+// config pins it.
+func (b Binding) AgentFor(purpose string) string { return b.Agents[b.AgentKey(purpose)] }
+
+// PinnedAgents is the agents the local pin allows for a dispatch of this purpose, the preferred one first; ok is false
+// when no pin applies (any agent collie names is allowed).
+func (b Binding) PinnedAgents(purpose string) (agents []string, ok bool) {
+	agents, ok = b.AgentPins[b.AgentKey(purpose)]
+	return agents, ok
+}
+
+// AllowedAgents is what the heartbeat tells collie about the local pins: one entry per binding × purpose whose pin
+// narrows the agents collie configured (agent_order, else agents), with the agents this machine will run. On a code
+// binding, research and loops that fall back to code follow the code pin. A refused binding takes no work, so it has no entry. Never nil.
+func AllowedAgents(bs []Binding) []machine.AllowedAgents {
+	out := []machine.AllowedAgents{}
+	for _, b := range bs {
+		if len(b.AgentPins) == 0 || !b.Usable() {
+			continue
+		}
+		purposes := make([]string, 0, len(b.AgentPins)+2)
+		for p := range b.AgentPins {
+			purposes = append(purposes, p)
+		}
+		if _, ok := b.AgentPins["code"]; ok && (b.Purpose == "" || b.Purpose == "code") {
+			for _, p := range []string{"research", LoopPurpose} {
+				if _, own := b.AgentPins[p]; !own && b.AgentKey(p) == "code" {
+					purposes = append(purposes, p)
+				}
+			}
+		}
+		slices.Sort(purposes)
+		for _, p := range purposes {
+			pin, _ := b.PinnedAgents(p)
+			if narrows(pin, b.configured(p)) {
+				out = append(out, machine.AllowedAgents{RunnerID: b.RunnerID, Purpose: p, Agents: slices.Clone(pin)})
+			}
+		}
+	}
+	return out
+}
+
+// configured is the agents collie configured for a dispatch of this purpose, before any pin: its agent_order, else its
+// agents entry, following the same fallback to code as AgentKey.
+func (b Binding) configured(purpose string) []string {
+	key := purpose
+	if b.collieAgents[purpose] == "" && len(b.AgentOrder[purpose]) == 0 && (purpose == "research" || purpose == LoopPurpose) {
+		key = "code"
+	}
+	if order := b.AgentOrder[key]; len(order) > 0 {
+		return order
+	}
+	if a := b.collieAgents[key]; a != "" {
+		return []string{a}
+	}
+	return nil
+}
+
+// narrows says whether a pin leaves out an agent collie configured.
+func narrows(pin, configured []string) bool {
+	for _, a := range configured {
+		if !slices.Contains(pin, a) {
+			return true
+		}
+	}
+	return false
 }
 
 func copyLists(m map[string][]string) map[string][]string {

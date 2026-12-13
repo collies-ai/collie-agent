@@ -528,3 +528,28 @@ func TestDispatchAgentContract(t *testing.T) {
 		t.Errorf("finished agent = %s", got)
 	}
 }
+
+// allowed_agents is always sent: [] when no pin narrows anything, else one entry per binding × purpose.
+func TestHeartbeatSendsAllowedAgents(t *testing.T) {
+	var bodies []map[string]json.RawMessage
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]json.RawMessage
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		bodies = append(bodies, b)
+		_, _ = w.Write([]byte(`{"bindings_version": 1}`))
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "tok", "test")
+	if _, err := c.Heartbeat(context.Background(), Heartbeat{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Heartbeat(context.Background(), Heartbeat{AllowedAgents: []AllowedAgents{{RunnerID: 4, Purpose: "code", Agents: []string{"claude"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(bodies[0]["allowed_agents"]); got != `[]` {
+		t.Errorf("allowed_agents with no pin = %s, want []", got)
+	}
+	if got, want := string(bodies[1]["allowed_agents"]), `[{"runner_id":4,"purpose":"code","agents":["claude"]}]`; got != want {
+		t.Errorf("allowed_agents = %s, want %s", got, want)
+	}
+}
