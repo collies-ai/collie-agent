@@ -376,8 +376,8 @@ func TestAPinWithAnEnvironmentMatchesOnlyThatOpsBinding(t *testing.T) {
 	}
 }
 
-// A pin with a list of agents keeps the list as the allowed set and makes its first one the purpose's agent; collie's
-// agent_order is kept as collie sent it.
+// A pin with a list of agents keeps the list as the allowed set and makes its first one the purpose's agent; an empty
+// pin clears the purpose's agent; collie's agent_order is kept as collie sent it.
 func TestAgentsPinWithAList(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "collie")
@@ -387,8 +387,11 @@ func TestAgentsPinWithAList(t *testing.T) {
 	s := &config.Settings{RootFolders: []string{root}, Bindings: []config.PinnedBinding{
 		{RunnerID: 1, Agents: map[string]config.AgentPin{"code": {"codex", "claude"}, "reviewer": {}}}}}
 	b := Resolve(server, s, roots(root))[0]
-	if b.Agents["code"] != "codex" || fmt.Sprint(b.AgentPins) != "map[code:[codex claude]]" || fmt.Sprint(b.AgentOrder) != "map[code:[claude codex]]" {
+	if b.Agents["code"] != "codex" || fmt.Sprint(b.AgentPins) != "map[code:[codex claude] reviewer:[]]" || fmt.Sprint(b.AgentOrder) != "map[code:[claude codex]]" {
 		t.Errorf("binding = %+v", b)
+	}
+	if a, ok := b.Agents["reviewer"]; !ok || a != "" {
+		t.Errorf("an empty pin left reviewer's agent %q (set %v)", a, ok)
 	}
 	server[0].AgentOrder["code"][0] = "x"
 	if b.AgentOrder["code"][0] != "claude" {

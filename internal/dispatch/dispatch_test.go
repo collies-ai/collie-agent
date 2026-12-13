@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -783,5 +784,52 @@ func TestPinnedAgentStillRunsAndIsReported(t *testing.T) {
 	}
 	if got := fmt.Sprint(d.AllowedAgents()); got != "[{1 code [claude]} {1 loop [claude]} {1 research [claude]}]" {
 		t.Errorf("AllowedAgents = %s", got)
+	}
+}
+
+// A legacy pin `"agents": {"code": ""}` clears the code agent: the binding keeps declining code work, whether collie
+// names an agent or not (R1-1).
+func TestEmptyAgentsPinStillDeclines(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "collie")
+	_ = os.MkdirAll(dir, 0o755)
+	var s config.Settings
+	if err := json.Unmarshal([]byte(`{"bindings": [{"runner_id": 1, "agents": {"code": ""}}]}`), &s); err != nil {
+		t.Fatal(err)
+	}
+	s.RootFolders = []string{root}
+	server := []machine.Binding{{RunnerID: 1, Project: "collies", Codebase: "collie", Purpose: "code", Folder: dir, MaxConcurrency: 2,
+		Agents: map[string]string{"code": "claude", "reviewer": "codex"}}}
+	allowed := bindings.Allowed{Roots: []string{root}}
+	api, sess := &fakeAPI{}, &fakeSessions{}
+	d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 2}
+	d.SetBindings(bindings.Resolve(server, &s, allowed), allowed)
+	ctx := context.Background()
+
+	named := offer(1, 1)
+	named.Agent = "claude"
+	_ = d.Handle(ctx, named)
+	_ = d.Handle(ctx, offer(2, 1))
+	research := offer(3, 1)
+	research.Purpose = "research"
+	_ = d.Handle(ctx, research)
+	review := offer(4, 1)
+	review.Purpose = "reviewer" // not pinned: still runs
+	_ = d.Handle(ctx, review)
+
+	want := []ack{
+		{1, false, `no agent configured for purpose "code"`},
+		{2, false, `no agent configured for purpose "code"`},
+		{3, false, `no agent configured for purpose "research"`},
+		{4, true, ""},
+	}
+	if fmt.Sprint(api.acks) != fmt.Sprint(want) {
+		t.Errorf("acks = %+v\nwant %+v", api.acks, want)
+	}
+	if len(sess.started) != 1 || sess.started[0].Agent != "codex" {
+		t.Errorf("started = %+v", sess.started)
 	}
 }

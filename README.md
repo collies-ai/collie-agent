@@ -483,7 +483,7 @@ instead.
 dispatch (`agent`). poimo-agent runs that agent when this machine can run it (its CLI is installed) and the binding's
 `agents` pin allows it; otherwise it runs the binding's agent for the purpose, the one an older collie names in
 `agents`. A dispatch with no `agent` (from an older collie) runs the binding's agent, as before. A binding's `agents`
-pin takes one agent per purpose (`"code": "codex"`) or a list (`"code": ["codex", "claude"]`): the list is the agents
+pin takes one agent per purpose (`"code": "codex"`) or a list (`"code": ["codex", "claude"]`); an empty one (`"code": ""`) allows no agent, so the binding declines that purpose. The list is the agents
 this machine allows for that purpose, and its first one runs when collie names none, or names one the pin leaves out.
 A purpose with no pin runs whatever agent collie names. The heartbeat tells collie which pins narrow its list
 (`allowed_agents`), so it stops naming agents this machine would replace. The agent that actually started is sent back in the ack and in
