@@ -489,6 +489,18 @@ func TestAnAccountSwitchDropsTheOldAccountsUsageAndLimit(t *testing.T) {
 		t.Errorf("after switching to an API key: %+v, want none", u)
 	}
 
+	// A state seen on an API-key login, then a restart signed in to a subscription: not adopted by the subscription.
+	r = newRunner()
+	beat(r)
+	r.usageSeen("claude", machine.AgentUsage{State: machine.UsageOnCredit, Billing: machine.BillingAPI, Source: machine.UsageFromSession, At: now})
+	if u, _ := beat(r); len(u) != 1 {
+		t.Fatalf("API-key login keeps its own state: %+v", u)
+	}
+	signIn("account-a")
+	if u, _ := beat(newRunner()); len(u) != 0 {
+		t.Errorf("restart from an API key onto a subscription: %+v, want none", u)
+	}
+
 	// A cache written before accounts were tracked (no account on the entry) is taken as the current account's.
 	signIn("account-a")
 	writeTestFile(t, filepath.Join(p.Dir, UsageFile), `[{"agent":"claude","state":"near_limit","billing":"subscription","windows":[],"until":null,"source":"session","at":"`+now.Format(time.RFC3339)+`"}]`)

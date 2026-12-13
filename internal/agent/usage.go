@@ -43,12 +43,17 @@ type usageWatch struct {
 }
 
 // usageEntry is a cached usage state and the account it was seen on: the account's local fingerprint
-// (discovery.Account.Fingerprint, never sent), "" for none or unknown. A state seen on another account than the
-// agent's current one is dropped.
+// (discovery.Account.Fingerprint, never sent), noAccount when the agent had none (an API-key login, no login), or ""
+// when not known: a cache written by an older poimo-agent, or a state seen before the first heartbeat resolved the
+// accounts. A state seen on another account than the agent's current one is dropped.
 type usageEntry struct {
 	machine.AgentUsage
 	Account string `json:"account,omitempty"`
 }
+
+// noAccount marks a state seen while the agent was signed in to no account. It is never a fingerprint (32 hex), and
+// it is persisted, so a restart onto an account tells it from a legacy entry and drops it.
+const noAccount = "none"
 
 func (r *Runner) usagePath() string { return filepath.Join(r.Profile.Dir, UsageFile) }
 
@@ -226,7 +231,7 @@ func (r *Runner) readAccounts() []discovery.Account {
 func (r *Runner) resolveAccounts(accts []discovery.Account) {
 	cur := map[string]string{}
 	for _, ag := range r.agents {
-		cur[ag.Name] = ""
+		cur[ag.Name] = noAccount
 	}
 	for _, a := range accts {
 		cur[a.Agent] = a.Fingerprint()
@@ -237,7 +242,11 @@ func (r *Runner) resolveAccounts(accts []discovery.Account) {
 	prev, first := w.current, !w.resolved
 	save := false
 	for agent, e := range w.agents {
-		switch c := cur[agent]; {
+		c, ok := cur[agent]
+		if !ok { // not installed here any more
+			c = noAccount
+		}
+		switch {
 		case e.Account == c:
 		case e.Account == "" && first:
 			e.Account = c
