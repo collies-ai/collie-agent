@@ -759,6 +759,34 @@ func TestAgentsPinLimitsTheNamedAgent(t *testing.T) {
 	}
 }
 
+// collie may still name an agent the pin excludes (it has not seen the heartbeat yet): the pinned agent runs, and the
+// dispatcher reports the pin for the heartbeat.
+func TestPinnedAgentStillRunsAndIsReported(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "collie")
+	_ = os.MkdirAll(dir, 0o755)
+	server := []machine.Binding{{RunnerID: 1, Project: "collies", Codebase: "collie", Purpose: "code", Folder: dir, MaxConcurrency: 2,
+		Agents: map[string]string{"code": "codex"}, AgentOrder: map[string][]string{"code": {"codex", "claude"}}}}
+	s := &config.Settings{RootFolders: []string{root}, Bindings: []config.PinnedBinding{{RunnerID: 1, Agents: map[string]config.AgentPin{"code": {"claude"}}}}}
+	allowed := bindings.Allowed{Roots: []string{root}}
+	api, sess := &fakeAPI{}, &fakeSessions{}
+	d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 2}
+	d.SetBindings(bindings.Resolve(server, s, allowed), allowed)
+
+	o := offer(1, 1)
+	o.Agent = "codex"
+	_ = d.Handle(context.Background(), o)
+	if len(sess.started) != 1 || sess.started[0].Agent != "claude" || api.agents[0] != "claude" {
+		t.Errorf("started %+v, acked %v; want claude", sess.started, api.agents)
+	}
+	if got := fmt.Sprint(d.AllowedAgents()); got != "[{1 code [claude]} {1 loop [claude]} {1 research [claude]}]" {
+		t.Errorf("AllowedAgents = %s", got)
+	}
+}
+
 // A legacy pin `"agents": {"code": ""}` clears the code agent: the binding keeps declining code work, whether collie
 // names an agent or not (R1-1).
 func TestEmptyAgentsPinStillDeclines(t *testing.T) {

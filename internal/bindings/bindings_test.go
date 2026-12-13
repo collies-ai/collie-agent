@@ -398,3 +398,29 @@ func TestAgentsPinWithAList(t *testing.T) {
 		t.Error("Resolve shares collie's agent_order")
 	}
 }
+
+// The heartbeat's allowed_agents lists each binding × purpose whose pin leaves out an agent collie configured; research
+// and loops on a code binding follow the code pin. No pin, or a pin that narrows nothing, lists nothing.
+func TestAllowedAgentsReportsNarrowingPins(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "collie")
+	_ = os.MkdirAll(dir, 0o755)
+	server := []machine.Binding{
+		{RunnerID: 1, Project: "collies", Codebase: "collie", Purpose: "code", Folder: dir,
+			Agents: map[string]string{"code": "claude", "reviewer": "codex"}, AgentOrder: map[string][]string{"code": {"claude", "codex"}}},
+		// an older collie (no agent_order) that already runs the pinned agent: nothing to narrow
+		{RunnerID: 2, Project: "collies", Codebase: "agent", Purpose: "code", Folder: dir, Agents: map[string]string{"code": "claude"}},
+		{RunnerID: 3, Project: "collies", Codebase: "plugin", Purpose: "code", Folder: dir, Agents: map[string]string{"code": "codex"}},
+	}
+	if got := AllowedAgents(Resolve(server, &config.Settings{RootFolders: []string{root}}, roots(root))); got == nil || len(got) != 0 {
+		t.Errorf("no pins: allowed_agents = %#v, want []", got)
+	}
+	pin := map[string]config.AgentPin{"code": {"claude"}}
+	s := &config.Settings{RootFolders: []string{root}, Bindings: []config.PinnedBinding{
+		{RunnerID: 1, Agents: pin}, {RunnerID: 2, Agents: pin}, {RunnerID: 3, Agents: pin}}}
+	got := AllowedAgents(Resolve(server, s, roots(root)))
+	want := "[{1 code [claude]} {1 loop [claude]} {1 research [claude]} {3 code [claude]} {3 loop [claude]} {3 research [claude]}]"
+	if fmt.Sprint(got) != want {
+		t.Errorf("allowed_agents = %v\nwant %v", got, want)
+	}
+}

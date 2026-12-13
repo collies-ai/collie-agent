@@ -93,6 +93,18 @@ func (d *Dispatcher) SetAllowed(allowed bindings.Allowed) {
 	d.mu.Unlock()
 }
 
+// AllowedAgents is what the local agents pins allow per binding and purpose, for the heartbeat (never nil).
+func (d *Dispatcher) AllowedAgents() []machine.AllowedAgents {
+	d.mu.Lock()
+	bs := make([]bindings.Binding, 0, len(d.bindings))
+	for _, b := range d.bindings {
+		bs = append(bs, b)
+	}
+	d.mu.Unlock()
+	sort.Slice(bs, func(i, j int) bool { return bs[i].RunnerID < bs[j].RunnerID })
+	return bindings.AllowedAgents(bs)
+}
+
 // Running returns the ids of the sessions running now, for the heartbeat.
 func (d *Dispatcher) Running() []string {
 	d.mu.Lock()
@@ -336,7 +348,7 @@ func (d *Dispatcher) chooseAgent(b bindings.Binding, m machine.Dispatch) (agent,
 	if m.Agent == "" || m.Agent == fallback {
 		return fallback, ""
 	}
-	if pin, ok := b.AgentPins[agentKey(b, m.Purpose)]; ok && !slices.Contains(pin, m.Agent) {
+	if pin, ok := b.PinnedAgents(m.Purpose); ok && !slices.Contains(pin, m.Agent) {
 		return fallback, "the local config pins " + strings.Join(pin, ", ")
 	}
 	if err := d.Sessions.CanRun(m.Agent); err != nil {
@@ -351,22 +363,8 @@ func (d *Dispatcher) chooseAgent(b bindings.Binding, m machine.Dispatch) (agent,
 // agentFor is the binding's agent for the dispatch's purpose. Research with no research agent of its own runs on the
 // code agent: collie offers research to a codebase's code bindings when it has no research binding (RunnerPool), and
 // the worker prompt takes "research #N". A loop on a code binding runs on its code agent the same way, unless
-// the binding names a loop agent.
-func agentFor(b bindings.Binding, purpose string) string {
-	return b.Agents[agentKey(b, purpose)]
-}
-
-// agentKey is the purpose whose agent (and agents pin) a dispatch of this purpose uses: its own, or code for research
-// and loops when the binding names no agent for them.
-func agentKey(b bindings.Binding, purpose string) string {
-	if purpose == "" {
-		purpose = "code"
-	}
-	if b.Agents[purpose] != "" || (purpose != "research" && purpose != bindings.LoopPurpose) {
-		return purpose
-	}
-	return "code"
-}
+// the binding names a loop agent (bindings.Binding.AgentKey).
+func agentFor(b bindings.Binding, purpose string) string { return b.AgentFor(purpose) }
 
 // purposeName is a binding's purpose as people read it; collie's default purpose is code.
 func purposeName(purpose string) string {

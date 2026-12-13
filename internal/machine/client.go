@@ -47,6 +47,17 @@ type Heartbeat struct {
 	AgentLimits []AgentLimit `json:"agent_limits"`
 	// Capabilities says what this poimo-agent supports, so collie only sends what it can handle. Always sent.
 	Capabilities Capabilities `json:"capabilities"`
+	// AllowedAgents are the binding × purpose pairs whose local agents pin narrows what collie configured, with the
+	// agents this machine will run: collie dispatches only those there. Always sent, [] when nothing is narrowed.
+	AllowedAgents []AllowedAgents `json:"allowed_agents"`
+}
+
+// AllowedAgents is the agents a local pin allows for one purpose of one binding (runner_id, as in GET
+// /machine/v1/bindings).
+type AllowedAgents struct {
+	RunnerID int64    `json:"runner_id"`
+	Purpose  string   `json:"purpose"`
+	Agents   []string `json:"agents"`
 }
 
 // Capabilities are the features of this poimo-agent collie must know about. DispatchAgent: it runs the agent a
@@ -161,6 +172,9 @@ func (c *Client) Heartbeat(ctx context.Context, hb Heartbeat) (*HeartbeatRespons
 	}
 	if hb.AgentLimits == nil {
 		hb.AgentLimits = []AgentLimit{}
+	}
+	if hb.AllowedAgents == nil {
+		hb.AllowedAgents = []AllowedAgents{}
 	}
 	var raw struct {
 		BindingsVersion  json.RawMessage `json:"bindings_version"`
