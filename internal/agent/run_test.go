@@ -2,11 +2,18 @@ package agent
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -287,5 +294,140 @@ func TestTheHeartbeatCarriesBusySessions(t *testing.T) {
 	}
 	if !api.sent[0].Capabilities.DispatchAgent {
 		t.Errorf("heartbeat capabilities = %+v, want dispatch_agent", api.sent[0].Capabilities)
+	}
+}
+
+const testAccountSalt = "5f2c0e7a9b1d4c3e8f6a2b0d1c9e7f5a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e"
+
+func accountKey(input string) string {
+	m := hmac.New(sha256.New, []byte(testAccountSalt))
+	m.Write([]byte(input))
+	return hex.EncodeToString(m.Sum(nil))[:32]
+}
+
+func writeTestFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Through the real machine client: no agent_accounts before collie sends a salt; once it does, each agent signed in
+// to an account gets its HMAC key, read from .claude.json in $CLAUDE_CONFIG_DIR and $CODEX_HOME/auth.json, and no
+// body ever holds the email, the raw ids or a token. account_usage for the reported key lands as a peer state.
+func TestTheHeartbeatSendsHashedAccountKeys(t *testing.T) {
+	p := testProfile(t, "")
+	cfg, codex := t.TempDir(), t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	t.Setenv("CODEX_HOME", codex)
+	writeTestFile(t, filepath.Join(cfg, ".claude.json"), `{"oauthAccount":{"accountUuid":"7d1f2c3a-acc","organizationUuid":"9e8d7c6b-org","emailAddress":"person@example.com","hasExtraUsageEnabled":true,"billingType":"stripe_subscription"}}`)
+	writeTestFile(t, filepath.Join(codex, "auth.json"), `{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"id_token":"eyJidtoken","access_token":"eyJaccesstoken","refresh_token":"rt_refreshtoken","account_id":"acct-codex-42"}}`)
+	claudeKey, codexKey := accountKey("claude:7d1f2c3a-acc:9e8d7c6b-org"), accountKey("codex:acct-codex-42")
+	peerAt := time.Now().UTC().Truncate(time.Second)
+
+	var mu sync.Mutex
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(b))
+		n := len(bodies)
+		mu.Unlock()
+		switch n {
+		case 1:
+			_, _ = w.Write([]byte(`{"bindings_version": 1}`)) // an older collie: no salt
+		case 2:
+			_, _ = w.Write([]byte(`{"bindings_version": 1, "account_key_salt": "` + testAccountSalt + `"}`))
+		default:
+			_, _ = w.Write([]byte(`{"bindings_version": 1, "account_key_salt": "` + testAccountSalt + `", "account_usage": [` +
+				`{"agent":"claude","account_key":"` + claudeKey + `","state":"on_credit","billing":"api","windows":[],"until":null,"at":"` + peerAt.Format(time.RFC3339) + `"},` +
+				`{"agent":"codex","account_key":"00000000000000000000000000000000","state":"on_credit","billing":"api","windows":[],"until":null,"at":"` + peerAt.Format(time.RFC3339) + `"}]}`))
+		}
+	}))
+	defer srv.Close()
+
+	var waits []time.Duration
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := &Runner{Profile: p, MachineID: "1", API: machine.NewClient(srv.URL, "tok", "test"), Sleep: fakeSleep(&waits, 4, cancel),
+		agents: []machine.Agent{{Name: "claude"}, {Name: "codex"}}}
+	if err := r.Loop(ctx); err != nil {
+		t.Fatalf("Loop = %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) < 3 {
+		t.Fatalf("heartbeats = %d, want at least 3", len(bodies))
+	}
+	for i, b := range bodies {
+		for _, secret := range []string{"person@example.com", "example.com", "7d1f2c3a-acc", "9e8d7c6b-org", "acct-codex-42", "eyJidtoken", "eyJaccesstoken", "rt_refreshtoken", testAccountSalt} {
+			if strings.Contains(b, secret) {
+				t.Errorf("heartbeat %d holds %q: %s", i+1, secret, b)
+			}
+		}
+	}
+	var first map[string]json.RawMessage
+	_ = json.Unmarshal([]byte(bodies[0]), &first)
+	if _, ok := first["agent_accounts"]; ok {
+		t.Errorf("heartbeat before any salt sends agent_accounts: %s", first["agent_accounts"])
+	}
+	var second struct {
+		AgentAccounts []machine.AgentAccount `json:"agent_accounts"`
+	}
+	_ = json.Unmarshal([]byte(bodies[2]), &second)
+	got := second.AgentAccounts
+	if len(got) != 2 || got[0].Agent != "claude" || got[0].AccountKey != claudeKey || got[1].Agent != "codex" || got[1].AccountKey != codexKey {
+		t.Fatalf("agent_accounts = %+v, want claude %s and codex %s", got, claudeKey, codexKey)
+	}
+	if e := got[0].ExtraUsageEnabled; e == nil || !*e || got[0].BillingType != "stripe_subscription" || got[1].ExtraUsageEnabled != nil || got[1].BillingType != "" {
+		t.Errorf("agent_accounts hints = %+v", got)
+	}
+	for _, a := range got {
+		if len(a.AccountKey) != 32 || strings.Trim(a.AccountKey, "0123456789abcdef") != "" {
+			t.Errorf("account key %q is not 32 lowercase hex", a.AccountKey)
+		}
+	}
+	if u, ok := r.usageOf("claude"); !ok || u.State != machine.UsageOnCredit || u.Source != machine.UsageFromPeer || !u.At.Equal(peerAt) {
+		t.Errorf("claude after a peer's account_usage = %+v", u)
+	}
+	if u, ok := r.usageOf("codex"); ok {
+		t.Errorf("codex took another account's usage: %+v", u)
+	}
+}
+
+// An API-key login, a missing file or no salt yet: no entry for that agent (with a salt, the field is still sent so
+// collie clears a key that went away).
+func TestNoAccountKeyForAPIKeysMissingFilesOrNoSalt(t *testing.T) {
+	cfg, codex := t.TempDir(), t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	t.Setenv("CODEX_HOME", codex)
+	writeTestFile(t, filepath.Join(cfg, ".claude.json"), `{"oauthAccount":{"accountUuid":"a","organizationUuid":"o"}}`)
+	writeTestFile(t, filepath.Join(codex, "auth.json"), `{"auth_mode":"chatgpt","tokens":{"account_id":"c"}}`)
+	r := &Runner{agents: []machine.Agent{{Name: "claude"}, {Name: "codex"}}}
+	if got := r.agentAccounts(); got != nil {
+		t.Errorf("no salt: %+v, want the field left out", got)
+	}
+	r.accountsAnswered(&machine.HeartbeatResponse{AccountKeySalt: testAccountSalt})
+	if got := r.agentAccounts(); len(got) != 2 {
+		t.Fatalf("with a salt: %+v", got)
+	}
+
+	writeTestFile(t, filepath.Join(codex, "auth.json"), `{"auth_mode":"apikey","OPENAI_API_KEY":"sk-test","tokens":{"account_id":"c"}}`)
+	writeTestFile(t, filepath.Join(cfg, ".claude.json"), `{"projects":{}}`)
+	if got := r.agentAccounts(); got == nil || len(got) != 0 {
+		t.Errorf("API-key logins: %#v, want []", got)
+	}
+	_ = os.Remove(filepath.Join(codex, "auth.json"))
+	_ = os.Remove(filepath.Join(cfg, ".claude.json"))
+	if got := r.agentAccounts(); got == nil || len(got) != 0 {
+		t.Errorf("missing files: %#v, want []", got)
+	}
+	// A salt that goes away (collie rolled back) stops the keys again.
+	r.accountsAnswered(&machine.HeartbeatResponse{})
+	if got := r.agentAccounts(); got != nil {
+		t.Errorf("salt gone: %+v", got)
 	}
 }

@@ -131,3 +131,60 @@ func TestAgentUsageIsCachedAndExpires(t *testing.T) {
 		t.Errorf("after codex's until: %+v", got)
 	}
 }
+
+// A peer state skips the probe: an account_usage entry from the heartbeat answer, newer than the local state, is
+// taken as Claude's state, so maybeProbe sees it fresh and does not probe. An older or equal one is ignored.
+func TestAPeerStateSkipsTheProbe(t *testing.T) {
+	repo, _ := filepath.EvalSymlinks(t.TempDir())
+	now := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	cfg := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	writeTestFile(t, filepath.Join(cfg, ".claude.json"), `{"oauthAccount":{"accountUuid":"a","organizationUuid":"o"}}`)
+	var probes atomic.Int32
+	r := &Runner{Profile: testProfile(t, ""), agents: []machine.Agent{{Name: "claude"}}, beat: make(chan struct{}, 1),
+		Now: func() time.Time { return now },
+		ProbeUsage: func(context.Context) (machine.AgentUsage, error) {
+			probes.Add(1)
+			return machine.AgentUsage{State: machine.UsagePlan, Source: machine.UsageFromProbe, At: now}, nil
+		}}
+	r.dispatcher = &dispatch.Dispatcher{API: &flakyRemote{}, Sessions: &recSessions{}, MaxConcurrency: 5}
+	r.dispatcher.SetBindings([]bindings.Binding{{Binding: machine.Binding{RunnerID: 1, Purpose: "code", Folder: repo,
+		Agents: map[string]string{"code": "claude"}, MaxConcurrency: 5}}}, bindings.Allowed{Exact: []string{repo}})
+	r.usageSeen("claude", machine.AgentUsage{State: machine.UsagePlan, Billing: machine.BillingSubscription, Source: machine.UsageFromSession, At: now.Add(-time.Hour)})
+
+	r.accountsAnswered(&machine.HeartbeatResponse{AccountKeySalt: testAccountSalt})
+	accts := r.agentAccounts()
+	if len(accts) != 1 {
+		t.Fatalf("agent_accounts = %+v", accts)
+	}
+	key := accts[0].AccountKey
+	// Another machine's state for a different account is not ours.
+	r.accountsAnswered(&machine.HeartbeatResponse{AccountKeySalt: testAccountSalt, AccountUsage: []machine.AccountUsage{
+		{Agent: "claude", AccountKey: "ffffffffffffffffffffffffffffffff", State: machine.UsageOnCredit, At: now.Add(-time.Minute)}}})
+	if u, _ := r.usageOf("claude"); u.Source != machine.UsageFromSession {
+		t.Fatalf("another account's state was taken: %+v", u)
+	}
+	r.accountsAnswered(&machine.HeartbeatResponse{AccountKeySalt: testAccountSalt, AccountUsage: []machine.AccountUsage{
+		{Agent: "claude", AccountKey: key, State: machine.UsageOnCredit, Billing: machine.BillingAPI, At: now.Add(-5 * time.Minute)}}})
+	if u, _ := r.usageOf("claude"); u.State != machine.UsageOnCredit || u.Source != machine.UsageFromPeer {
+		t.Fatalf("after a peer's state: %+v", u)
+	}
+	r.maybeProbe(context.Background())
+	r.usage.wg.Wait()
+	if n := probes.Load(); n != 0 {
+		t.Errorf("probes with a fresh peer state = %d, want 0", n)
+	}
+	// The same or an older peer state again changes nothing.
+	r.accountsAnswered(&machine.HeartbeatResponse{AccountKeySalt: testAccountSalt, AccountUsage: []machine.AccountUsage{
+		{Agent: "claude", AccountKey: key, State: machine.UsagePlan, At: now.Add(-10 * time.Minute)}}})
+	if u, _ := r.usageOf("claude"); u.State != machine.UsageOnCredit {
+		t.Errorf("an older peer state replaced a newer one: %+v", u)
+	}
+	// Once the peer's state is stale, the probe runs again.
+	now = now.Add(UsageProbeEvery)
+	r.maybeProbe(context.Background())
+	r.usage.wg.Wait()
+	if n := probes.Load(); n != 1 {
+		t.Errorf("probes once the peer state is stale = %d, want 1", n)
+	}
+}

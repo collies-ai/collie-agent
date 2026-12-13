@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/collies-ai/collie-agent/internal/discovery"
 	"github.com/collies-ai/collie-agent/internal/machine"
 )
 
@@ -176,4 +177,85 @@ func (r *Runner) maybeProbe(ctx context.Context) {
 		}
 		r.usageSeen("claude", u)
 	}()
+}
+
+// accountState is the account_key_salt collie last sent and the account key reported for each agent with it. Only
+// the heartbeat loop touches it.
+type accountState struct {
+	salt string
+	keys map[string]string // agent → account key last sent
+}
+
+// agentAccounts is the heartbeat's agent_accounts: nil until collie sent a salt (the field is then left out), else
+// one entry per agent found here that is signed in to an account (an API-key login, no login or an unreadable file
+// has none), its identity read again now and hashed with the salt. Only the hashed key and the plan hints leave.
+func (r *Runner) agentAccounts() []machine.AgentAccount {
+	a := &r.accounts
+	if a.salt == "" {
+		a.keys = nil
+		return nil
+	}
+	names := make([]string, 0, len(r.agents))
+	for _, ag := range r.agents {
+		names = append(names, ag.Name)
+	}
+	read := r.ReadAccounts
+	if read == nil {
+		read = discovery.ReadAccounts
+	}
+	out := []machine.AgentAccount{}
+	keys := map[string]string{}
+	for _, acct := range read(names) {
+		if !slices.Contains(names, acct.Agent) {
+			continue
+		}
+		key := acct.Key(a.salt)
+		keys[acct.Agent] = key
+		out = append(out, machine.AgentAccount{Agent: acct.Agent, AccountKey: key, ExtraUsageEnabled: acct.ExtraUsageEnabled, BillingType: acct.BillingType})
+	}
+	a.keys = keys
+	return out
+}
+
+// accountsAnswered keeps the salt from a heartbeat answer (a new one is used from the next heartbeat on) and takes
+// the usage other machines on the same accounts reported.
+func (r *Runner) accountsAnswered(resp *machine.HeartbeatResponse) {
+	a := &r.accounts
+	if resp.AccountKeySalt != a.salt {
+		a.salt = resp.AccountKeySalt
+		a.keys = nil // keys hashed with the old salt are not matched against the answer any more
+		if a.salt != "" {
+			select { // report agent_accounts now rather than in 30 s
+			case r.beat <- struct{}{}:
+			default:
+			}
+		}
+	}
+	for _, u := range resp.AccountUsage {
+		if key, ok := a.keys[u.Agent]; ok && key == u.AccountKey {
+			r.peerUsageSeen(u)
+		}
+	}
+}
+
+// peerUsageSeen records the usage state another machine on this agent's account reported, as a peer entry, when it
+// is newer than what this machine knows: maybeProbe then sees a fresh state and skips the probe. Unlike usageSeen it
+// sends no extra heartbeat, and the same state answered again is ignored, so collie's answer never loops.
+func (r *Runner) peerUsageSeen(p machine.AccountUsage) {
+	u := machine.AgentUsage{Agent: p.Agent, State: p.State, Billing: p.Billing, Windows: slices.Clone(p.Windows), Until: p.Until,
+		Source: machine.UsageFromPeer, At: p.At}
+	w := &r.usage
+	w.mu.Lock()
+	r.loadUsage()
+	if old, ok := w.agents[p.Agent]; ok && !u.At.After(old.At) {
+		w.mu.Unlock()
+		return
+	}
+	changed := w.agents[p.Agent].State != u.State
+	w.agents[p.Agent] = u
+	r.saveUsage()
+	w.mu.Unlock()
+	if changed {
+		r.logger().Printf("%s usage: %s (%s billing, seen by another machine on the same account)", p.Agent, u.State, u.Billing)
+	}
 }

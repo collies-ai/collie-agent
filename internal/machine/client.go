@@ -53,6 +53,31 @@ type Heartbeat struct {
 	// AgentUsage is where each agent stands against its plan on this machine (plan, near its limit, on credit) and
 	// how its sessions are billed: collie moves work away from an agent on credit. Always sent, [] when unknown.
 	AgentUsage []AgentUsage `json:"agent_usage"`
+	// AgentAccounts is the account each agent is signed in to, as an opaque key hashed with collie's
+	// account_key_salt: collie shares limits and usage across the owner's machines on the same account. nil (no salt
+	// yet, an older collie) leaves the field out, which keeps collie's stored keys; [] says no agent has one.
+	AgentAccounts []AgentAccount `json:"agent_accounts,omitzero"`
+}
+
+// AgentAccount is an agent's account key (32 lowercase hex characters, never a raw id or email) and, for Claude, its
+// plan hints: extra_usage_enabled (hasExtraUsageEnabled) and billing_type (billingType), each left out when unknown.
+type AgentAccount struct {
+	Agent             string `json:"agent"`
+	AccountKey        string `json:"account_key"`
+	ExtraUsageEnabled *bool  `json:"extra_usage_enabled,omitempty"`
+	BillingType       string `json:"billing_type,omitempty"`
+}
+
+// AccountUsage is the freshest usage state another machine of the same owner reported for an account this machine
+// reported (heartbeat answer's account_usage): the shape of AgentUsage, with the account key.
+type AccountUsage struct {
+	Agent      string        `json:"agent"`
+	AccountKey string        `json:"account_key"`
+	State      string        `json:"state"`
+	Billing    string        `json:"billing"`
+	Windows    []UsageWindow `json:"windows"`
+	Until      *time.Time    `json:"until"`
+	At         time.Time     `json:"at"`
 }
 
 // Usage states and billings of AgentUsage.
@@ -66,12 +91,13 @@ const (
 
 	UsageFromSession = "session"
 	UsageFromProbe   = "probe"
+	UsageFromPeer    = "peer" // another machine signed in to the same account (heartbeat answer's account_usage)
 )
 
 // AgentUsage is an agent's usage state on this machine as last seen: State plan, near_limit or on_credit; Billing
 // subscription or api (what a session started now would be charged as); Windows the plan's usage windows; Until
 // when a near_limit or on_credit state is expected to lift (nil when unknown or plan); Source session (a session's
-// own events) or probe (a check poimo-agent ran); At when it was seen.
+// own events), probe (a check poimo-agent ran) or peer (another machine on the same account); At when it was seen.
 type AgentUsage struct {
 	Agent   string        `json:"agent"`
 	State   string        `json:"state"`
@@ -156,6 +182,11 @@ type HeartbeatResponse struct {
 	// StopSessions are this machine's open sessions collie asks to stop now, mid-turn or not: their task was
 	// cancelled. collie lists each one until it hears the session finished.
 	StopSessions []SessionStop
+	// AccountKeySalt is the salt account keys are hashed with (64 hex characters, the same for every machine of this
+	// owner), "" from an older collie.
+	AccountKeySalt string
+	// AccountUsage is the newer usage state other machines on this machine's accounts reported, [] or nil for none.
+	AccountUsage []AccountUsage
 }
 
 // SessionStop is collie asking to stop a session now: the session, its task and why (e.g. "CI failed on 14c9e34").
@@ -226,6 +257,8 @@ func (c *Client) Heartbeat(ctx context.Context, hb Heartbeat) (*HeartbeatRespons
 		Update           *UpdateOffer    `json:"update"`
 		DoneSessionIDs   []int64         `json:"done_session_ids"`
 		StopSessions     []SessionStop   `json:"stop_sessions"`
+		AccountKeySalt   string          `json:"account_key_salt"`
+		AccountUsage     []AccountUsage  `json:"account_usage"`
 	}
 	if err := c.do(ctx, http.MethodPost, "/machine/v1/heartbeat", hb, &raw); err != nil {
 		return nil, err
@@ -238,6 +271,12 @@ func (c *Client) Heartbeat(ctx context.Context, hb Heartbeat) (*HeartbeatRespons
 	}
 	if raw.Update != nil && raw.Update.ID > 0 && raw.Update.Version != "" {
 		resp.Update = raw.Update
+	}
+	resp.AccountKeySalt = raw.AccountKeySalt
+	for _, u := range raw.AccountUsage {
+		if u.Agent != "" && u.AccountKey != "" && u.State != "" && !u.At.IsZero() {
+			resp.AccountUsage = append(resp.AccountUsage, u)
+		}
 	}
 	return resp, nil
 }

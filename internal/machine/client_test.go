@@ -589,3 +589,54 @@ func TestHeartbeatSendsAgentUsage(t *testing.T) {
 		t.Error("Heartbeat changed the caller's agent_usage")
 	}
 }
+
+// agent_accounts is left out when nil (no salt yet: collie keeps its stored keys) and sent as [] when empty; the
+// answer's account_key_salt and account_usage are decoded, dropping entries without an agent, key, state or time.
+func TestHeartbeatAccountsAndPeerUsage(t *testing.T) {
+	var bodies []map[string]json.RawMessage
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]json.RawMessage
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		bodies = append(bodies, b)
+		_, _ = w.Write([]byte(`{"bindings_version": 1, "account_key_salt": "abc123", "account_usage": [
+			{"agent":"claude","account_key":"0123456789abcdef0123456789abcdef","state":"on_credit","billing":"api","windows":[{"name":"five_hour","used_percent":100,"resets_at":null}],"until":"2026-12-13T15:00:00Z","at":"2026-12-13T10:00:00Z"},
+			{"agent":"codex","account_key":"","state":"plan","at":"2026-12-13T10:00:00Z"},
+			{"agent":"codex","account_key":"0123456789abcdef0123456789abcdef","state":"plan"}]}`))
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "tok", "test")
+	no := false
+	resp, err := c.Heartbeat(context.Background(), Heartbeat{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Heartbeat(context.Background(), Heartbeat{AgentAccounts: []AgentAccount{}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Heartbeat(context.Background(), Heartbeat{AgentAccounts: []AgentAccount{
+		{Agent: "claude", AccountKey: "0123456789abcdef0123456789abcdef", ExtraUsageEnabled: &no, BillingType: "stripe_subscription"},
+		{Agent: "codex", AccountKey: "fedcba9876543210fedcba9876543210"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := bodies[0]["agent_accounts"]; ok {
+		t.Errorf("agent_accounts without a salt = %s, want it left out", v)
+	}
+	if got := string(bodies[1]["agent_accounts"]); got != `[]` {
+		t.Errorf("empty agent_accounts = %s, want []", got)
+	}
+	want := `[{"agent":"claude","account_key":"0123456789abcdef0123456789abcdef","extra_usage_enabled":false,"billing_type":"stripe_subscription"},{"agent":"codex","account_key":"fedcba9876543210fedcba9876543210"}]`
+	if got := string(bodies[2]["agent_accounts"]); got != want {
+		t.Errorf("agent_accounts = %s\nwant %s", got, want)
+	}
+	if resp.AccountKeySalt != "abc123" {
+		t.Errorf("salt = %q", resp.AccountKeySalt)
+	}
+	if len(resp.AccountUsage) != 1 {
+		t.Fatalf("account_usage = %+v, want only the complete entry", resp.AccountUsage)
+	}
+	u := resp.AccountUsage[0]
+	if u.Agent != "claude" || u.State != UsageOnCredit || u.Billing != BillingAPI || u.Until == nil || len(u.Windows) != 1 || u.Windows[0].UsedPercent != 100 ||
+		!u.At.Equal(time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)) {
+		t.Errorf("account_usage[0] = %+v", u)
+	}
+}

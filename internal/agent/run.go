@@ -136,6 +136,9 @@ type Runner struct {
 	// ProbeUsage reads Claude's usage state with a cheap model call (session.ProbeClaudeUsage): with it, the heartbeat
 	// loop runs it in the background when Claude's cached state is older than UsageProbeEvery. Nil turns it off.
 	ProbeUsage func(ctx context.Context) (machine.AgentUsage, error)
+	// ReadAccounts reads the account each named agent is signed in to (discovery.ReadAccounts when nil): the
+	// heartbeat hashes it into agent_accounts once collie sent an account_key_salt.
+	ReadAccounts func(agents []string) []discovery.Account
 	// Updater replaces this binary with the release collie asks for (see update.go). Nil: the agent tells collie it
 	// cannot update itself.
 	Updater Updater
@@ -183,6 +186,8 @@ type Runner struct {
 	limits limitWatch
 	// usage is each agent's last usage state (plan, near its limit, on credit), from sessions and the probe.
 	usage usageWatch
+	// accounts is the account key salt collie sent and the keys last reported (heartbeat loop only).
+	accounts accountState
 }
 
 // signalRescan asks the inventory loop for a rescan without blocking; one already pending covers this one too.
@@ -522,6 +527,7 @@ func (r *Runner) heartbeatLoop(ctx context.Context, bound chan struct{}) error {
 		hb.AgentAuth = r.auth.snapshot()
 		hb.AgentLimits = r.limits.snapshot(r.now())
 		hb.AgentUsage = r.usageSnapshot(r.now())
+		hb.AgentAccounts = r.agentAccounts()
 		r.maybeProbe(ctx)
 		resp, err := r.API.Heartbeat(ctx, hb)
 		switch {
@@ -537,6 +543,7 @@ func (r *Runner) heartbeatLoop(ctx context.Context, bound chan struct{}) error {
 				st.Running = hb.Running
 			})
 			r.codebasesChanged(resp.CodebasesVersion, false)
+			r.accountsAnswered(resp)
 			for _, id := range resp.DoneSessionIDs {
 				r.markDone(id)
 			}
