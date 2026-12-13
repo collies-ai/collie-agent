@@ -66,7 +66,7 @@ type Remote interface {
 	PutInventory(ctx context.Context, repos []machine.InventoryRepo) error
 	Bindings(ctx context.Context) ([]machine.Binding, error)
 	PollDispatches(ctx context.Context, wait time.Duration) ([]machine.Dispatch, error)
-	Ack(ctx context.Context, dispatchID int64, accept bool, reason string) (*machine.Accepted, error)
+	Ack(ctx context.Context, dispatchID int64, accept bool, reason, agent string) (*machine.Accepted, error)
 }
 
 // Cable is the push channel (internal/cable.Client).
@@ -500,6 +500,7 @@ func (r *Runner) heartbeatLoop(ctx context.Context, bound chan struct{}) error {
 			Agents:         r.agents,
 			RootsCount:     len(r.settings().RootFolders),
 			SelfUpdate:     r.selfUpdateSupport(),
+			Capabilities:   machine.CurrentCapabilities,
 		}
 		if r.dispatcher != nil {
 			hb.Running = r.dispatcher.Running()

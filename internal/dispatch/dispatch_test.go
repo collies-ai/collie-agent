@@ -21,15 +21,17 @@ type ack struct {
 }
 
 type fakeAPI struct {
-	mu   sync.Mutex
-	acks []ack
-	err  map[int64]error
+	mu     sync.Mutex
+	acks   []ack
+	agents []string // the agent each ack sent
+	err    map[int64]error
 }
 
-func (f *fakeAPI) Ack(_ context.Context, id int64, accept bool, reason string) (*machine.Accepted, error) {
+func (f *fakeAPI) Ack(_ context.Context, id int64, accept bool, reason, agent string) (*machine.Accepted, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.acks = append(f.acks, ack{id, accept, reason})
+	f.agents = append(f.agents, agent)
 	if err := f.err[id]; err != nil {
 		return nil, err
 	}
@@ -682,5 +684,75 @@ func TestLoopDispatchesGoToLoopAndCodeBindingsOnly(t *testing.T) {
 	}
 	if !api.acks[4].Accept {
 		t.Errorf("loop on a loop binding: %+v", api.acks[4])
+	}
+}
+
+func TestRunsTheAgentTheDispatchNames(t *testing.T) {
+	api := &fakeAPI{}
+	sess := &fakeSessions{}
+	d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 5}
+	setBindings(t, d, []bindings.Binding{binding(1, "/code/collie", 5)})
+	ctx := context.Background()
+
+	o := offer(1, 1)
+	o.Agent = "codex" // the binding's agents map says claude for code
+	_ = d.Handle(ctx, o)
+	_ = d.Handle(ctx, offer(2, 1)) // no agent named: the binding's agent, as before
+	research := offer(3, 1)
+	research.Purpose = "research" // no research agent: falls back to code's
+	_ = d.Handle(ctx, research)
+
+	if len(sess.started) != 3 {
+		t.Fatalf("started = %+v", sess.started)
+	}
+	if got := []string{sess.started[0].Agent, sess.started[1].Agent, sess.started[2].Agent}; fmt.Sprint(got) != "[codex claude claude]" {
+		t.Errorf("agents started = %v, want [codex claude claude]", got)
+	}
+	if fmt.Sprint(api.agents) != "[codex claude claude]" {
+		t.Errorf("agents acked = %v, want [codex claude claude]", api.agents)
+	}
+}
+
+func TestNamedAgentThisMachineCannotRunFallsBack(t *testing.T) {
+	api := &fakeAPI{}
+	sess := &fakeSessions{refuse: "codex"}
+	d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 5}
+	setBindings(t, d, []bindings.Binding{binding(1, "/code/collie", 5)})
+
+	o := offer(1, 1)
+	o.Agent = "codex"
+	_ = d.Handle(context.Background(), o)
+	if len(sess.started) != 1 || sess.started[0].Agent != "claude" || api.agents[0] != "claude" {
+		t.Errorf("started = %+v, acked agents = %v; want claude", sess.started, api.agents)
+	}
+}
+
+func TestAgentsPinLimitsTheNamedAgent(t *testing.T) {
+	api := &fakeAPI{}
+	sess := &fakeSessions{}
+	d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 5}
+	pinned := binding(1, "/code/collie", 5)
+	pinned.Agents["code"] = "claude"
+	pinned.AgentPins = map[string][]string{"code": {"claude"}}
+	listed := binding(2, "/code/agent", 5)
+	listed.Agents["code"] = "claude"
+	listed.AgentPins = map[string][]string{"code": {"claude", "codex"}}
+	setBindings(t, d, []bindings.Binding{pinned, listed})
+	ctx := context.Background()
+
+	for _, o := range []machine.Dispatch{offer(1, 1), offer(2, 2)} {
+		o.Agent = "codex"
+		_ = d.Handle(ctx, o)
+	}
+	review := offer(3, 1)
+	review.Purpose, review.Agent = "reviewer", "claude" // the pin is on code only: reviewer takes what collie names
+	_ = d.Handle(ctx, review)
+
+	got := []string{}
+	for _, s := range sess.started {
+		got = append(got, s.Agent)
+	}
+	if fmt.Sprint(got) != "[claude codex claude]" || fmt.Sprint(api.agents) != "[claude codex claude]" {
+		t.Errorf("started %v, acked %v; want [claude codex claude]", got, api.agents)
 	}
 }

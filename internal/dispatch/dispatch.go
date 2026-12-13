@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/collies-ai/collie-agent/internal/bindings"
@@ -19,7 +21,8 @@ type Session struct {
 	ID       int64
 	Dispatch machine.Dispatch
 	Binding  bindings.Binding
-	// Agent is the agent CLI the binding names for this purpose (e.g. "claude", "codex").
+	// Agent is the agent CLI the session runs (e.g. "claude", "codex"): the one the dispatch names when this machine
+	// can run it and the local pin allows it, otherwise the binding's agent for the purpose.
 	Agent    string
 	Accepted machine.Accepted
 }
@@ -48,7 +51,8 @@ func (Unsupported) Start(context.Context, Session, func()) error {
 
 // Acker is the part of the machine API the dispatcher needs.
 type Acker interface {
-	Ack(ctx context.Context, dispatchID int64, accept bool, reason string) (*machine.Accepted, error)
+	// agent is the agent the accepted session starts ("" when declining).
+	Ack(ctx context.Context, dispatchID int64, accept bool, reason, agent string) (*machine.Accepted, error)
 }
 
 // Dispatcher handles offers. It is safe for concurrent use: offers arrive from the cable and the long-poll.
@@ -181,7 +185,7 @@ func (d *Dispatcher) Handle(ctx context.Context, m machine.Dispatch) error {
 		b.Folder = folder
 	}
 
-	acc, err := d.API.Ack(ctx, m.DispatchID, true, "")
+	acc, err := d.API.Ack(ctx, m.DispatchID, true, "", agent)
 	if err != nil {
 		d.release(key)
 		if errors.Is(err, machine.ErrRevoked) {
@@ -217,7 +221,7 @@ func (d *Dispatcher) Handle(ctx context.Context, m machine.Dispatch) error {
 // is declined again instead of dropped as a duplicate.
 func (d *Dispatcher) decline(ctx context.Context, key int64, m machine.Dispatch, reason string) error {
 	d.logf("declining dispatch %d (%s %s): %s", m.DispatchID, m.Kind, m.Reference, reason)
-	_, err := d.API.Ack(ctx, m.DispatchID, false, reason)
+	_, err := d.API.Ack(ctx, m.DispatchID, false, reason, "")
 	switch {
 	case err == nil, errors.Is(err, machine.ErrGone):
 		return nil
@@ -259,12 +263,15 @@ func (d *Dispatcher) reserve(key int64, m machine.Dispatch) (string, bindings.Bi
 	if !takes(b.Purpose, m.Purpose) {
 		return fmt.Sprintf("runner %d is a %s binding and does not take %q dispatches", m.RunnerID, purposeName(b.Purpose), m.Purpose), b, ""
 	}
-	agent := agentFor(b, m.Purpose)
+	agent, why := d.chooseAgent(b, m)
 	if agent == "" {
 		return fmt.Sprintf("no agent configured for purpose %q", m.Purpose), b, ""
 	}
 	if err := d.Sessions.CanRun(agent); err != nil {
 		return err.Error(), b, ""
+	}
+	if why != "" {
+		d.logf("dispatch %d names %s, running %s instead: %s", m.DispatchID, m.Agent, agent, why)
 	}
 	uncapped := Uncapped(m.Purpose)
 	busy, busyRunner := 0, 0
@@ -320,18 +327,45 @@ func takes(binding, dispatch string) bool {
 	return true
 }
 
+// chooseAgent is the agent an offer runs: the one the dispatch names (collie picks it from the binding's agent list)
+// when the local pin allows it and this machine can run it; otherwise the binding's agent for the purpose (agentFor),
+// which is the pinned one when the config pins it. why says why the named agent was passed over ("" when it runs or
+// none was named).
+func (d *Dispatcher) chooseAgent(b bindings.Binding, m machine.Dispatch) (agent, why string) {
+	fallback := agentFor(b, m.Purpose)
+	if m.Agent == "" || m.Agent == fallback {
+		return fallback, ""
+	}
+	if pin, ok := b.AgentPins[agentKey(b, m.Purpose)]; ok && !slices.Contains(pin, m.Agent) {
+		return fallback, "the local config pins " + strings.Join(pin, ", ")
+	}
+	if err := d.Sessions.CanRun(m.Agent); err != nil {
+		if fallback == "" {
+			return m.Agent, "" // nothing else to run: decline with its reason
+		}
+		return fallback, err.Error()
+	}
+	return m.Agent, ""
+}
+
 // agentFor is the binding's agent for the dispatch's purpose. Research with no research agent of its own runs on the
 // code agent: collie offers research to a codebase's code bindings when it has no research binding (RunnerPool), and
 // the worker prompt takes "research #N". A loop on a code binding runs on its code agent the same way, unless
 // the binding names a loop agent.
 func agentFor(b bindings.Binding, purpose string) string {
+	return b.Agents[agentKey(b, purpose)]
+}
+
+// agentKey is the purpose whose agent (and agents pin) a dispatch of this purpose uses: its own, or code for research
+// and loops when the binding names no agent for them.
+func agentKey(b bindings.Binding, purpose string) string {
 	if purpose == "" {
 		purpose = "code"
 	}
-	if agent := b.Agents[purpose]; agent != "" || (purpose != "research" && purpose != bindings.LoopPurpose) {
-		return agent
+	if b.Agents[purpose] != "" || (purpose != "research" && purpose != bindings.LoopPurpose) {
+		return purpose
 	}
-	return b.Agents["code"]
+	return "code"
 }
 
 // purposeName is a binding's purpose as people read it; collie's default purpose is code.

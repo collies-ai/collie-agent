@@ -25,18 +25,19 @@ import (
 
 // fakeAPI records the lifecycle calls.
 type fakeAPI struct {
-	mu        sync.Mutex
-	started   []string // session_url of each started event ("" for the first one)
-	finished  []int
-	renewals  int
-	renewErr  error
-	startErr  error
-	startHold chan struct{} // when set, started events wait for it to close
-	finishErr []error       // returned by successive finished calls, then nil
-	usage     []*machine.Usage
-	reviews   []json.RawMessage
-	reasons   []string // reason of each finished event
-	failures  []*machine.Failure
+	mu             sync.Mutex
+	started        []string // session_url of each started event ("" for the first one)
+	finished       []int
+	finishedAgents []string // agent of each finished event
+	renewals       int
+	renewErr       error
+	startErr       error
+	startHold      chan struct{} // when set, started events wait for it to close
+	finishErr      []error       // returned by successive finished calls, then nil
+	usage          []*machine.Usage
+	reviews        []json.RawMessage
+	reasons        []string // reason of each finished event
+	failures       []*machine.Failure
 	// resuming
 	reissued     []int64
 	reissueErr   error
@@ -101,7 +102,7 @@ func (f *fakeAPI) SessionStarted(_ context.Context, _ int64, url string, agent *
 	return nil
 }
 
-func (f *fakeAPI) SessionFinished(_ context.Context, _ int64, code int, usage *machine.Usage, review json.RawMessage, reason string, failure *machine.Failure) error {
+func (f *fakeAPI) SessionFinished(_ context.Context, _ int64, agent string, code int, usage *machine.Usage, review json.RawMessage, reason string, failure *machine.Failure) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(f.finishErr) > 0 {
@@ -110,6 +111,7 @@ func (f *fakeAPI) SessionFinished(_ context.Context, _ int64, code int, usage *m
 		return err
 	}
 	f.finished = append(f.finished, code)
+	f.finishedAgents = append(f.finishedAgents, agent)
 	f.usage = append(f.usage, usage)
 	f.reviews = append(f.reviews, review)
 	f.reasons = append(f.reasons, reason)
@@ -481,6 +483,11 @@ func TestCodexSessionNeverGoesThroughClaude(t *testing.T) {
 	if len(finished) != 1 || finished[0] != 0 {
 		t.Errorf("finished = %v", finished)
 	}
+	api.mu.Lock()
+	if fmt.Sprint(api.finishedAgents) != "[codex]" {
+		t.Errorf("finished event agents = %v, want [codex]", api.finishedAgents)
+	}
+	api.mu.Unlock()
 	if c, _ := (Codex{}).Command(Launch{PermissionMode: "auto", TokenEnv: TokenEnv}); !strings.Contains(strings.Join(c.Args, " "), "--sandbox workspace-write") {
 		t.Errorf("auto mode: %q", c.Args)
 	}
@@ -654,7 +661,7 @@ type ackRecorder struct {
 	acks []bool
 }
 
-func (a *ackRecorder) Ack(_ context.Context, id int64, accept bool, _ string) (*machine.Accepted, error) {
+func (a *ackRecorder) Ack(_ context.Context, id int64, accept bool, _, _ string) (*machine.Accepted, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.acks = append(a.acks, accept)

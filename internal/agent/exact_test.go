@@ -34,7 +34,7 @@ func (f *flakyRemote) Bindings(context.Context) ([]machine.Binding, error) {
 func (f *flakyRemote) PollDispatches(context.Context, time.Duration) ([]machine.Dispatch, error) {
 	return nil, nil
 }
-func (f *flakyRemote) Ack(_ context.Context, id int64, accept bool, _ string) (*machine.Accepted, error) {
+func (f *flakyRemote) Ack(_ context.Context, id int64, accept bool, _, _ string) (*machine.Accepted, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.acks = append(f.acks, accept)

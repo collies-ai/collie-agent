@@ -44,16 +44,64 @@ type Settings struct {
 // this machine whatever collie says. Purpose and Environment only narrow a match by project + codebase (an ops
 // binding is one per codebase × environment); they are never overridden.
 type PinnedBinding struct {
-	RunnerID       int64             `json:"runner_id,omitempty"`
-	Project        string            `json:"project,omitempty"`
-	Codebase       string            `json:"codebase,omitempty"`
-	Purpose        string            `json:"purpose,omitempty"`
-	Environment    string            `json:"environment,omitempty"`
-	Folder         string            `json:"folder,omitempty"`
-	Agents         map[string]string `json:"agents,omitempty"`
-	PermissionMode string            `json:"permission_mode,omitempty"`
-	MaxConcurrency int               `json:"max_concurrency,omitempty"`
-	Disabled       bool              `json:"disabled,omitempty"`
+	RunnerID    int64  `json:"runner_id,omitempty"`
+	Project     string `json:"project,omitempty"`
+	Codebase    string `json:"codebase,omitempty"`
+	Purpose     string `json:"purpose,omitempty"`
+	Environment string `json:"environment,omitempty"`
+	Folder      string `json:"folder,omitempty"`
+	// Agents pins the agents of each purpose this binding may run: one agent ("code": "codex") or a list
+	// ("code": ["codex", "claude"]). The first is the one it runs when collie names none, or names one the pin
+	// leaves out.
+	Agents         map[string]AgentPin `json:"agents,omitempty"`
+	PermissionMode string              `json:"permission_mode,omitempty"`
+	MaxConcurrency int                 `json:"max_concurrency,omitempty"`
+	Disabled       bool                `json:"disabled,omitempty"`
+}
+
+// AgentPin is the agents a pin allows for one purpose, first the one it prefers. In config.json it is a string (one
+// agent, as before lists were allowed) or an array of strings.
+type AgentPin []string
+
+// UnmarshalJSON reads a string or an array of strings.
+func (p *AgentPin) UnmarshalJSON(data []byte) error {
+	var one string
+	if err := json.Unmarshal(data, &one); err == nil {
+		if one == "" {
+			*p = nil
+		} else {
+			*p = AgentPin{one}
+		}
+		return nil
+	}
+	var many []string
+	if err := json.Unmarshal(data, &many); err != nil {
+		return fmt.Errorf("an agents pin is an agent name or a list of them: %w", err)
+	}
+	out := AgentPin{}
+	for _, a := range many {
+		if a != "" && !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	*p = out
+	return nil
+}
+
+// MarshalJSON writes a single agent as a string, so a config written before lists were allowed keeps its shape.
+func (p AgentPin) MarshalJSON() ([]byte, error) {
+	if len(p) == 1 {
+		return json.Marshal(p[0])
+	}
+	return json.Marshal([]string(p))
+}
+
+// Primary is the agent the pin prefers ("" for an empty pin).
+func (p AgentPin) Primary() string {
+	if len(p) == 0 {
+		return ""
+	}
+	return p[0]
 }
 
 // DiscoverSources are the sources Discover accepts.

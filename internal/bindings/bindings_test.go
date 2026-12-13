@@ -1,6 +1,7 @@
 package bindings
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -90,7 +91,7 @@ func TestPinnedBindingsOverrideCollie(t *testing.T) {
 		RootFolders: []string{root},
 		Bindings: []config.PinnedBinding{
 			// by project + codebase: another folder, codex for code, more concurrency, a stricter mode
-			{Project: "collies", Codebase: "collie", Folder: localDir, Agents: map[string]string{"code": "codex"}, PermissionMode: "plan", MaxConcurrency: 3},
+			{Project: "collies", Codebase: "collie", Folder: localDir, Agents: map[string]config.AgentPin{"code": {"codex"}}, PermissionMode: "plan", MaxConcurrency: 3},
 			// by runner id: turned off on this machine
 			{RunnerID: 2, Disabled: true},
 			// a pin can also fix a folder collie got wrong
@@ -109,6 +110,9 @@ func TestPinnedBindingsOverrideCollie(t *testing.T) {
 	}
 	if server[0].Agents["code"] != "claude" {
 		t.Error("Resolve changed collie's binding in place")
+	}
+	if fmt.Sprint(b.AgentPins) != "map[code:[codex]]" {
+		t.Errorf("agent pins = %v", b.AgentPins)
 	}
 	if got[1].Usable() || got[1].Refused != "disabled in the local config" {
 		t.Errorf("disabled pin: %+v", got[1])
@@ -369,5 +373,25 @@ func TestAPinWithAnEnvironmentMatchesOnlyThatOpsBinding(t *testing.T) {
 	}
 	if got[2].Pinned || got[2].Folder != root {
 		t.Errorf("code binding: %+v", got[2])
+	}
+}
+
+// A pin with a list of agents keeps the list as the allowed set and makes its first one the purpose's agent; collie's
+// agent_order is kept as collie sent it.
+func TestAgentsPinWithAList(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "collie")
+	_ = os.MkdirAll(dir, 0o755)
+	server := []machine.Binding{{RunnerID: 1, Project: "collies", Codebase: "collie", Purpose: "code", Folder: dir,
+		Agents: map[string]string{"code": "claude"}, AgentOrder: map[string][]string{"code": {"claude", "codex"}}, MaxConcurrency: 1}}
+	s := &config.Settings{RootFolders: []string{root}, Bindings: []config.PinnedBinding{
+		{RunnerID: 1, Agents: map[string]config.AgentPin{"code": {"codex", "claude"}, "reviewer": {}}}}}
+	b := Resolve(server, s, roots(root))[0]
+	if b.Agents["code"] != "codex" || fmt.Sprint(b.AgentPins) != "map[code:[codex claude]]" || fmt.Sprint(b.AgentOrder) != "map[code:[claude codex]]" {
+		t.Errorf("binding = %+v", b)
+	}
+	server[0].AgentOrder["code"][0] = "x"
+	if b.AgentOrder["code"][0] != "claude" {
+		t.Error("Resolve shares collie's agent_order")
 	}
 }

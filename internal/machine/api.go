@@ -40,16 +40,21 @@ type InventoryClone struct {
 
 // Binding is a machine runner: a folder of this machine bound to a project's codebase (GET /machine/v1/bindings).
 type Binding struct {
-	RunnerID       int64             `json:"runner_id"`
-	Project        string            `json:"project"`
-	Codebase       string            `json:"codebase"`
-	CodebaseID     int64             `json:"codebase_id"`
-	RepoFullName   string            `json:"repo_full_name"`
-	Purpose        string            `json:"purpose"`
-	Folder         string            `json:"folder"`
-	Agents         map[string]string `json:"agents"`
-	PermissionMode string            `json:"permission_mode"`
-	MaxConcurrency int               `json:"max_concurrency"`
+	RunnerID     int64  `json:"runner_id"`
+	Project      string `json:"project"`
+	Codebase     string `json:"codebase"`
+	CodebaseID   int64  `json:"codebase_id"`
+	RepoFullName string `json:"repo_full_name"`
+	Purpose      string `json:"purpose"`
+	Folder       string `json:"folder"`
+	// Agents is the primary agent of each purpose (the first of AgentOrder). It stays one string per purpose:
+	// older poimo-agents decode it as map[string]string.
+	Agents map[string]string `json:"agents"`
+	// AgentOrder is every agent listed for each purpose, in collie's order (absent from an older collie). collie
+	// picks the agent of each dispatch from it and names it in Dispatch.Agent.
+	AgentOrder     map[string][]string `json:"agent_order,omitempty"`
+	PermissionMode string              `json:"permission_mode"`
+	MaxConcurrency int                 `json:"max_concurrency"`
 	// Environment is the one environment of the codebase an ops binding operates (production, staging...): collie
 	// binds ops per purpose × codebase × environment. Empty for the other purposes and from an older collie.
 	Environment string `json:"environment,omitempty"`
@@ -88,6 +93,10 @@ type Dispatch struct {
 	// Environment is the environment an ops session acts on (purpose ops, job reference "collie ops #N"), exported to
 	// the session as COLLIE_ENVIRONMENT. Empty for the other purposes and from an older collie.
 	Environment string `json:"environment,omitempty"`
+	// Agent is the agent CLI collie chose for this session ("claude", "codex"). poimo-agent runs it when this
+	// machine can and the local config's agents pin allows it; otherwise the binding's agent for the purpose.
+	// Empty from an older collie, or one that saw no dispatch_agent capability: then the binding's agent runs.
+	Agent string `json:"agent,omitempty"`
 }
 
 // PullRequest names a pull request: its repo ("owner/name"), number and, when collie knows it, its head commit.
@@ -179,10 +188,14 @@ func (c *Client) PollDispatches(ctx context.Context, wait time.Duration) ([]Disp
 
 // Ack accepts or declines an offer. Accepting returns the session; declining returns (nil, nil). ErrGone means the
 // offer is no longer this machine's.
-func (c *Client) Ack(ctx context.Context, dispatchID int64, accept bool, reason string) (*Accepted, error) {
+// agent is the agent CLI the session will start (sent only when accepting): collie records it on the session.
+func (c *Client) Ack(ctx context.Context, dispatchID int64, accept bool, reason, agent string) (*Accepted, error) {
 	body := map[string]any{"accepted": accept}
 	if reason != "" {
 		body["reason"] = reason
+	}
+	if accept && agent != "" {
+		body["agent"] = agent
 	}
 	var out Accepted
 	path := fmt.Sprintf("/machine/v1/dispatches/%d/ack", dispatchID)
@@ -269,9 +282,13 @@ type Failure struct {
 // SessionFinished reports that the agent process ended, with its exit code and, when known, its usage, the review the
 // agent answered with (a review session whose agent takes an output schema), why it failed (reason, e.g. "collie
 // MCP unavailable in the session: needs auth") and what failed (failure, e.g. the agent could not log in): collie
-// fails the run the session left unfinished with it. A collie that does not know reason or failure ignores them.
-func (c *Client) SessionFinished(ctx context.Context, sessionID int64, exitCode int, usage *Usage, review json.RawMessage, reason string, failure *Failure) error {
+// fails the run the session left unfinished with it. agent is the agent CLI the session ran: collie records it on the
+// session. A collie that does not know reason, failure or agent ignores them.
+func (c *Client) SessionFinished(ctx context.Context, sessionID int64, agent string, exitCode int, usage *Usage, review json.RawMessage, reason string, failure *Failure) error {
 	body := map[string]any{"event": "finished", "exit_code": exitCode}
+	if agent != "" {
+		body["agent"] = agent
+	}
 	if failure != nil {
 		f := *failure
 		if len(f.Message) > FinishedReasonMax {

@@ -516,7 +516,7 @@ type slowRevokedAck struct {
 	*machine.Client
 }
 
-func (s slowRevokedAck) Ack(ctx context.Context, id int64, accept bool, reason string) (*machine.Accepted, error) {
+func (s slowRevokedAck) Ack(ctx context.Context, id int64, accept bool, reason, agent string) (*machine.Accepted, error) {
 	select {
 	case <-time.After(150 * time.Millisecond):
 	case <-ctx.Done():

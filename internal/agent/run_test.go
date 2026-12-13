@@ -285,4 +285,7 @@ func TestTheHeartbeatCarriesBusySessions(t *testing.T) {
 	if b := api.sent[1].BusySessions; len(b) != 0 {
 		t.Errorf("second heartbeat busy_sessions = %+v, want none once the command ended", b)
 	}
+	if !api.sent[0].Capabilities.DispatchAgent {
+		t.Errorf("heartbeat capabilities = %+v, want dispatch_agent", api.sent[0].Capabilities)
+	}
 }
