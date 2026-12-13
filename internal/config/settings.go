@@ -60,7 +60,9 @@ type PinnedBinding struct {
 }
 
 // AgentPin is the agents a pin allows for one purpose, first the one it prefers. In config.json it is a string (one
-// agent, as before lists were allowed) or an array of strings.
+// agent, as before lists were allowed) or an array of strings. An empty string (or an empty array) is an explicit
+// override that allows no agent: the binding declines that purpose, as an empty agent did before lists. It decodes
+// to an empty, non-nil AgentPin, so it is told apart from a purpose the pin does not name.
 type AgentPin []string
 
 // UnmarshalJSON reads a string or an array of strings.
@@ -68,7 +70,7 @@ func (p *AgentPin) UnmarshalJSON(data []byte) error {
 	var one string
 	if err := json.Unmarshal(data, &one); err == nil {
 		if one == "" {
-			*p = nil
+			*p = AgentPin{}
 		} else {
 			*p = AgentPin{one}
 		}
@@ -88,9 +90,13 @@ func (p *AgentPin) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// MarshalJSON writes a single agent as a string, so a config written before lists were allowed keeps its shape.
+// MarshalJSON writes a single agent, or none, as a string, so a config written before lists were allowed keeps its
+// shape.
 func (p AgentPin) MarshalJSON() ([]byte, error) {
-	if len(p) == 1 {
+	switch len(p) {
+	case 0:
+		return json.Marshal("")
+	case 1:
 		return json.Marshal(p[0])
 	}
 	return json.Marshal([]string(p))

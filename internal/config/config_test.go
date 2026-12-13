@@ -179,6 +179,17 @@ func TestAgentsPinIsAStringOrAList(t *testing.T) {
 	if err != nil || string(out) != `{"code":"codex","reviewer":["claude","codex"]}` {
 		t.Errorf("marshal = %s, %v", out, err)
 	}
+	// An empty agent (a config from before lists) is an explicit override that allows none, kept apart from no pin.
+	var empty map[string]AgentPin
+	if err := json.Unmarshal([]byte(`{"code": "", "reviewer": []}`), &empty); err != nil {
+		t.Fatal(err)
+	}
+	if empty["code"] == nil || len(empty["code"]) != 0 || empty["reviewer"] == nil || len(empty["reviewer"]) != 0 {
+		t.Errorf("empty pins = %#v, want empty non-nil", empty)
+	}
+	if out, _ := json.Marshal(empty); string(out) != `{"code":"","reviewer":""}` {
+		t.Errorf("empty pins marshal = %s", out)
+	}
 	var bad AgentPin
 	if err := json.Unmarshal([]byte(`{"code": 1}`), &bad); err == nil {
 		t.Error("an object was accepted as an agents pin")

@@ -153,9 +153,10 @@ func apply(b *Binding, p *config.PinnedBinding) {
 		}
 	}
 	for purpose, pin := range p.Agents {
-		if len(pin) == 0 {
+		if pin == nil {
 			continue
 		}
+		// An empty pin is an explicit override: no agent for that purpose, so the dispatcher declines it (named or not).
 		if b.Agents == nil {
 			b.Agents = map[string]string{}
 		}
