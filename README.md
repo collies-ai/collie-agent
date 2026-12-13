@@ -722,7 +722,14 @@ machine of the same owner signed in to the same account.
   leave the machine and are never logged. Until collie sends a salt (an older collie), no key is sent.
 - **One probe per account**: when another machine on the same account reported a newer usage state, collie returns it
   in the answer's `account_usage`. poimo-agent takes it as that agent's state, seen by `peer`, when it is newer than
-  its own, so the background Claude probe is skipped while it is fresh (30 minutes).
+  its own, so the background Claude probe is skipped while it is fresh (30 minutes). The probe is decided after each
+  heartbeat's answer, not before; right after a new salt it waits for the next answer, the first one for the keys
+  (sent at once). When a heartbeat fails, the cached state alone decides.
+- **Switching accounts**: every cached usage state is kept with the account it was seen on (a local fingerprint in
+  `agent-usage.json`, a sha256 of the identity that is never sent). Each heartbeat resolves the accounts before it
+  reports: a state seen on another account than the agent's current one (or on none) is dropped, also after a
+  restart, and so is a usage limit when the agent's account changed. A state cached by an older poimo-agent, which
+  tracked no account, is taken as the current account's.
 
 ## Protocol
 

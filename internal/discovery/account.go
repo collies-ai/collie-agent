@@ -35,6 +35,13 @@ func (a Account) Key(salt string) string {
 	return hex.EncodeToString(m.Sum(nil))[:AccountKeyLen]
 }
 
+// Fingerprint tells this account from another one on this machine without the salt: the first AccountKeyLen hex
+// characters of sha256 of the identity. It is kept locally (agent-usage.json) and never sent.
+func (a Account) Fingerprint() string {
+	sum := sha256.Sum256([]byte("poimo-agent-local:" + a.identity))
+	return hex.EncodeToString(sum[:])[:AccountKeyLen]
+}
+
 // String never shows the identity.
 func (a Account) String() string { return a.Agent + " account" }
 

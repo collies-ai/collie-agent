@@ -524,11 +524,13 @@ func (r *Runner) heartbeatLoop(ctx context.Context, bound chan struct{}) error {
 		if br, ok := r.Sessions.(BusyReporter); ok {
 			hb.BusySessions = br.Busy()
 		}
+		// The accounts are resolved first: a state or limit seen on an account the agent left is not reported.
+		accts := r.readAccounts()
+		r.resolveAccounts(accts)
 		hb.AgentAuth = r.auth.snapshot()
 		hb.AgentLimits = r.limits.snapshot(r.now())
 		hb.AgentUsage = r.usageSnapshot(r.now())
-		hb.AgentAccounts = r.agentAccounts()
-		r.maybeProbe(ctx)
+		hb.AgentAccounts = r.agentAccounts(accts)
 		resp, err := r.API.Heartbeat(ctx, hb)
 		switch {
 		case err == nil:
@@ -543,7 +545,11 @@ func (r *Runner) heartbeatLoop(ctx context.Context, bound chan struct{}) error {
 				st.Running = hb.Running
 			})
 			r.codebasesChanged(resp.CodebasesVersion, false)
-			r.accountsAnswered(resp)
+			// The probe is decided after the answer: a peer's fresh state for the same account makes it unneeded. Not
+			// while the keys of a new salt are still to be sent: that heartbeat goes out now, and its answer decides.
+			if !r.accountsAnswered(resp) {
+				r.maybeProbe(ctx)
+			}
 			for _, id := range resp.DoneSessionIDs {
 				r.markDone(id)
 			}
@@ -570,6 +576,7 @@ func (r *Runner) heartbeatLoop(ctx context.Context, bound chan struct{}) error {
 		case errors.Is(err, machine.ErrRevoked):
 			return err
 		default:
+			r.maybeProbe(ctx) // collie cannot tell about peers now: the cached state alone decides
 			failures++
 			backoff = nextBackoff(backoff)
 			r.logger().Printf("heartbeat failed (retrying in %s): %v", backoff, err)

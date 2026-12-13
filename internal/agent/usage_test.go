@@ -153,7 +153,7 @@ func TestAPeerStateSkipsTheProbe(t *testing.T) {
 	r.usageSeen("claude", machine.AgentUsage{State: machine.UsagePlan, Billing: machine.BillingSubscription, Source: machine.UsageFromSession, At: now.Add(-time.Hour)})
 
 	r.accountsAnswered(&machine.HeartbeatResponse{AccountKeySalt: testAccountSalt})
-	accts := r.agentAccounts()
+	accts := r.agentAccounts(r.readAccounts())
 	if len(accts) != 1 {
 		t.Fatalf("agent_accounts = %+v", accts)
 	}
