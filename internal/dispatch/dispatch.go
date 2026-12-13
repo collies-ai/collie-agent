@@ -105,6 +105,28 @@ func (d *Dispatcher) AllowedAgents() []machine.AllowedAgents {
 	return bindings.AllowedAgents(bs)
 }
 
+// UsesAgent says whether a usable binding may run the agent: one of its purposes names it, or collie lists it.
+func (d *Dispatcher) UsesAgent(agent string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, b := range d.bindings {
+		if !b.Usable() {
+			continue
+		}
+		for _, a := range b.Agents {
+			if a == agent {
+				return true
+			}
+		}
+		for _, order := range b.AgentOrder {
+			if slices.Contains(order, agent) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Running returns the ids of the sessions running now, for the heartbeat.
 func (d *Dispatcher) Running() []string {
 	d.mu.Lock()

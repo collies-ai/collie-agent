@@ -50,6 +50,44 @@ type Heartbeat struct {
 	// AllowedAgents are the binding × purpose pairs whose local agents pin narrows what collie configured, with the
 	// agents this machine will run: collie dispatches only those there. Always sent, [] when nothing is narrowed.
 	AllowedAgents []AllowedAgents `json:"allowed_agents"`
+	// AgentUsage is where each agent stands against its plan on this machine (plan, near its limit, on credit) and
+	// how its sessions are billed: collie moves work away from an agent on credit. Always sent, [] when unknown.
+	AgentUsage []AgentUsage `json:"agent_usage"`
+}
+
+// Usage states and billings of AgentUsage.
+const (
+	UsagePlan      = "plan"
+	UsageNearLimit = "near_limit"
+	UsageOnCredit  = "on_credit"
+
+	BillingSubscription = "subscription"
+	BillingAPI          = "api"
+
+	UsageFromSession = "session"
+	UsageFromProbe   = "probe"
+)
+
+// AgentUsage is an agent's usage state on this machine as last seen: State plan, near_limit or on_credit; Billing
+// subscription or api (what a session started now would be charged as); Windows the plan's usage windows; Until
+// when a near_limit or on_credit state is expected to lift (nil when unknown or plan); Source session (a session's
+// own events) or probe (a check poimo-agent ran); At when it was seen.
+type AgentUsage struct {
+	Agent   string        `json:"agent"`
+	State   string        `json:"state"`
+	Billing string        `json:"billing"`
+	Windows []UsageWindow `json:"windows"`
+	Until   *time.Time    `json:"until"`
+	Source  string        `json:"source"`
+	At      time.Time     `json:"at"`
+}
+
+// UsageWindow is one of a plan's usage windows (five_hour, seven_day, primary, secondary...): how much of it is used
+// (0-100) and when it resets (nil when unknown).
+type UsageWindow struct {
+	Name        string     `json:"name"`
+	UsedPercent float64    `json:"used_percent"`
+	ResetsAt    *time.Time `json:"resets_at"`
 }
 
 // AllowedAgents is the agents a local pin allows for one purpose of one binding (runner_id, as in GET
@@ -175,6 +213,12 @@ func (c *Client) Heartbeat(ctx context.Context, hb Heartbeat) (*HeartbeatRespons
 	}
 	if hb.AllowedAgents == nil {
 		hb.AllowedAgents = []AllowedAgents{}
+	}
+	hb.AgentUsage = append([]AgentUsage{}, hb.AgentUsage...)
+	for i := range hb.AgentUsage {
+		if hb.AgentUsage[i].Windows == nil {
+			hb.AgentUsage[i].Windows = []UsageWindow{}
+		}
 	}
 	var raw struct {
 		BindingsVersion  json.RawMessage `json:"bindings_version"`
