@@ -40,7 +40,7 @@ type API interface {
 	RenewSessionToken(ctx context.Context, sessionID int64) (time.Time, error)
 	SessionStarted(ctx context.Context, sessionID int64, sessionURL string, agent *machine.AgentStart) error
 	// reason says why the session failed when poimo-agent knows (collie's MCP was not available in it), or "".
-	SessionFinished(ctx context.Context, sessionID int64, exitCode int, usage *machine.Usage, review json.RawMessage, reason string, failure *machine.Failure) error
+	SessionFinished(ctx context.Context, sessionID int64, agent string, exitCode int, usage *machine.Usage, review json.RawMessage, reason string, failure *machine.Failure) error
 	// Resuming after a restart: a new token for a session collie still holds, and the suspend/resume events.
 	ReissueSessionToken(ctx context.Context, sessionID int64) (*machine.Reissued, error)
 	SessionSuspended(ctx context.Context, sessionID int64) error
@@ -545,7 +545,7 @@ func (m *Manager) Start(ctx context.Context, s dispatch.Session, done func()) er
 		m.wg.Add(1)
 		go func() {
 			defer m.wg.Done()
-			m.report(ctx, s.ID, "finished", func(c context.Context) error { return m.API.SessionFinished(c, s.ID, -1, nil, nil, "", nil) })
+			m.report(ctx, s.ID, "finished", func(c context.Context) error { return m.API.SessionFinished(c, s.ID, s.Agent, -1, nil, nil, "", nil) })
 		}()
 	}
 	return err
@@ -719,7 +719,7 @@ func (m *Manager) run(ctx context.Context, s dispatch.Session, a Adapter, binary
 			review = m.readReview(s.ID, dir)
 		}
 		emit("finished", func(c context.Context) error {
-			return m.API.SessionFinished(c, s.ID, exitCode, usage, review, reason, failure)
+			return m.API.SessionFinished(c, s.ID, s.Agent, exitCode, usage, review, reason, failure)
 		})
 		if reason != "" {
 			m.logf("session %d finished with exit code %d: %s", s.ID, exitCode, reason)

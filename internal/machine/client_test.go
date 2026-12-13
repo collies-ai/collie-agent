@@ -135,10 +135,10 @@ func TestSessionFinishedSendsTheReview(t *testing.T) {
 	defer srv.Close()
 	c := NewClient(srv.URL, "tok", "test")
 	review := json.RawMessage(`{"verdict":"approve","summary":"ok","reason":"","findings":[]}`)
-	if err := c.SessionFinished(context.Background(), 7, 0, nil, review, "", nil); err != nil {
+	if err := c.SessionFinished(context.Background(), 7, "", 0, nil, review, "", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.SessionFinished(context.Background(), 8, 0, nil, nil, "", nil); err != nil {
+	if err := c.SessionFinished(context.Background(), 8, "", 0, nil, nil, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if string(bodies[0]["review"]) != string(review) {
@@ -162,13 +162,13 @@ func TestSessionFinishedSendsTheReason(t *testing.T) {
 	defer srv.Close()
 	c := NewClient(srv.URL, "tok", "test")
 	reason := "collie MCP unavailable in the session: needs auth"
-	if err := c.SessionFinished(context.Background(), 7, 143, nil, nil, reason, nil); err != nil {
+	if err := c.SessionFinished(context.Background(), 7, "", 143, nil, nil, reason, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.SessionFinished(context.Background(), 8, 0, nil, nil, "", nil); err != nil {
+	if err := c.SessionFinished(context.Background(), 8, "", 0, nil, nil, "", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.SessionFinished(context.Background(), 9, 1, nil, nil, strings.Repeat("x", FinishedReasonMax+50), nil); err != nil {
+	if err := c.SessionFinished(context.Background(), 9, "", 1, nil, nil, strings.Repeat("x", FinishedReasonMax+50), nil); err != nil {
 		t.Fatal(err)
 	}
 	if bodies[0]["event"] != "finished" || bodies[0]["reason"] != reason {
@@ -195,10 +195,10 @@ func TestSessionFinishedSendsTheFailure(t *testing.T) {
 	defer srv.Close()
 	c := NewClient(srv.URL, "tok", "test")
 	f := &Failure{Kind: "auth", Agent: "codex", Message: strings.Repeat("y", FinishedReasonMax+5)}
-	if err := c.SessionFinished(context.Background(), 7, 1, nil, nil, "", f); err != nil {
+	if err := c.SessionFinished(context.Background(), 7, "", 1, nil, nil, "", f); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.SessionFinished(context.Background(), 8, 0, nil, nil, "", nil); err != nil {
+	if err := c.SessionFinished(context.Background(), 8, "", 0, nil, nil, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := bodies[0]["failure"].(map[string]any)
@@ -419,10 +419,10 @@ func TestSessionFinishedSendsTheUsageLimit(t *testing.T) {
 	defer srv.Close()
 	c := NewClient(srv.URL, "tok", "test")
 	resets := time.Date(2026, 12, 9, 22, 54, 4, 0, time.UTC)
-	if err := c.SessionFinished(context.Background(), 7, 1, nil, nil, "", &Failure{Kind: "usage_limit", Agent: "codex", Message: "m", ResetsAt: &resets}); err != nil {
+	if err := c.SessionFinished(context.Background(), 7, "", 1, nil, nil, "", &Failure{Kind: "usage_limit", Agent: "codex", Message: "m", ResetsAt: &resets}); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.SessionFinished(context.Background(), 8, 1, nil, nil, "", &Failure{Kind: "usage_limit", Agent: "claude", Message: "m"}); err != nil {
+	if err := c.SessionFinished(context.Background(), 8, "", 1, nil, nil, "", &Failure{Kind: "usage_limit", Agent: "claude", Message: "m"}); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{`{"kind":"usage_limit","agent":"codex","message":"m","resets_at":"2026-12-09T22:54:04Z"}`, `{"kind":"usage_limit","agent":"claude","message":"m"}`}
@@ -474,5 +474,57 @@ func TestSessionStartedSendsTheAgentSession(t *testing.T) {
 	}
 	if b := bodies[2]; b["session_url"] != "https://claude.ai/code/session_x" || b["agent_session_id"] != nil || b["resumed"] != nil {
 		t.Errorf("other started = %v", b)
+	}
+}
+
+// The heartbeat says this poimo-agent runs the agent a dispatch names; the bindings carry agent_order, and a dispatch
+// its agent; the ack and the finished event send the agent that started.
+func TestDispatchAgentContract(t *testing.T) {
+	bodies := map[string]map[string]json.RawMessage{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]json.RawMessage
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		bodies[r.URL.Path] = b
+		switch r.URL.Path {
+		case "/machine/v1/bindings":
+			_, _ = w.Write([]byte(`[{"runner_id":1,"purpose":"code","agents":{"code":"claude"},"agent_order":{"code":["claude","codex"]}}]`))
+		case "/machine/v1/dispatches/5/ack":
+			_, _ = w.Write([]byte(`{"session_id":7,"dispatch_id":5}`))
+		default:
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "tok", "test")
+	ctx := context.Background()
+
+	if _, err := c.Heartbeat(ctx, Heartbeat{Capabilities: CurrentCapabilities}); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(bodies["/machine/v1/heartbeat"]["capabilities"]); got != `{"dispatch_agent":true}` {
+		t.Errorf("capabilities = %s", got)
+	}
+
+	bs, err := c.Bindings(ctx)
+	if err != nil || len(bs) != 1 || bs[0].Agents["code"] != "claude" || fmt.Sprint(bs[0].AgentOrder["code"]) != "[claude codex]" {
+		t.Fatalf("bindings = %+v, %v", bs, err)
+	}
+
+	var d Dispatch
+	if err := json.Unmarshal([]byte(`{"type":"dispatch","dispatch_id":5,"session_id":7,"agent":"codex"}`), &d); err != nil || d.Agent != "codex" {
+		t.Fatalf("dispatch = %+v, %v", d, err)
+	}
+
+	if _, err := c.Ack(ctx, 5, true, "", "codex"); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(bodies["/machine/v1/dispatches/5/ack"]["agent"]); got != `"codex"` {
+		t.Errorf("ack agent = %s", got)
+	}
+	if err := c.SessionFinished(ctx, 7, "codex", 0, nil, nil, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(bodies["/machine/v1/sessions/7/events"]["agent"]); got != `"codex"` {
+		t.Errorf("finished agent = %s", got)
 	}
 }

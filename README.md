@@ -479,6 +479,15 @@ instead.
 }
 ```
 
+**Which agent a session runs.** collie lists the agents of each purpose in order and names the one it chose for each
+dispatch (`agent`). poimo-agent runs that agent when this machine can run it (its CLI is installed) and the binding's
+`agents` pin allows it; otherwise it runs the binding's agent for the purpose, the one an older collie names in
+`agents`. A dispatch with no `agent` (from an older collie) runs the binding's agent, as before. A binding's `agents`
+pin takes one agent per purpose (`"code": "codex"`) or a list (`"code": ["codex", "claude"]`); an empty one (`"code": ""`) allows no agent, so the binding declines that purpose. The list is the agents
+this machine allows for that purpose, and its first one runs when collie names none, or names one the pin leaves out.
+A purpose with no pin runs whatever agent collie names. The agent that actually started is sent back in the ack and in
+the `finished` event, so collie shows the right one.
+
 `session_setup` runs a command in each session's worktree before its agent starts, by the dispatch's purpose (`code`,
 `research`, `reviewer`, `qa-browser`, `ops`, `coordinator` and `loop`; a coordinator's or a machine loop's scratch dir), with `COLLIE_SESSION_ID`, `COLLIE_PURPOSE`, `COLLIE_PROJECT`, `COLLIE_CODEBASE`
 and `COLLIE_ENVIRONMENT` (the environment an ops session acts on; empty for the other purposes)
@@ -671,7 +680,7 @@ poimo-agent talks to collie over HTTPS:
   `POST /oauth/token` with `grant_type=urn:ietf:params:oauth:grant-type:device_code` until collie answers
   `{machine_id, machine_token}`. It waits `interval` seconds between polls and 5 more after every `slow_down`.
 - `POST /machine/v1/heartbeat` with `Authorization: Bearer <machine_token>` and
-  `{version, os, max_concurrency, agents, running, busy_sessions, agent_auth, agent_limits, roots_count, self_update: {supported, reason}}` every 30 seconds (backing off up to 5 minutes on
+  `{version, os, max_concurrency, agents, running, busy_sessions, agent_auth, agent_limits, roots_count, self_update: {supported, reason}, capabilities: {dispatch_agent}}` every 30 seconds (backing off up to 5 minutes on
   errors). `busy_sessions` (`[{session_id, since}]`, always sent, `[]` for none) lists the running sessions whose agent
   stopped its turn while a background command it started still runs, since when poimo-agent first saw it; a session
   leaves it when the command ends, when it reaches the 2-hour busy cap or when it ends. `agent_auth`
@@ -680,6 +689,8 @@ poimo-agent talks to collie over HTTPS:
   `agent_limits` (`[{agent, resets_at, message, at}]`, always sent, `[]` for none) lists the agents whose usage limit is
   in force on this machine, with when it resets (ISO 8601 UTC, null when unknown) and when it was seen; an entry drops
   out once `resets_at` passes (see **Agent usage limits**).
+  `capabilities` (always sent) says what this poimo-agent supports: `dispatch_agent: true` means it runs the agent a
+  dispatch names, so collie may pick any agent of a binding's list; without it collie offers only the primary agent.
   `roots_count` is the number of root folders configured, always sent (0 when there are none), so collie can
   tell a machine with no roots from one whose roots hold no matching repo. A 401 means the machine was revoked or its
   token is invalid. collie answers `{bindings_version, codebases_version, update, done_session_ids, stop_sessions}`,
@@ -692,19 +703,22 @@ poimo-agent talks to collie over HTTPS:
 - `GET /machine/v1/codebases`,
   `PUT /machine/v1/inventory {repos: [{codebase_id, path, source, remote, alternatives: [{path, source, remote}]}]}`
   (`source` is `root`, `claude`, `codex` or `scan`; the keys after `path` are optional for collie),
-  `GET /machine/v1/bindings`.
+  `GET /machine/v1/bindings` (each binding's `agents` is purpose → its primary agent, and `agent_order`, when collie
+  sends it, purpose → every listed agent in order).
 - `wss://<server>/cable` (bearer token, `Origin: <server>`, `MachineChannel`: `dispatch`,
   `{type: "codebases_changed", codebases_version}`, `{type: "update_requested", update_id, version}` and
   `{type: "session_done", session_id}` and `{type: "session_stop", session_id, task_id, reason}` messages; others are
   ignored), with `GET /machine/v1/dispatches?wait=25`
-  as the fallback, and `POST /machine/v1/dispatches/:id/ack {accepted, reason}`. A coordinate dispatch also carries
+  as the fallback, and `POST /machine/v1/dispatches/:id/ack {accepted, reason, agent}` (`agent`, the agent the session
+  starts, only when accepting). A dispatch may carry `agent`, the agent collie chose (see **Which agent a session
+  runs**). A coordinate dispatch also carries
   `goal_id` and, optionally, `resume_agent_session` (see **Coordinator**). An ops binding and an ops dispatch carry
   `environment` (left out when blank, and by an older collie; see **Ops**).
 - `POST /machine/v1/sessions/:id/token` (renew; 409 means the session is gone),
   `POST /machine/v1/sessions/:id/token/reissue` (a new token for a session resumed after a restart; 409 when collie no
   longer holds it) and `POST /machine/v1/sessions/:id/events` (`started` with the session URL and, for a Claude
   coordinator session, `agent_session_id`, `resumed` and `resume_error`; `finished` with the exit
-  code and, when poimo-agent knows why the session failed, a `reason` and a `failure: {kind: "auth", agent, message}`
+  code, the `agent` the session ran and, when poimo-agent knows why the session failed, a `reason` and a `failure: {kind: "auth", agent, message}`
   when its agent could not log in or `{kind: "usage_limit", agent, message, resets_at}` when it hit its usage limit, `suspended`, `resumed` with the session URL, `resume_failed` with the reason).
 - `POST /machine/v1/sessions/:id/transcript {seq, events}`: a batch of a session's transcript (see **Transcripts**).
   collie answers `{acked_seq}`; a `seq` it already holds is not stored again; 409 `{acked_seq}` means a batch is

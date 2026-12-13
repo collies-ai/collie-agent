@@ -1,6 +1,8 @@
 package config
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -151,5 +153,45 @@ func TestPermissionModesInTheConfigAreChecked(t *testing.T) {
 		if _, err := p.LoadSettings(); err == nil {
 			t.Errorf("%s: no error for an unknown permission mode", body)
 		}
+	}
+}
+
+// An agents pin is one agent (a string, as before lists) or a list of them; a single agent is written back as a string.
+func TestAgentsPinIsAStringOrAList(t *testing.T) {
+	t.Setenv("COLLIE_AGENT_CONFIG_DIR", t.TempDir())
+	p, _ := Resolve("")
+	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"bindings": [{"runner_id": 1, "agents": {"code": "codex", "reviewer": ["claude", "codex", "claude"]}}]}`
+	if err := os.WriteFile(p.SettingsPath(), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := p.LoadSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	agents := s.Bindings[0].Agents
+	if fmt.Sprint(agents["code"]) != "[codex]" || fmt.Sprint(agents["reviewer"]) != "[claude codex]" || agents["reviewer"].Primary() != "claude" {
+		t.Errorf("agents = %v", agents)
+	}
+	out, err := json.Marshal(agents)
+	if err != nil || string(out) != `{"code":"codex","reviewer":["claude","codex"]}` {
+		t.Errorf("marshal = %s, %v", out, err)
+	}
+	// An empty agent (a config from before lists) is an explicit override that allows none, kept apart from no pin.
+	var empty map[string]AgentPin
+	if err := json.Unmarshal([]byte(`{"code": "", "reviewer": []}`), &empty); err != nil {
+		t.Fatal(err)
+	}
+	if empty["code"] == nil || len(empty["code"]) != 0 || empty["reviewer"] == nil || len(empty["reviewer"]) != 0 {
+		t.Errorf("empty pins = %#v, want empty non-nil", empty)
+	}
+	if out, _ := json.Marshal(empty); string(out) != `{"code":"","reviewer":""}` {
+		t.Errorf("empty pins marshal = %s", out)
+	}
+	var bad AgentPin
+	if err := json.Unmarshal([]byte(`{"code": 1}`), &bad); err == nil {
+		t.Error("an object was accepted as an agents pin")
 	}
 }

@@ -45,7 +45,18 @@ type Heartbeat struct {
 	// AgentLimits are the agents whose usage limit is in force on this machine: collie offers no work such an agent
 	// would run until its resets_at. Always sent, [] for none.
 	AgentLimits []AgentLimit `json:"agent_limits"`
+	// Capabilities says what this poimo-agent supports, so collie only sends what it can handle. Always sent.
+	Capabilities Capabilities `json:"capabilities"`
 }
+
+// Capabilities are the features of this poimo-agent collie must know about. DispatchAgent: it runs the agent a
+// dispatch names (Dispatch.Agent); without it, collie offers each binding only its primary agent.
+type Capabilities struct {
+	DispatchAgent bool `json:"dispatch_agent"`
+}
+
+// CurrentCapabilities are this build's capabilities.
+var CurrentCapabilities = Capabilities{DispatchAgent: true}
 
 // AgentLimit is an agent CLI that hit its usage limit on this machine: when it lifts (ResetsAt, ISO 8601 UTC; nil when
 // the agent did not tell), what the agent said and when it was seen.

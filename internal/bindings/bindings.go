@@ -20,6 +20,9 @@ type Binding struct {
 	machine.Binding
 	// Pinned says the local config changed this binding.
 	Pinned bool
+	// AgentPins are the agents the local config allows for each purpose it pins (config.PinnedBinding.Agents), the
+	// preferred one first; that one is also in Agents. A purpose with no pin allows any agent collie names.
+	AgentPins map[string][]string
 	// PermissionFrom says where PermissionMode comes from: "collie", "machine" (the config's permission_mode, which
 	// overrides collie) or "pin" (the binding's pin, which overrides both).
 	PermissionFrom string
@@ -87,6 +90,7 @@ func Resolve(server []machine.Binding, s *config.Settings, allowed Allowed) []Bi
 	for _, sb := range server {
 		b := Binding{Binding: sb, PermissionFrom: "collie"}
 		b.Agents = copyMap(sb.Agents)
+		b.AgentOrder = copyLists(sb.AgentOrder)
 		if s.PermissionMode != "" {
 			b.PermissionMode = s.PermissionMode
 			b.PermissionFrom = "machine"
@@ -148,13 +152,19 @@ func apply(b *Binding, p *config.PinnedBinding) {
 			b.Folder = p.Folder
 		}
 	}
-	if len(p.Agents) > 0 {
+	for purpose, pin := range p.Agents {
+		if pin == nil {
+			continue
+		}
+		// An empty pin is an explicit override: no agent for that purpose, so the dispatcher declines it (named or not).
 		if b.Agents == nil {
 			b.Agents = map[string]string{}
 		}
-		for k, v := range p.Agents {
-			b.Agents[k] = v
+		if b.AgentPins == nil {
+			b.AgentPins = map[string][]string{}
 		}
+		b.Agents[purpose] = pin.Primary()
+		b.AgentPins[purpose] = slices.Clone([]string(pin))
 	}
 	if p.PermissionMode != "" {
 		b.PermissionMode = p.PermissionMode
@@ -256,6 +266,17 @@ func copyMap(m map[string]string) map[string]string {
 	out := make(map[string]string, len(m))
 	for k, v := range m {
 		out[k] = v
+	}
+	return out
+}
+
+func copyLists(m map[string][]string) map[string][]string {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string][]string, len(m))
+	for k, v := range m {
+		out[k] = slices.Clone(v)
 	}
 	return out
 }
