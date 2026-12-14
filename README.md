@@ -702,6 +702,35 @@ A session's `finished` event carries `usage.billing`: `api` when the agent ran o
 state was on credit at its start or its end. Its `usage` is its transcript's totals (each message once), the same
 cumulative totals it reports itself, so collie charges nothing twice.
 
+### Machines on the same account
+
+Usage limits and credit belong to the agent's account, not to the machine, so poimo-agent tells collie which account
+each agent is signed in to, as an opaque key. collie then applies a limit or credit state one machine reports to every
+machine of the same owner signed in to the same account.
+
+- **What is read**, again on every heartbeat (a person can switch accounts):
+  - **Claude Code**: `oauthAccount` from `.claude.json` (in `$CLAUDE_CONFIG_DIR` when set, otherwise in the home
+    directory): `accountUuid`, `organizationUuid`, `hasExtraUsageEnabled` and `billingType`. That file holds no tokens.
+  - **codex**: only `auth_mode` and `tokens.account_id` from `$CODEX_HOME/auth.json` (default `~/.codex`). That file
+    holds credentials: poimo-agent decodes those two fields only and never the tokens.
+  - An API-key login (codex `auth_mode` `apikey`, Claude with no `oauthAccount`), no login, or a missing or unreadable
+    file (codex with keyring storage) gives that agent no key, and collie keeps its state per machine.
+- **The key**: collie's heartbeat answer carries `account_key_salt`, the same for every machine of one owner.
+  poimo-agent keeps it in memory and sends `agent_accounts` with each agent's `account_key`: the first 32 hex
+  characters of `hex(HMAC-SHA256(salt, input))`, the salt string as sent being the HMAC key, with input
+  `claude:<accountUuid>:<organizationUuid>` or `codex:<account_id>`. The email, the raw ids and the tokens never
+  leave the machine and are never logged. Until collie sends a salt (an older collie), no key is sent.
+- **One probe per account**: when another machine on the same account reported a newer usage state, collie returns it
+  in the answer's `account_usage`. poimo-agent takes it as that agent's state, seen by `peer`, when it is newer than
+  its own, so the background Claude probe is skipped while it is fresh (30 minutes). The probe is decided after each
+  heartbeat's answer, not before; right after a new salt it waits for the next answer, the first one for the keys
+  (sent at once). When a heartbeat fails, the cached state alone decides.
+- **Switching accounts**: every cached usage state is kept with the account it was seen on (a local fingerprint in
+  `agent-usage.json`, a sha256 of the identity that is never sent). Each heartbeat resolves the accounts before it
+  reports: a state seen on another account than the agent's current one (or on none) is dropped, also after a
+  restart, and so is a usage limit when the agent's account changed. A state cached by an older poimo-agent, which
+  tracked no account, is taken as the current account's.
+
 ## Protocol
 
 poimo-agent talks to collie over HTTPS:
@@ -710,7 +739,7 @@ poimo-agent talks to collie over HTTPS:
   `POST /oauth/token` with `grant_type=urn:ietf:params:oauth:grant-type:device_code` until collie answers
   `{machine_id, machine_token}`. It waits `interval` seconds between polls and 5 more after every `slow_down`.
 - `POST /machine/v1/heartbeat` with `Authorization: Bearer <machine_token>` and
-  `{version, os, max_concurrency, agents, running, busy_sessions, agent_auth, agent_limits, roots_count, self_update: {supported, reason}, capabilities: {dispatch_agent}, allowed_agents, agent_usage}` every 30 seconds (backing off up to 5 minutes on
+  `{version, os, max_concurrency, agents, running, busy_sessions, agent_auth, agent_limits, roots_count, self_update: {supported, reason}, capabilities: {dispatch_agent}, allowed_agents, agent_usage, agent_accounts}` every 30 seconds (backing off up to 5 minutes on
   errors). `busy_sessions` (`[{session_id, since}]`, always sent, `[]` for none) lists the running sessions whose agent
   stopped its turn while a background command it started still runs, since when poimo-agent first saw it; a session
   leaves it when the command ends, when it reaches the 2-hour busy cap or when it ends. `agent_auth`
@@ -725,15 +754,22 @@ poimo-agent talks to collie over HTTPS:
   local `agents` pin leaves out an agent collie configured for it, with the agents this machine will run there; on a
   code binding, research and loops that run on the code agent follow the code pin. collie then names only those.
   `agent_usage` (`[{agent, state: "plan"|"near_limit"|"on_credit", billing: "subscription"|"api", windows: [{name,
-  used_percent, resets_at}], until, source: "session"|"probe", at}]`, always sent, `[]` when nothing is known) is each
-  agent's usage state (see **Agent usage and billing**).
+  used_percent, resets_at}], until, source: "session"|"probe"|"peer", at}]`, always sent, `[]` when nothing is known)
+  is each agent's usage state (see **Agent usage and billing**).
+  `agent_accounts` (`[{agent, account_key, extra_usage_enabled, billing_type}]`, the last two left out when unknown) is
+  the account key of each agent signed in to an account (see **Machines on the same account**). It is sent once
+  collie gave an `account_key_salt`, `[]` when no agent has a key; it is left out before that.
   `roots_count` is the number of root folders configured, always sent (0 when there are none), so collie can
   tell a machine with no roots from one whose roots hold no matching repo. A 401 means the machine was revoked or its
-  token is invalid. collie answers `{bindings_version, codebases_version, update, done_session_ids, stop_sessions}`,
+  token is invalid. collie answers `{bindings_version, codebases_version, update, done_session_ids, stop_sessions, account_key_salt,
+  account_usage}`,
   where `update` is `{id, version}` while its owner's update request is in progress (null otherwise),
   `done_session_ids` lists the machine's open sessions collie marked as having nothing left to do (end once idle), and
   `stop_sessions` (`[{session_id, task_id, reason}]`) the open sessions whose task collie cancelled (stop now); collie
   lists each until the session's `finished` event arrives. Either may be missing from an older collie.
+  `account_key_salt` (64 hex characters) is what account keys are hashed with, and `account_usage`
+  (`[{agent, account_key, state, billing, windows, until, at}]`) the newer usage states other machines reported for
+  this machine's account keys; both are missing from an older collie.
 - `POST /machine/v1/updates/:id {status, error, from_version, to_version}`: the steps of a self-update (409 means it is
   no longer the machine's current update).
 - `GET /machine/v1/codebases`,
