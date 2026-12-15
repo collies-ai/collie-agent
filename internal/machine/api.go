@@ -248,12 +248,16 @@ type AgentStart struct {
 	ResumeError    string
 }
 
-// SessionStarted reports that the agent process started, with the link to watch it when there is one and, for a
-// coordinator session, its agent session (nil: none sent).
-func (c *Client) SessionStarted(ctx context.Context, sessionID int64, sessionURL string, agent *AgentStart) error {
+// SessionStarted reports that the agent process started, with the link to watch it when there is one, for a
+// coordinator session its agent session (nil: none sent), and the GitHub login the session's gh acts as, so collie
+// knows who will post its reviews ("": none sent). A collie that does not know github_login ignores it.
+func (c *Client) SessionStarted(ctx context.Context, sessionID int64, sessionURL string, agent *AgentStart, githubLogin string) error {
 	body := map[string]any{"event": "started"}
 	if sessionURL != "" {
 		body["session_url"] = sessionURL
+	}
+	if githubLogin != "" {
+		body["github_login"] = githubLogin
 	}
 	if agent != nil {
 		body["agent_session_id"] = agent.AgentSessionID

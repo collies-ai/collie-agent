@@ -38,7 +38,7 @@ const TokenEnv = "COLLIE_SESSION_TOKEN"
 // API is the part of the machine API a session needs.
 type API interface {
 	RenewSessionToken(ctx context.Context, sessionID int64) (time.Time, error)
-	SessionStarted(ctx context.Context, sessionID int64, sessionURL string, agent *machine.AgentStart) error
+	SessionStarted(ctx context.Context, sessionID int64, sessionURL string, agent *machine.AgentStart, githubLogin string) error
 	// reason says why the session failed when poimo-agent knows (collie's MCP was not available in it), or "".
 	SessionFinished(ctx context.Context, sessionID int64, agent string, exitCode int, usage *machine.Usage, review json.RawMessage, reason string, failure *machine.Failure) error
 	// Resuming after a restart: a new token for a session collie still holds, and the suspend/resume events.
@@ -92,6 +92,9 @@ type Manager struct {
 	DoneQuiet time.Duration
 	// Setup is the local config's session_setup: a command per purpose run in the worktree before the agent starts.
 	Setup map[string]string
+	// GitHubLoginTimeout is how long the started event waits for gh to tell the session's GitHub login (githubLogin)
+	// before it goes out without one. Default 5 seconds.
+	GitHubLoginTimeout time.Duration
 	// PhoneNotifications lets Claude Code sessions push to the person's phone (settings phone_notifications).
 	PhoneNotifications bool
 	// RemoteControl starts Claude Code sessions with Remote Control (settings remote_control).
@@ -909,6 +912,8 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 	var agentSession, prompt, note string
 	prCheckout := false  // the worktree is an unvetted PR head: the agent starts without the repo's own configuration
 	agentResume := false // a new collie session that resumes an earlier agent session (a coordinator's)
+	// The GitHub login the started event names: a resumed session sends no started event, and asks gh nothing.
+	githubLogin := func() string { return "" }
 	payload := payloadText(s.Dispatch)
 	if co != nil && co.Resume != "" {
 		defer m.releaseAgentSession(co.Resume)
@@ -968,6 +973,7 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 			}
 		}
 		prompt = promptWithNote(s.Dispatch.Purpose, s.Dispatch.LoopWorkspace, payload, note)
+		githubLogin = m.githubLogin(ctx, s, worktree)
 	} else {
 		if err := checkResumable(ctx, *resume, dir, a); err != nil {
 			return fail(err)
@@ -1066,7 +1072,7 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 	var startedOnce sync.Once
 	sendStarted := func() {
 		startedOnce.Do(func() {
-			emit("started", func(c context.Context) error { return m.API.SessionStarted(c, s.ID, "", agentStart) })
+			emit("started", func(c context.Context) error { return m.API.SessionStarted(c, s.ID, "", agentStart, githubLogin()) })
 		})
 	}
 	// A resumed session sends one resumed event (collie counts each one): with the session link when the agent shows
@@ -1153,7 +1159,7 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 				if resume != nil {
 					resumed(url)
 				} else {
-					emit("started", func(c context.Context) error { return m.API.SessionStarted(c, s.ID, url, agentStart) })
+					emit("started", func(c context.Context) error { return m.API.SessionStarted(c, s.ID, url, agentStart, githubLogin()) })
 				}
 			}
 			if !hadThread && obs.Thread != "" && resume == nil {
@@ -1850,6 +1856,49 @@ func (m *Manager) setup(ctx context.Context, s dispatch.Session, worktree string
 		return fmt.Errorf("session_setup for %s failed: %v: %s", s.Dispatch.Purpose, err, tail)
 	}
 	return nil
+}
+
+// githubLoginQuery asks gh which GitHub identity it acts as. GraphQL's viewer answers for an App's installation token
+// too (its bot login), where REST /user answers 403.
+var githubLoginQuery = []string{"api", "graphql", "-f", "query={viewer{login}}", "--jq", ".data.viewer.login"}
+
+// githubLoginPattern is what a GitHub login looks like: a user's, or an App's bot (name[bot]).
+var githubLoginPattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,98})(?:\[bot\])?$`)
+
+// githubLogin starts asking the gh on PATH, in the worktree and with the session's details (as session_setup and the
+// agent get them, so a per-purpose identity wrapper answers as it will for the agent), which GitHub login the session
+// acts as. It returns a function that waits for the answer: "" when gh fails, prints anything but one login, or takes
+// longer than GitHubLoginTimeout. The session never waits on it: only its started event does. gh's output is never
+// logged, so a token it might print goes nowhere.
+func (m *Manager) githubLogin(ctx context.Context, s dispatch.Session, worktree string) func() string {
+	timeout := m.GitHubLoginTimeout
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	answer := make(chan string, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "gh", githubLoginQuery...)
+		cmd.Dir = worktree
+		cmd.Env = append(os.Environ(), sessionEnv(s)...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		// A timeout kills gh and whatever it ran, and a leftover that still holds its output open does not hold the answer.
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+		cmd.WaitDelay = time.Second
+		out, err := cmd.Output()
+		login := strings.TrimSpace(string(out))
+		switch {
+		case err != nil:
+			m.logf("session %d: no GitHub login for the started event: gh: %v", s.ID, err)
+			login = ""
+		case !githubLoginPattern.MatchString(login):
+			m.logf("session %d: no GitHub login for the started event: gh answered no login", s.ID)
+			login = ""
+		}
+		answer <- login
+	}()
+	return sync.OnceValue(func() string { return <-answer })
 }
 
 // sessionEnv is what session_setup and the agent learn about their session. COLLIE_ENVIRONMENT is the environment an

@@ -457,22 +457,22 @@ func TestSessionStartedSendsTheAgentSession(t *testing.T) {
 	defer srv.Close()
 	c := NewClient(srv.URL, "tok", "test")
 	ctx := context.Background()
-	if err := c.SessionStarted(ctx, 7, "", &AgentStart{AgentSessionID: "u1", Resumed: true}); err != nil {
+	if err := c.SessionStarted(ctx, 7, "", &AgentStart{AgentSessionID: "u1", Resumed: true}, "josebot-reviewer[bot]"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.SessionStarted(ctx, 8, "", &AgentStart{AgentSessionID: "u2", ResumeError: "could not resume u1: gone"}); err != nil {
+	if err := c.SessionStarted(ctx, 8, "", &AgentStart{AgentSessionID: "u2", ResumeError: "could not resume u1: gone"}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.SessionStarted(ctx, 9, "https://claude.ai/code/session_x", nil); err != nil {
+	if err := c.SessionStarted(ctx, 9, "https://claude.ai/code/session_x", nil, "jfromaniello"); err != nil {
 		t.Fatal(err)
 	}
-	if b := bodies[0]; b["agent_session_id"] != "u1" || b["resumed"] != true || b["resume_error"] != nil {
+	if b := bodies[0]; b["agent_session_id"] != "u1" || b["resumed"] != true || b["resume_error"] != nil || b["github_login"] != "josebot-reviewer[bot]" {
 		t.Errorf("resumed started = %v", b)
 	}
-	if b := bodies[1]; b["agent_session_id"] != "u2" || b["resumed"] != false || b["resume_error"] != "could not resume u1: gone" {
+	if b := bodies[1]; b["agent_session_id"] != "u2" || b["resumed"] != false || b["resume_error"] != "could not resume u1: gone" || b["github_login"] != nil {
 		t.Errorf("fresh started = %v", b)
 	}
-	if b := bodies[2]; b["session_url"] != "https://claude.ai/code/session_x" || b["agent_session_id"] != nil || b["resumed"] != nil {
+	if b := bodies[2]; b["session_url"] != "https://claude.ai/code/session_x" || b["agent_session_id"] != nil || b["resumed"] != nil || b["github_login"] != "jfromaniello" {
 		t.Errorf("other started = %v", b)
 	}
 }
