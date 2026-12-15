@@ -498,6 +498,12 @@ goes to the session's log; if it fails (or runs past two minutes) the session st
 knows nothing about what the command does. The agent gets the same variables, so a tool it runs (a `gh` wrapper
 that picks the GitHub identity by purpose) knows its session even outside the worktree.
 
+Once `session_setup` has run, poimo-agent asks the `gh` on `PATH`, in the worktree and with those same variables,
+which GitHub login the session acts as (`gh api graphql -f query='{viewer{login}}'`, which also answers for a GitHub
+App's installation token), and sends it in the session's `started` event as `github_login`, so collie knows who will
+post the session's reviews. If `gh` fails, prints no login or takes more than 5 seconds, the event goes without it;
+the session never waits on it.
+
 ```json
 { "session_setup": { "reviewer": "~/bin/use-review-identity", "ops": "~/bin/ops-access-for \"$COLLIE_ENVIRONMENT\"" } }
 ```

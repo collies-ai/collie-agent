@@ -45,6 +45,7 @@ type fakeAPI struct {
 	resumed      []string              // session_url of each resumed event
 	resumeFailed []string              // reason of each resume_failed event
 	agentStarts  []*machine.AgentStart // agent session of each started event (nil: none sent)
+	githubLogins []string              // github_login of each started event ("" for none)
 }
 
 func (f *fakeAPI) ReissueSessionToken(_ context.Context, id int64) (*machine.Reissued, error) {
@@ -88,7 +89,7 @@ func (f *fakeAPI) RenewSessionToken(context.Context, int64) (time.Time, error) {
 	return time.Now().Add(time.Hour), nil
 }
 
-func (f *fakeAPI) SessionStarted(_ context.Context, _ int64, url string, agent *machine.AgentStart) error {
+func (f *fakeAPI) SessionStarted(_ context.Context, _ int64, url string, agent *machine.AgentStart, githubLogin string) error {
 	if f.startHold != nil {
 		<-f.startHold
 	}
@@ -99,6 +100,7 @@ func (f *fakeAPI) SessionStarted(_ context.Context, _ int64, url string, agent *
 	}
 	f.started = append(f.started, url)
 	f.agentStarts = append(f.agentStarts, agent)
+	f.githubLogins = append(f.githubLogins, githubLogin)
 	return nil
 }
 
@@ -131,6 +133,12 @@ func (f *fakeAPI) snapshot() ([]string, []int) {
 // terminal hyperlink; with FAKE_IDLE it then goes idle (once the file FAKE_BUSY_UNTIL names exists, when set: busy
 // until then) and waits to be told to /exit. As codex it prints --json events
 // with usage.
+// fakeGH stands in for gh: it runs the shell script in FAKE_GH with gh's arguments, and fails without one.
+const fakeGH = `#!/bin/sh
+[ -n "$FAKE_GH" ] || { echo "gh: not logged in" >&2; exit 1; }
+exec /bin/sh -c "$FAKE_GH" gh "$@"
+`
+
 const fakeCLI = `#!/bin/sh
 name=$(basename "$0")
 out="$FAKE_OUT/$name"
@@ -307,6 +315,10 @@ func env(t *testing.T) (*Manager, *fakeAPI, string, string) {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(fakeCLI), 0o755); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// No test reaches the machine's own gh: this one fails unless a test gives it a script (FAKE_GH).
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(fakeGH), 0o755); err != nil {
+		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("FAKE_OUT", out)
@@ -1560,6 +1572,60 @@ func TestSessionSetupRunsInTheWorktreeBeforeTheAgent(t *testing.T) {
 	run(t, m, session(90, "codex", repo, "auto"))
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Error("the reviewer's setup ran for a code session")
+	}
+}
+
+// The started event says which GitHub identity the session's agent will act as: the viewer login of the gh on PATH,
+// asked in the worktree with the session's details, after session_setup has put any identity wrapper in place.
+func TestTheStartedEventCarriesTheSessionsGitHubLogin(t *testing.T) {
+	m, api, repo, out := env(t)
+	marker := filepath.Join(out, "gh")
+	m.Setup = map[string]string{"reviewer": "touch " + shellQuote(filepath.Join(out, "wrapper"))}
+	t.Setenv("FAKE_GH", `[ -e "`+filepath.Join(out, "wrapper")+`" ] || exit 4
+pwd -P > "`+marker+`"; echo "$COLLIE_PURPOSE $COLLIE_SESSION_ID" >> "`+marker+`"; echo "$*" >> "`+marker+`"
+[ "$COLLIE_PURPOSE" = reviewer ] && echo josebot-reviewer[bot] || echo jfromaniello`)
+	run(t, m, reviewSession(94, "codex", repo))
+	got := strings.Split(read(t, marker), "\n")
+	if got[0] != WorktreePath(repo, 94) || got[1] != "reviewer 94" || got[2] != "api graphql -f query={viewer{login}} --jq .data.viewer.login" {
+		t.Errorf("gh saw %q", got)
+	}
+	api.mu.Lock()
+	logins := slices.Clone(api.githubLogins)
+	api.mu.Unlock()
+	if len(logins) == 0 || slices.ContainsFunc(logins, func(l string) bool { return l != "josebot-reviewer[bot]" }) {
+		t.Errorf("started events carried github_login %q", logins)
+	}
+}
+
+// A gh that fails, prints nothing or something that is not a login, or hangs, leaves github_login out of the started
+// event; a hanging one is given up on after GitHubLoginTimeout, and the session runs as it would without it.
+func TestTheStartedEventHasNoGitHubLoginWhenGhCannotTell(t *testing.T) {
+	for name, script := range map[string]string{
+		"fails":    "echo jfromaniello; exit 1",
+		"empty":    "true",
+		"garbage":  "echo 'gho_secret token'",
+		"two":      "printf 'a\\nb\\n'",
+		"hangs":    "sleep 30; echo late",
+		"hangsKid": "(sleep 30; echo late) & wait",
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, api, repo, _ := env(t)
+			m.GitHubLoginTimeout = 300 * time.Millisecond
+			t.Setenv("FAKE_GH", script)
+			begin := time.Now()
+			run(t, m, session(95, "codex", repo, "auto"))
+			if took := time.Since(begin); took > 10*time.Second {
+				t.Errorf("the session took %s", took)
+			}
+			api.mu.Lock()
+			defer api.mu.Unlock()
+			if len(api.githubLogins) == 0 || slices.ContainsFunc(api.githubLogins, func(l string) bool { return l != "" }) {
+				t.Errorf("started events carried github_login %q", api.githubLogins)
+			}
+			if len(api.finished) != 1 || api.finished[0] != 0 {
+				t.Errorf("finished = %v", api.finished)
+			}
+		})
 	}
 }
 
