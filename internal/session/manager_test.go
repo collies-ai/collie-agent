@@ -148,7 +148,7 @@ echo "$1 $2" >> "$out/launches"
 pwd -P > "$out/pwd"
 printf '%s' "$COLLIE_SESSION_TOKEN" > "$out/token"
 printf '%s' "$COLLIE_MCP_URL" > "$out/mcp_url"
-echo "$COLLIE_PURPOSE $COLLIE_SESSION_ID $COLLIE_PROJECT $COLLIE_CODEBASE" > "$out/session_env"
+echo "$POIMO_PURPOSE $POIMO_SESSION_ID $POIMO_PROJECT $POIMO_CODEBASE|$COLLIE_PURPOSE $COLLIE_SESSION_ID $COLLIE_PROJECT $COLLIE_CODEBASE" > "$out/session_env"
 git rev-parse --abbrev-ref HEAD > "$out/branch" 2>/dev/null
 git log --format=%s > "$out/log" 2>/dev/null
 if [ "$name" = claude ] && { [ "$1" = --session-id ] || [ "$1" = --resume ]; } && [ "$3" = -p ]; then
@@ -172,7 +172,7 @@ if [ "$name" = claude ] && { [ "$1" = --session-id ] || [ "$1" = --resume ]; } &
   fi
   # FAKE_MCP_STATUS is how collie's server came up, as Claude Code's init event reports it: anything but connected,
   # and the agent goes on without collie's tools (and would take a while to give up).
-  echo '{"type":"system","subtype":"init","session_id":"'"$2"'","mcp_servers":[{"name":"collie_agent","status":"'"${FAKE_MCP_STATUS:-connected}"'","source":"dynamic"}]}'
+  echo '{"type":"system","subtype":"init","session_id":"'"$2"'","mcp_servers":[{"name":"poimo_agent","status":"'"${FAKE_MCP_STATUS:-connected}"'","source":"dynamic"}]}'
   if [ "${FAKE_MCP_STATUS:-connected}" != connected ]; then sleep 30; touch "$out/went_on"; fi
   echo '{"type":"assistant","message":{"content":[{"type":"text","text":"planning"}]}}'
   echo '{"duration_ms":900,"session_id":"'"$2"'","type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":12,"cache_creation_input_tokens":3400,"cache_read_input_tokens":56000,"output_tokens":780},"modelUsage":{"claude-haiku-5-5":{"outputTokens":20},"claude-opus-5-5":{"outputTokens":760}}}'
@@ -206,7 +206,7 @@ if [ "$name" = claude ]; then
     if [ "$answer" != "$(printf '\033[B')" ]; then echo "refused: $answer" > "$out/trusted"; exit 7; fi
   fi
   echo trusted > "$out/trusted"
-  printf '%s\n%s' "$COLLIE_REVIEW_FILE" "$COLLIE_REVIEW_SCHEMA" > "$out/review_env"
+  printf '%s\n%s' "$POIMO_REVIEW_FILE" "$POIMO_REVIEW_SCHEMA" > "$out/review_env"
   if [ -n "$FAKE_REVIEW" ] && [ -n "$COLLIE_REVIEW_FILE" ]; then printf '%s' "$FAKE_REVIEW" > "$COLLIE_REVIEW_FILE"; fi
   if [ -n "$FAKE_ORPHAN" ]; then nohup sleep 60 >/dev/null 2>&1 & echo $! > "$out/orphan"; fi
   touch "$sdir/activity"
@@ -463,8 +463,8 @@ func TestTheMCPConfigReferencesTheTokenWithoutHoldingIt(t *testing.T) {
 	if err := json.Unmarshal(b, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	c := cfg.MCPServers["collie_agent"]
-	if len(cfg.MCPServers) != 1 || c.Type != "http" || c.URL != "https://collie.test/p/x/mcp" || c.Headers["Authorization"] != "Bearer ${COLLIE_SESSION_TOKEN}" {
+	c := cfg.MCPServers["poimo_agent"]
+	if len(cfg.MCPServers) != 1 || c.Type != "http" || c.URL != "https://collie.test/p/x/mcp" || c.Headers["Authorization"] != "Bearer ${POIMO_SESSION_TOKEN}" {
 		t.Errorf("mcp config = %s", b)
 	}
 	info, _ := os.Stat(filepath.Join(dir, "mcp.json"))
@@ -480,7 +480,7 @@ func TestCodexSessionNeverGoesThroughClaude(t *testing.T) {
 		t.Error("claude was invoked for a codex session")
 	}
 	args := strings.Join(strings.Split(read(t, filepath.Join(out, "codex", "args")), "\n"), " ")
-	for _, want := range []string{"exec", "--sandbox danger-full-access", `mcp_servers.collie_agent.url="https://collie.test/p/collies/mcp"`, `mcp_servers.collie_agent.bearer_token_env_var="COLLIE_SESSION_TOKEN"`, "--cd " + WorktreePath(repo, 7)} {
+	for _, want := range []string{"exec", "--sandbox danger-full-access", `mcp_servers.poimo_agent.url="https://collie.test/p/collies/mcp"`, `mcp_servers.poimo_agent.bearer_token_env_var="POIMO_SESSION_TOKEN"`, "--cd " + WorktreePath(repo, 7)} {
 		if !strings.Contains(args, want) {
 			t.Errorf("codex args lack %q: %s", want, args)
 		}
@@ -1507,12 +1507,13 @@ func reviewSession(id int64, agent, repo string) dispatch.Session {
 }
 
 // An ops session (collie goal 357) runs in a worktree of the binding's folder, like a build, with the ops prompt and
-// the environment it acts on: session_setup {"ops": ...} and the agent both get COLLIE_ENVIRONMENT.
+// the environment it acts on: session_setup {"ops": ...} and the agent both get POIMO_ENVIRONMENT (and COLLIE_ENVIRONMENT).
 func TestOpsSessionsRunInAWorktreeWithTheirEnvironment(t *testing.T) {
+	t.Setenv("POIMO_ENVIRONMENT", "inherited-from-the-machine")
 	t.Setenv("COLLIE_ENVIRONMENT", "inherited-from-the-machine")
 	m, _, repo, out := env(t)
 	marker := filepath.Join(out, "setup")
-	m.Setup = map[string]string{"ops": `pwd -P > "` + marker + `"; echo "$COLLIE_PURPOSE $COLLIE_ENVIRONMENT" >> "` + marker + `"`}
+	m.Setup = map[string]string{"ops": `pwd -P > "` + marker + `"; echo "$POIMO_PURPOSE $POIMO_ENVIRONMENT $COLLIE_ENVIRONMENT" >> "` + marker + `"`}
 	s := session(91, "codex", repo, "auto")
 	s.Dispatch.Purpose, s.Dispatch.Kind, s.Dispatch.Reference, s.Dispatch.Environment = "ops", "ops", "3200", "production"
 	s.Dispatch.Payload = nil // rebuilt from the kind and reference: ops #3200
@@ -1520,7 +1521,7 @@ func TestOpsSessionsRunInAWorktreeWithTheirEnvironment(t *testing.T) {
 	s.Binding.Agents = map[string]string{"ops": "codex"}
 	run(t, m, s)
 	got := strings.Split(read(t, marker), "\n")
-	if got[0] != WorktreePath(repo, 91) || got[1] != "ops production" {
+	if got[0] != WorktreePath(repo, 91) || got[1] != "ops production production" {
 		t.Errorf("setup saw %q", got)
 	}
 	args := read(t, filepath.Join(out, "codex", "args"))
@@ -1536,7 +1537,7 @@ func TestOpsSessionsRunInAWorktreeWithTheirEnvironment(t *testing.T) {
 	s.Binding.Purpose, s.Binding.Environment = "ops", "staging"
 	s.Binding.Agents = map[string]string{"ops": "codex"}
 	run(t, m, s)
-	if got := strings.Split(read(t, marker), "\n"); got[1] != "ops staging" {
+	if got := strings.Split(read(t, marker), "\n"); got[1] != "ops staging staging" {
 		t.Errorf("binding environment: setup saw %q", got)
 	}
 	s = session(93, "codex", repo, "auto")
@@ -1563,7 +1564,7 @@ func TestSessionSetupRunsInTheWorktreeBeforeTheAgent(t *testing.T) {
 	}
 
 	// The agent gets the same details, so a tool it runs outside the worktree still knows its session.
-	if got := strings.TrimSpace(read(t, filepath.Join(out, "codex", "session_env"))); got != "reviewer 89 collies collie" {
+	if got := strings.TrimSpace(read(t, filepath.Join(out, "codex", "session_env"))); got != "reviewer 89 collies collie|reviewer 89 collies collie" {
 		t.Errorf("the agent saw %q", got)
 	}
 
@@ -1940,7 +1941,7 @@ func TestARestartResumesACodexSession(t *testing.T) {
 		t.Errorf("codex args = %q; want exec resume --json ... t1 <resume prompt>", args)
 	}
 	if !slices.Contains(args, `sandbox_mode="workspace-write"`) || !slices.Contains(args, "sandbox_workspace_write.network_access=true") ||
-		!slices.Contains(args, `mcp_servers.collie_agent.bearer_token_env_var="COLLIE_SESSION_TOKEN"`) || slices.Contains(args, "--cd") {
+		!slices.Contains(args, `mcp_servers.poimo_agent.bearer_token_env_var="POIMO_SESSION_TOKEN"`) || slices.Contains(args, "--cd") {
 		t.Errorf("codex args = %q; want the same overrides as the first run", args)
 	}
 	if !slices.Equal(api.resumed, []string{""}) {
@@ -2145,8 +2146,8 @@ func TestACoordinatorSessionRunsHeadlessInAScratchDirWithOnlyCollieMCP(t *testin
 	}
 	allowed := strings.Split(argAfter(args, "--allowedTools"), ",")
 	wantRule := "Read(/" + filepath.Join(claudeConfigDir(), "projects", "*", sid, "tool-results") + "/**)"
-	if !slices.Equal(allowed, []string{"mcp__collie_agent", wantRule}) {
-		t.Errorf("--allowedTools %q, want mcp__collie_agent and %s", allowed, wantRule)
+	if !slices.Equal(allowed, []string{"mcp__poimo_agent", wantRule}) {
+		t.Errorf("--allowedTools %q, want mcp__poimo_agent and %s", allowed, wantRule)
 	}
 	// Isolated from the person's Claude Code setup: no settings files (no hooks, plugins or permission rules of theirs),
 	// every hook off.
@@ -2429,8 +2430,8 @@ func TestACodebaseLoopRunsHeadlessInAWorktreeWithShellAndFiles(t *testing.T) {
 			if got := argAfter(args, "--permission-mode"); got != want {
 				t.Errorf("--permission-mode %q, want the binding's %q", got, want)
 			}
-			if got := argAfter(args, "--allowedTools"); got != "mcp__collie_agent" {
-				t.Errorf("--allowedTools %q, want mcp__collie_agent", got)
+			if got := argAfter(args, "--allowedTools"); got != "mcp__poimo_agent" {
+				t.Errorf("--allowedTools %q, want mcp__poimo_agent", got)
 			}
 			for _, unwanted := range []string{"--tools", "--disallowedTools", "--setting-sources", "--remote-control", "dontAsk", "cms_secret"} {
 				if slices.Contains(args, unwanted) {
@@ -2560,7 +2561,7 @@ func TestACodexCoordinatorGetsOnlyCollieMCPAndNoShell(t *testing.T) {
 	}
 
 	run(t, m, coordinatorSession(74, "codex"))
-	if got := read(t, filepath.Join(out, "codex", "mcp_servers")); got != "collie_agent" {
+	if got := read(t, filepath.Join(out, "codex", "mcp_servers")); got != "poimo_agent" {
 		t.Errorf("coordinator MCP servers = %q, want only collie", got)
 	}
 	if got := read(t, filepath.Join(out, "codex", "tools")); got != "" {
@@ -2574,7 +2575,7 @@ func TestACodexCoordinatorGetsOnlyCollieMCPAndNoShell(t *testing.T) {
 	}
 
 	run(t, m, session(75, "codex", repo, "auto"))
-	if got := read(t, filepath.Join(out, "codex", "mcp_servers")); got != "collie_agent\nnode_repl\nposthog" {
+	if got := read(t, filepath.Join(out, "codex", "mcp_servers")); got != "node_repl\npoimo_agent\nposthog" {
 		t.Errorf("build MCP servers = %q, want the person's servers too", got)
 	}
 	if got := read(t, filepath.Join(out, "codex", "tools")); got != "shell" {

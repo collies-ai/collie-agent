@@ -28,8 +28,8 @@ func TestACoordinatorWithoutSessionIDGetsNoReadTool(t *testing.T) {
 	if got := argAfter(cmd.Args, "--tools"); got != "" {
 		t.Errorf("--tools %q, want none", got)
 	}
-	if got := argAfter(cmd.Args, "--allowedTools"); got != "mcp__collie_agent" {
-		t.Errorf("--allowedTools %q, want mcp__collie_agent", got)
+	if got := argAfter(cmd.Args, "--allowedTools"); got != "mcp__poimo_agent" {
+		t.Errorf("--allowedTools %q, want mcp__poimo_agent", got)
 	}
 }
 
@@ -91,8 +91,8 @@ func TestClaudeRemoteControlFollowsTheSetting(t *testing.T) {
 // poimo-agent's server has its own name, and the same one everywhere: the MCP config, the allowed tools of every
 // headless session, Codex's -c settings. The prompts (copied word for word from collie) never name it.
 func TestMCPServerNameInSync(t *testing.T) {
-	if MCPServerName == "collie" || MCPServerName != "collie_agent" {
-		t.Fatalf("MCPServerName = %q, want collie_agent (never collie, the name of the person's own server)", MCPServerName)
+	if MCPServerName == "poimo" || MCPServerName == "collie" || MCPServerName != "poimo_agent" {
+		t.Fatalf("MCPServerName = %q, want poimo_agent (never poimo or collie, the names of the person's own server)", MCPServerName)
 	}
 	sid := "f0c15113-e42f-4e40-bd4f-396fa5f3124e"
 	for _, purpose := range []string{"code", "research", "qa-browser", "reviewer", "coordinator", "loop"} {
@@ -167,13 +167,13 @@ func TestClaudeObserveMCPNeedsAuth(t *testing.T) {
 		return `{"type":"system","subtype":"init","session_id":"s","tools":[],"mcp_servers":[{"name":"` + name + `","status":"` + status + `","source":"dynamic"}]}`
 	}
 	for _, tc := range []struct{ line, want string }{
-		{line("collie_agent", "needs-auth"), "collie MCP unavailable in the session: needs auth"},
-		{line("collie_agent", "failed"), "collie MCP unavailable in the session: failed"},
-		{line("collie_agent", "connected"), ""},
-		{line("collie_agent", "pending"), ""},
+		{line("poimo_agent", "needs-auth"), "collie MCP unavailable in the session: needs auth"},
+		{line("poimo_agent", "failed"), "collie MCP unavailable in the session: failed"},
+		{line("poimo_agent", "connected"), ""},
+		{line("poimo_agent", "pending"), ""},
 		{line("collie", "needs-auth"), ""}, // the person's own server, not this session's
 		{`{"type":"system","subtype":"init","session_id":"s"}`, ""},
-		{`{"type":"assistant","message":{"content":[{"type":"text","text":"\"subtype\":\"init\" collie_agent needs-auth"}]}}`, ""},
+		{`{"type":"assistant","message":{"content":[{"type":"text","text":"\"subtype\":\"init\" poimo_agent needs-auth"}]}}`, ""},
 	} {
 		var o Observed
 		Claude{}.Observe(tc.line, &o)
@@ -183,7 +183,7 @@ func TestClaudeObserveMCPNeedsAuth(t *testing.T) {
 	}
 	// The first verdict stays.
 	o := Observed{MCPUnavailable: "collie MCP unavailable in the session: needs auth"}
-	Claude{}.Observe(line("collie_agent", "failed"), &o)
+	Claude{}.Observe(line("poimo_agent", "failed"), &o)
 	if o.MCPUnavailable != "collie MCP unavailable in the session: needs auth" {
 		t.Errorf("a later init event replaced the reason: %q", o.MCPUnavailable)
 	}

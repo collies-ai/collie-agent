@@ -128,13 +128,14 @@ type TranscriptSource interface {
 	TranscriptAdapter() transcript.Adapter
 }
 
-// MCPServerName is the name collie's MCP server gets in every session, for every agent: its tools are
-// mcp__collie_agent__*. It is not "collie" on purpose: Claude Code keeps a needs-auth cache keyed only by server name
-// (<config dir>/mcp-needs-auth-cache.json), shared by every session of the person, and skips a server whose name is
-// marked there. A person's own Claude Code often has a server named "collie" (collie's setup snippet); while it waits
-// for a sign-in, a session whose server had that name would start without collie's tools (collie goal #189). Codex
-// merges -c mcp_servers.<name>.* into a person's own [mcp_servers.<name>] of the same name. Prompts never name it.
-const MCPServerName = "collie_agent"
+// MCPServerName is the name poimo's MCP server gets in every session, for every agent: its tools are
+// mcp__poimo_agent__* (mcp__collie_agent__* before the rename to poimo). It is not "poimo" (nor "collie") on purpose:
+// Claude Code keeps a needs-auth cache keyed only by server name (<config dir>/mcp-needs-auth-cache.json), shared by
+// every session of the person, and skips a server whose name is marked there. A person's own Claude Code often has a
+// server named "poimo" or "collie" (poimo's setup snippet); while it waits for a sign-in, a session whose server had
+// that name would start without poimo's tools (goal 189). Codex merges -c mcp_servers.<name>.* into a person's own
+// [mcp_servers.<name>] of the same name. Prompts never name it.
+const MCPServerName = "poimo_agent"
 
 // Observed is what the output told about the session so far.
 type Observed struct {
@@ -467,7 +468,7 @@ var claudeCoordinatorSettings = map[string]any{"disableAllHooks": true}
 //     to a file under the session's tool-results dir and hands the agent only its path: without Read the coordinator
 //     could not see what it had to act on (collie goal #182). It is allowed only there (claudeToolResultsRule);
 //   - --strict-mcp-config with an MCP config holding only collie's server, the only tools it can call, allowed with
-//     the server rule mcp__collie_agent (MCPServerName); anything else that would ask, a Read anywhere else included, is refused (dontAsk
+//     the server rule mcp__poimo_agent (MCPServerName); anything else that would ask, a Read anywhere else included, is refused (dontAsk
 //     where the CLI has it, -p's own refusal otherwise).
 //
 // A claude too old for these flags refuses to start, and the session ends with that exit code: it never runs with less
@@ -510,7 +511,7 @@ func claudeCoordinator(l Launch, mcpPath, settingsPath string, env []string) Com
 // runs under the binding's permission mode: full skips every prompt, plan only plans, and auto is Claude's auto mode,
 // or acceptEdits on a claude without it (claudeMode). Headless, nothing can answer a prompt: what that mode would ask
 // a person about (a shell command under acceptEdits) is refused, unless the person's settings allow it with a
-// permission rule. collie's MCP is the only MCP server, its tools allowed (mcp__collie_agent, MCPServerName), so
+// permission rule. collie's MCP is the only MCP server, its tools allowed (mcp__poimo_agent, MCPServerName), so
 // they never wait on a prompt nobody can answer. A loop session is never resumed: no --resume.
 func claudeHeadless(l Launch, mode, mcpPath, settingsPath string, env []string) Command {
 	var args []string
@@ -919,7 +920,7 @@ var codexSandbox = map[string]string{"auto": "workspace-write", "full": "danger-
 const AgentGithubCache = ".cache/agent-github"
 
 // codexWritableRoots are the directories a workspace-write codex may write besides its worktree: the session's own
-// dir, where a review writes its answer (COLLIE_REVIEW_FILE), and agent-github's token cache when the runner has one.
+// dir, where a review writes its answer (POIMO_REVIEW_FILE), and agent-github's token cache when the runner has one.
 // Without the cache a reviewer whose App token had expired could not mint a new one, so gh fell back to the person's
 // login and its review counted as theirs (collie goal #202). Passed as config, which `codex exec resume` takes too.
 func codexWritableRoots(l Launch) []string {
@@ -943,7 +944,7 @@ func isDir(path string) bool {
 // codexCoordinatorIsolation keeps a coordinator session (its scratch dir is no repo: --skip-git-repo-check) away from
 // the person's own Codex setup and from anything but collie's MCP:
 //   - --ignore-user-config skips $CODEX_HOME/config.toml (their MCP servers, profiles, hooks, model settings); sign-in
-//     still comes from CODEX_HOME. collie's server is then the only MCP server (-c mcp_servers.collie_agent);
+//     still comes from CODEX_HOME. collie's server is then the only MCP server (-c mcp_servers.poimo_agent);
 //   - --ignore-rules skips their execpolicy rules;
 //   - --disable shell_tool removes the shell, the way to read local files. A codex that does not know it refuses to
 //     start, so the session never runs with a shell. The other tools that reach past collie (the newer exec shell,
@@ -1006,7 +1007,7 @@ func (Codex) Command(l Launch) (Command, error) {
 		}
 	}
 	// A review answers with the review itself (ReviewFile), in the shape collie takes: codex enforces it. Any agent is
-	// also told where to write it (COLLIE_REVIEW_FILE, set by the manager).
+	// also told where to write it (POIMO_REVIEW_FILE, set by the manager).
 	var review []string
 	if l.Purpose == "reviewer" {
 		schema, err := writeReviewSchema(l.SessionDir)

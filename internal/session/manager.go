@@ -32,8 +32,19 @@ import (
 // ReviewFile is where a review agent that takes an output schema writes its answer, in the session dir.
 const ReviewFile = "review.json"
 
-// TokenEnv is the environment variable that carries the session token to the agent.
-const TokenEnv = "COLLIE_SESSION_TOKEN"
+// TokenEnv is the environment variable that carries the session token to the agent: the MCP config references it.
+const TokenEnv = "POIMO_SESSION_TOKEN"
+
+// sessionVars sets each of a session's variables under its POIMO_ name and under the COLLIE_ name it had before the
+// rename to poimo (goal 255), so a person's session_setup script, hook or gh wrapper that reads COLLIE_* keeps working
+// and poimo's prompts can name either while machines update.
+func sessionVars(pairs ...string) []string {
+	env := make([]string, 0, len(pairs))
+	for i := 0; i+1 < len(pairs); i += 2 {
+		env = append(env, "POIMO_"+pairs[i]+"="+pairs[i+1], "COLLIE_"+pairs[i]+"="+pairs[i+1])
+	}
+	return env
+}
 
 // API is the part of the machine API a session needs.
 type API interface {
@@ -1006,18 +1017,19 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 	cmd := exec.Command(binary, spec.Args...)
 	cmd.Dir = worktree
 	cmd.Env = append(os.Environ(), spec.Env...)
-	cmd.Env = append(cmd.Env, TokenEnv+"="+s.Accepted.SessionToken, "COLLIE_MCP_URL="+mcpURL(s))
+	cmd.Env = append(cmd.Env, sessionVars("SESSION_TOKEN", s.Accepted.SessionToken, "MCP_URL", mcpURL(s))...)
 	// The agent gets the session's details too, as session_setup does: a tool of the person's (a gh wrapper that picks
 	// the GitHub identity) can tell which session and purpose it runs for from any directory, not only the worktree.
 	cmd.Env = append(cmd.Env, sessionEnv(s)...)
 	if s.Dispatch.Purpose == "reviewer" {
-		// Whatever the agent, a review can answer in collie's review shape: collie's review steps tell it to write the
-		// verdict to COLLIE_REVIEW_FILE (codex is also held to it by --output-schema), and readReview sends it.
+		// Whatever the agent, a review can answer in poimo's review shape: poimo's review steps tell it to write the
+		// verdict to POIMO_REVIEW_FILE (or COLLIE_REVIEW_FILE; codex is also held to it by --output-schema), and readReview
+		// sends it.
 		schema, err := writeReviewSchema(dir)
 		if err != nil {
 			return fail(err)
 		}
-		cmd.Env = append(cmd.Env, "COLLIE_REVIEW_FILE="+filepath.Join(dir, ReviewFile), "COLLIE_REVIEW_SCHEMA="+schema)
+		cmd.Env = append(cmd.Env, sessionVars("REVIEW_FILE", filepath.Join(dir, ReviewFile), "REVIEW_SCHEMA", schema)...)
 	}
 	var (
 		out   io.Reader
@@ -1901,15 +1913,16 @@ func (m *Manager) githubLogin(ctx context.Context, s dispatch.Session, worktree 
 	return sync.OnceValue(func() string { return <-answer })
 }
 
-// sessionEnv is what session_setup and the agent learn about their session. COLLIE_ENVIRONMENT is the environment an
+// sessionEnv is what session_setup and the agent learn about their session, as POIMO_* and COLLIE_* (sessionVars).
+// POIMO_ENVIRONMENT is the environment an
 // ops session acts on: the dispatch's, else its binding's; it is always set, empty when there is none, so a value
 // inherited from the machine's own environment never reaches a session.
 func sessionEnv(s dispatch.Session) []string {
-	return []string{
-		"COLLIE_SESSION_ID=" + strconv.FormatInt(s.ID, 10), "COLLIE_PURPOSE=" + s.Dispatch.Purpose,
-		"COLLIE_PROJECT=" + s.Dispatch.Project, "COLLIE_CODEBASE=" + s.Dispatch.Codebase,
-		"COLLIE_ENVIRONMENT=" + sessionEnvironment(s),
-	}
+	return sessionVars(
+		"SESSION_ID", strconv.FormatInt(s.ID, 10), "PURPOSE", s.Dispatch.Purpose,
+		"PROJECT", s.Dispatch.Project, "CODEBASE", s.Dispatch.Codebase,
+		"ENVIRONMENT", sessionEnvironment(s),
+	)
 }
 
 // sessionEnvironment is the environment a session acts on: the dispatch's, else its binding's (an ops binding is
