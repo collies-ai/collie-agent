@@ -3,7 +3,7 @@
   "title": "poimo code review",
   "type": "object",
   "additionalProperties": false,
-  "required": ["verdict", "summary", "reason", "findings", "reviewed_heads"],
+  "required": ["verdict", "summary", "reason", "findings", "previous_findings", "reviewed_heads"],
   "properties": {
     "verdict": { "type": "string", "enum": ["approve", "changes_requested", "escalate"] },
     "summary": { "type": "string", "description": "Two to five sentences on the change, what you verified (files read, tests run) and the verdict." },
@@ -21,12 +21,25 @@
         }
       }
     },
+    "previous_findings": {
+      "type": ["array", "null"],
+      "description": "Your account of every blocking finding of the previous round (claim_task's review_of.previous_review), each id exactly once and no other: resolved when this head fixes it, still_open when it does not. Every still_open one comes back in findings as one blocking finding with origin left_over and continues set to its id. null (or []) on a first round.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "status"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^R[0-9]+-[0-9]+$", "description": "The previous round's finding id, e.g. R1-2." },
+          "status": { "type": "string", "enum": ["resolved", "still_open"], "description": "resolved (this head fixes it) or still_open (it comes back as a left_over finding)." }
+        }
+      }
+    },
     "findings": {
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["pr_number", "path", "line", "blocking", "severity", "origin", "body"],
+        "required": ["pr_number", "path", "line", "blocking", "severity", "origin", "continues", "body"],
         "properties": {
           "pr_number": { "type": "integer", "description": "The PR the finding belongs to (one of a stack)." },
           "path": { "type": "string", "description": "File path relative to the repo root, as in the PR diff." },
@@ -34,6 +47,7 @@
           "blocking": { "type": "boolean", "description": "true only for what must change before the merge: a bug, a broken contract, a missing check, a security problem." },
           "severity": { "type": ["string", "null"], "enum": ["critical", "major", "minor", null], "description": "Blocking findings: critical (security, permissions, data loss), major (wrong behavior on a common path) or minor (a narrow race or edge case). null otherwise." },
           "origin": { "type": ["string", "null"], "enum": ["new", "left_over", null], "description": "Blocking findings: new (introduced by this round's diff) or left_over (already in code an earlier round reviewed). null otherwise." },
+          "continues": { "type": ["string", "null"], "pattern": "^R[0-9]+-[0-9]+$", "description": "Blocking left_over findings: the id of the previous round's finding this one continues, a still_open entry of previous_findings (e.g. R1-2). null otherwise." },
           "body": { "type": "string", "description": "What is wrong, why it matters and what to do." }
         }
       }
