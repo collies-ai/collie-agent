@@ -275,7 +275,7 @@ func TestClaudeObservesAResumeThatFoundNoSession(t *testing.T) {
 	}
 	o = Observed{}
 	Claude{}.Observe(`{"type":"result","subtype":"success","is_error":false,"num_turns":3,"session_id":"x","usage":{"output_tokens":5}}`, &o)
-	Claude{}.Observe(`{"type":"system","subtype":"init","session_id":"x","mcp_servers":[{"name":"collie_agent","status":"connected"}]}`, &o)
+	Claude{}.Observe(`{"type":"system","subtype":"init","session_id":"x","mcp_servers":[{"name":"poimo_agent","status":"connected"}]}`, &o)
 	if o.NoTurn != "" || !o.Initialized {
 		t.Errorf("observed %+v, want an initialized session with turns", o)
 	}

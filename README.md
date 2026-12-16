@@ -37,8 +37,11 @@ and moves over by itself the first time its service runs a release from after it
 - **Config:** a profile directory collie-agent made (`~/.config/collie-agent[-<profile>]`) stays where it is: the
   pairing, settings and suspended sessions keep working. New machines use `~/.config/poimo-agent`.
 - **Environment:** every `POIMO_AGENT_*` variable can still be given as `COLLIE_AGENT_*`.
-- **Unchanged:** the server a machine paired with, the OAuth client id `collie-agent`, the `collie_agent` MCP server
-  sessions get and the `COLLIE_*` variables they see, and the `collie/session-<id>` branches.
+- **Sessions:** the MCP server sessions get is `poimo_agent` (its tools are `mcp__poimo_agent__*`, before
+  `mcp__collie_agent__*`), and every session variable is set as `POIMO_*` and, for scripts written before, as the
+  same `COLLIE_*`.
+- **Unchanged:** the server a machine paired with, the OAuth client id `collie-agent` and the `collie/session-<id>`
+  branches.
 
 `POIMO_AGENT_NO_MIGRATE=1` in the service's environment leaves the binary and the service as they were.
 
@@ -211,7 +214,7 @@ instead.
       `--setting-sources ""` (none of your settings files: no hooks, plugins, permission rules or env of yours),
       `--settings` turning every hook off (`disableAllHooks`), `--tools "Read"` (no other built-in tool: shell,
       writes, web, subagents; they are also in `--disallowedTools`), `--strict-mcp-config` with only collie's server,
-      `--allowedTools` with `mcp__collie_agent` and one Read rule, and `--permission-mode dontAsk` when the CLI has it. That
+      `--allowedTools` with `mcp__poimo_agent` and one Read rule, and `--permission-mode dontAsk` when the CLI has it. That
       rule lets it read only `<claude config dir>/projects/*/<session id>/tool-results/**`: where Claude Code saves a
       collie tool result too long to show and hands the agent only its path. A Read anywhere else is refused. Your claude.ai login still
       works (it is not a setting; an `apiKeyHelper` in your settings is not used). It exits as soon as the run is
@@ -285,9 +288,9 @@ instead.
   agent, and a binding without an `ops` agent declines it. Its prompt is collie's ops runner prompt (`OPS_PROMPT`):
   claim the task with purpose `ops`, do only what its risk level allows, never change the code, commit, push or open
   a pull request, and never write a secret, or where one is kept, into poimo. The environment comes from the
-  dispatch's `environment`, else the binding's, and reaches `session_setup` and the agent as `COLLIE_ENVIRONMENT`:
+  dispatch's `environment`, else the binding's, and reaches `session_setup` and the agent as `POIMO_ENVIRONMENT`:
   that is where your own setup gives the session access to that environment (credentials stay on this machine; poimo
-  never sees them). An older collie that sends no environment still works: `COLLIE_ENVIRONMENT` is then the binding's,
+  never sees them). An older collie that sends no environment still works: `POIMO_ENVIRONMENT` is then the binding's,
   or empty.
 - **Sessions.** An accepted dispatch runs as one agent session:
   - a git worktree of the bound repo in `<repo>/.claude/worktrees/collie-session-<id>` (where Claude Code's own
@@ -319,13 +322,13 @@ instead.
   - the agent CLI runs there with collie's runner prompt for the binding's purpose (worker, `qa-browser` or
     `reviewer`, `ops`; a coordinator or a loop targeted at the machine runs outside any repo, see **Coordinator** and **Loops** above) and the job reference appended in `<routine-fire-payload>`;
   - it reaches collie's MCP server with a short-lived session token (1 hour, renewed 10 minutes before it expires)
-    passed only in the `COLLIE_SESSION_TOKEN` environment variable: Claude Code gets an MCP config that references
-    the variable, Codex `bearer_token_env_var`. The server is named `collie_agent` (its tools are
-    `mcp__collie_agent__*`), never `collie`: Claude Code remembers which MCP servers need a sign-in in
-    `~/.claude/mcp-needs-auth-cache.json`, by server name only and for every session of yours, and skips a server
-    marked there. Your own `collie` server (the one collie's setup gives you) waiting for a sign-in would otherwise
-    leave poimo-agent's sessions without collie's tools; in Codex the name keeps `-c mcp_servers.collie_agent.*` apart
-    from a `[mcp_servers.collie]` of yours;
+    passed only in the `POIMO_SESSION_TOKEN` environment variable (also set as `COLLIE_SESSION_TOKEN`): Claude Code
+    gets an MCP config that references the variable, Codex `bearer_token_env_var`. The server is named `poimo_agent`
+    (its tools are `mcp__poimo_agent__*`), never `poimo` or `collie`: Claude Code remembers which MCP servers need a
+    sign-in in `~/.claude/mcp-needs-auth-cache.json`, by server name only and for every session of yours, and skips a
+    server marked there. Your own `poimo` or `collie` server (the one poimo's setup gives you) waiting for a sign-in
+    would otherwise leave poimo-agent's sessions without poimo's tools; in Codex the name keeps
+    `-c mcp_servers.poimo_agent.*` apart from a `[mcp_servers.poimo]` of yours;
   - a headless session (coordinator, loops) whose start event (`init`) says collie's server did not come up
     (`needs-auth` or `failed`) is stopped right away, and its `finished` event tells collie why (`collie MCP
     unavailable in the session: needs auth`): collie fails the run with that reason instead of a generic one;
@@ -388,7 +391,7 @@ instead.
     Claude reports its own usage to collie;
   - **Codex** runs headless (`codex exec --json`), and the token usage of its turns goes to collie with the session's
     end;
-  - a review session, whatever its agent, gets `COLLIE_REVIEW_FILE` and `COLLIE_REVIEW_SCHEMA`: where to write its verdict
+  - a review session, whatever its agent, gets `POIMO_REVIEW_FILE` and `POIMO_REVIEW_SCHEMA`: where to write its verdict
     in collie's review shape (verdict, summary, reason, findings with file, line, whether it blocks, severity and
     origin, and `reviewed_heads`: one `{pr_number, head_sha}` per PR the review read, every PR of a stack, the head it
     reviewed, which collie needs to auto-merge an approved PR at that head), as collie's review steps ask. Codex is also held to that shape (`--output-schema` / `-o`). poimo-agent
@@ -490,10 +493,10 @@ A purpose with no pin runs whatever agent collie names. The heartbeat tells coll
 the `finished` event, so collie shows the right one.
 
 `session_setup` runs a command in each session's worktree before its agent starts, by the dispatch's purpose (`code`,
-`research`, `reviewer`, `qa-browser`, `ops`, `coordinator` and `loop`; a coordinator's or a machine loop's scratch dir), with `COLLIE_SESSION_ID`, `COLLIE_PURPOSE`, `COLLIE_PROJECT`, `COLLIE_CODEBASE`
-and `COLLIE_ENVIRONMENT` (the environment an ops session acts on; empty for the other purposes)
+`research`, `reviewer`, `qa-browser`, `ops`, `coordinator` and `loop`; a coordinator's or a machine loop's scratch dir), with `POIMO_SESSION_ID`, `POIMO_PURPOSE`, `POIMO_PROJECT`, `POIMO_CODEBASE`
+and `POIMO_ENVIRONMENT` (the environment an ops session acts on; empty for the other purposes) (each also as its `COLLIE_*` name)
 set: for example, a script of yours that gives the reviewer its own git and GitHub identity in that worktree, or one
-that gives an ops session the access it needs to the environment in `COLLIE_ENVIRONMENT`. Its output
+that gives an ops session the access it needs to the environment in `POIMO_ENVIRONMENT`. Its output
 goes to the session's log; if it fails (or runs past two minutes) the session stops before the agent starts. poimo-agent
 knows nothing about what the command does. The agent gets the same variables, so a tool it runs (a `gh` wrapper
 that picks the GitHub identity by purpose) knows its session even outside the worktree.
@@ -505,7 +508,7 @@ post the session's reviews. If `gh` fails, prints no login or takes more than 5 
 the session never waits on it.
 
 ```json
-{ "session_setup": { "reviewer": "~/bin/use-review-identity", "ops": "~/bin/ops-access-for \"$COLLIE_ENVIRONMENT\"" } }
+{ "session_setup": { "reviewer": "~/bin/use-review-identity", "ops": "~/bin/ops-access-for \"$POIMO_ENVIRONMENT\"" } }
 ```
 
 Claude Code sessions don't push to your phone: poimo-agent points `CLAUDE_CLIENT_PRESENCE_FILE` at a file in the
