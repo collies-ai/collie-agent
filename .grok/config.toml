@@ -1,0 +1,3 @@
+[mcp_servers.poimo_agent]
+url = "http://127.0.0.1:47393/mcp"
+headers = { Authorization = "Bearer ${POIMO_SESSION_TOKEN}" }
