@@ -48,9 +48,11 @@ type fakeSessions struct {
 	started []Session
 	done    map[int64]func()
 	refuse  string
+	modes   []string // permission modes CanRun was asked about
 }
 
-func (f *fakeSessions) CanRun(agent, _ string) error {
+func (f *fakeSessions) CanRun(agent, _, mode string) error {
+	f.modes = append(f.modes, mode)
 	if f.refuse != "" && agent == f.refuse {
 		return fmt.Errorf("%s is not installed", agent)
 	}
@@ -162,6 +164,22 @@ func TestDeclineReasons(t *testing.T) {
 				t.Error("a declined offer started a session")
 			}
 		})
+	}
+}
+
+// An agent may take a purpose in some permission modes only, so the binding's mode decides the offer, before it is
+// accepted: for the agent the dispatch names and for the one that runs instead.
+func TestTheBindingsPermissionModeIsChecked(t *testing.T) {
+	sess := &fakeSessions{refuse: "grok"}
+	d := &Dispatcher{API: &fakeAPI{}, Sessions: sess, MaxConcurrency: 4}
+	b := binding(1, "/code/collie", 2)
+	b.PermissionMode = "plan"
+	setBindings(t, d, []bindings.Binding{b})
+	o := offer(1, 1)
+	o.Agent = "grok"
+	_ = d.Handle(context.Background(), o)
+	if fmt.Sprint(sess.modes) != "[plan plan]" || len(sess.started) != 1 || sess.started[0].Agent != "claude" {
+		t.Errorf("modes %v, started %+v", sess.modes, sess.started)
 	}
 }
 

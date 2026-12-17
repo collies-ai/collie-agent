@@ -591,6 +591,7 @@ func (r *Runner) heartbeatLoop(ctx context.Context, bound chan struct{}) error {
 		}
 		hb := machine.Heartbeat{
 			SupportedAgents: discovery.KnownAgents,
+			AgentPurposes:   session.AgentPurposes(),
 			Version:         version.Version,
 			OS:              runtime.GOOS + "/" + runtime.GOARCH,
 			MaxConcurrency:  r.maxConcurrency(),

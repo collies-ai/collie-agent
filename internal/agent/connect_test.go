@@ -238,7 +238,7 @@ type recSessions struct {
 	started []dispatch.Session
 }
 
-func (s *recSessions) CanRun(string, string) error { return nil }
+func (s *recSessions) CanRun(string, string, string) error { return nil }
 func (s *recSessions) Start(_ context.Context, sess dispatch.Session, _ func()) error {
 	s.mu.Lock()
 	s.started = append(s.started, sess)

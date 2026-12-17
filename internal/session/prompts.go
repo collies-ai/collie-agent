@@ -52,6 +52,9 @@ var (
 // ops scripts, and run only on the binding's ops agent: an ops dispatch never falls back to the code agent.
 const OpsPurpose = "ops"
 
+// reviewerPurpose is the purpose of a dispatch that reviews a pull request.
+const reviewerPurpose = "reviewer"
+
 // PromptFor returns the fixed prompt for a purpose (code and research share the worker prompt, which handles
 // "work_goal" and "research"; a loop's prompt goes by its loop_workspace, as collie's Runner.loop_prompt
 // does: absent or unknown is repoless), followed by the job reference in the <routine-fire-payload> block the

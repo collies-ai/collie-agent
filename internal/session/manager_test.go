@@ -712,14 +712,14 @@ func TestStaleWorktreesAreCleanedAtStartup(t *testing.T) {
 
 func TestCanRun(t *testing.T) {
 	m, _, _, _ := env(t)
-	if err := m.CanRun("claude", "code"); err != nil {
+	if err := m.CanRun("claude", "code", "auto"); err != nil {
 		t.Errorf("claude: %v", err)
 	}
-	if err := m.CanRun("gemini", "code"); err == nil {
+	if err := m.CanRun("gemini", "code", "auto"); err == nil {
 		t.Error("an agent without an adapter is runnable")
 	}
 	m.LookPath = func(string) (string, error) { return "", errors.New("not found") }
-	if err := m.CanRun("codex", "code"); err == nil || !strings.Contains(err.Error(), "not installed") {
+	if err := m.CanRun("codex", "code", "auto"); err == nil || !strings.Contains(err.Error(), "not installed") {
 		t.Errorf("missing CLI: %v", err)
 	}
 }

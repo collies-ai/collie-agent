@@ -436,15 +436,15 @@ func (m *Manager) adapter(agent string) (Adapter, string, error) {
 	return a, path, nil
 }
 
-// CanRun says whether this machine can run the agent for a purpose: an adapter exists and takes it, its CLI is
-// installed, and no session found a reason not to run it (block).
-func (m *Manager) CanRun(agent, purpose string) error {
+// CanRun says whether this machine can run the agent for a purpose in a permission mode: an adapter exists and takes
+// them, its CLI is installed, and no session found a reason not to run it (block).
+func (m *Manager) CanRun(agent, purpose, permissionMode string) error {
 	a, _, err := m.adapter(agent)
 	if err != nil {
 		return err
 	}
 	if l, ok := a.(purposeLimiter); ok {
-		if err := l.RunsPurpose(purpose); err != nil {
+		if err := l.RunsPurpose(purpose, permissionMode); err != nil {
 			return err
 		}
 	}
@@ -738,7 +738,7 @@ func (m *Manager) Start(ctx context.Context, s dispatch.Session, done func()) er
 }
 
 func (m *Manager) start(ctx context.Context, s dispatch.Session, done func()) error {
-	if err := m.CanRun(s.Agent, s.Dispatch.Purpose); err != nil {
+	if err := m.CanRun(s.Agent, s.Dispatch.Purpose, s.Binding.PermissionMode); err != nil {
 		return err
 	}
 	a, path, err := m.adapter(s.Agent)
@@ -909,7 +909,8 @@ func (m *Manager) run(ctx context.Context, s dispatch.Session, a Adapter, binary
 			m.logf("session %d: %s (collie sends this machine no %s work until then): %s", s.ID, why, s.Agent, lim.Message)
 			m.limitHit(s.Agent, *lim)
 		} else {
-			review = m.readReview(s.ID, dir)
+			var noReview error
+			review, noReview = m.readReview(s.ID, dir, a)
 			if ec, ok := a.(endChecker); ok && err == nil && ctx.Err() == nil {
 				if reason == "" {
 					reason = ec.EndProblem(obs, exitCode)
@@ -917,6 +918,10 @@ func (m *Manager) run(ctx context.Context, s dispatch.Session, a Adapter, binary
 				if reason != "" && exitCode == 0 {
 					exitCode = 1 // the CLI says all went well; the session did not do its job
 				}
+			}
+			if _, ok := a.(guardedReviewer); ok && s.Dispatch.Purpose == reviewerPurpose && review == nil && reason == "" && err == nil && ctx.Err() == nil {
+				// The exit code stays the CLI's: ending without a verdict can be right (another session holds the task).
+				reason = fmt.Sprintf("the %s review ended without a verdict: %v", s.Agent, noReview)
 			}
 		}
 		usage = m.billUsage(s, a, dir, obs, usage, failure == nil, creditAtStart)
@@ -961,19 +966,44 @@ func (m *Manager) revokedNow() bool {
 
 // reviewHead is the commit a review session's worktree starts at: the head of the PR collie sent (prHead), or "" to
 // start from the default branch as any session does: no PR (another purpose, an older collie), or it could not be
-// fetched or checked, which is logged and never fails the session.
-func (m *Manager) reviewHead(ctx context.Context, s dispatch.Session, dir string) string {
+// fetched or checked, which is logged and never fails the session. Except for a guardedReviewer's: it would check the
+// PR out itself, after Preflight looked at the default branch, so it gets an error instead.
+func (m *Manager) reviewHead(ctx context.Context, s dispatch.Session, a Adapter, dir string) (string, error) {
 	pr := s.Dispatch.PullRequest
-	if s.Dispatch.Purpose != "reviewer" || pr == nil {
-		return ""
+	if s.Dispatch.Purpose != reviewerPurpose {
+		return "", nil
+	}
+	_, guarded := a.(guardedReviewer)
+	if pr == nil {
+		if guarded {
+			return "", fmt.Errorf("poimo did not say which pull request to review, and poimo-agent starts a %s review only at its head", s.Agent)
+		}
+		return "", nil
 	}
 	commit, err := prHead(ctx, s.Binding.Folder, dir, s.Binding.RepoFullName, s.ID, *pr)
+	if err != nil && guarded {
+		return "", fmt.Errorf("cannot start at the head of %s#%d, and poimo-agent starts a %s review nowhere else: %w", pr.Repo, pr.Number, s.Agent, err)
+	}
 	if err != nil {
 		m.logf("session %d: cannot start at the head of %s#%d (%v); starting from the default branch", s.ID, pr.Repo, pr.Number, err)
-		return ""
+		return "", nil
 	}
 	m.logf("session %d: starting at the head of %s#%d, %s", s.ID, pr.Repo, pr.Number, commit)
-	return commit
+	return commit, nil
+}
+
+// defaultCommit is the commit of the repo's default branch, fetched first (defaultBase), or "" when it cannot be told,
+// which is logged.
+func (m *Manager) defaultCommit(ctx context.Context, s dispatch.Session) string {
+	base, err := namedBase(ctx, s.Binding.Folder, s.Dispatch.DefaultBranch)
+	if err == nil {
+		base, err = git(ctx, s.Binding.Folder, "rev-parse", "--verify", "--quiet", base+"^{commit}")
+	}
+	if err != nil {
+		m.logf("session %d: its prompt has none of the repository's instructions: %v", s.ID, err)
+		return ""
+	}
+	return base
 }
 
 // execute prepares the worktree, runs the agent until it exits (or ctx ends, its token dies, collie stops it or it sits
@@ -1032,8 +1062,12 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 				base = s.Dispatch.DefaultBranch
 			}
 			// A review with a PR starts at the PR's head, fetched here so the agent never has to (a sandboxed one cannot
-			// write the repo's refs); whatever goes wrong there, it starts from the default branch as any session.
-			commit := m.reviewHead(ctx, s, dir)
+			// write the repo's refs); whatever goes wrong there, it starts from the default branch as any session, but for a
+			// guardedReviewer's, which fails.
+			commit, err := m.reviewHead(ctx, s, a, dir)
+			if err != nil {
+				return -1, Observed{}, ending{reason: err.Error()}, notStarted{err}
+			}
 			if err := addWorktreeAt(ctx, s.Binding.Folder, dir, worktree, branch, base, commit); err != nil {
 				return fail(fmt.Errorf("creating the worktree: %w", err))
 			}
@@ -1051,7 +1085,12 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 			}
 		}
 		if n, ok := a.(promptNoter); ok && !repoless(s) {
-			note = strings.TrimSpace(note + "\n\n" + n.PromptNote(worktree))
+			if prCheckout {
+				note += "\n\n" + n.PRPromptNote(ctx, s.Binding.Folder, m.defaultCommit(ctx, s))
+			} else {
+				note += "\n\n" + n.PromptNote(worktree)
+			}
+			note = strings.TrimSpace(note)
 		}
 		prompt = promptWithNote(s.Dispatch.Purpose, s.Dispatch.LoopWorkspace, payload, note)
 		githubLogin = m.githubLogin(ctx, s, worktree)
@@ -2136,24 +2175,34 @@ func writeReviewSchema(dir string) (string, error) {
 	return schema, nil
 }
 
-// readReview returns the review the agent answered with (ReviewFile), when it wrote one with a known verdict.
-func (m *Manager) readReview(id int64, dir string) json.RawMessage {
+// readReview returns the review the agent answered with (ReviewFile), when it wrote one with a known verdict, and that a
+// guardedReviewer finds whole. The error says why there is none to send.
+func (m *Manager) readReview(id int64, dir string, a Adapter) (json.RawMessage, error) {
 	b, err := os.ReadFile(filepath.Join(dir, ReviewFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("it wrote no review file")
+	}
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("its review file cannot be read: %w", err)
+	}
+	if g, ok := a.(guardedReviewer); ok {
+		if err := g.CheckReview(b); err != nil {
+			m.logf("session %d: the review the agent wrote is not valid; not sent: %v", id, err)
+			return nil, fmt.Errorf("its review file is not valid: %w", err)
+		}
 	}
 	var r struct {
 		Verdict string `json:"verdict"`
 	}
 	if json.Unmarshal(b, &r) != nil || (r.Verdict != "approve" && r.Verdict != "changes_requested" && r.Verdict != "escalate") {
 		m.logf("session %d: the review the agent wrote is not valid; not sent", id)
-		return nil
+		return nil, errors.New("its review file has no known verdict")
 	}
 	var compact bytes.Buffer
-	if json.Compact(&compact, b) != nil {
-		return nil
+	if err := json.Compact(&compact, b); err != nil {
+		return nil, err
 	}
-	return compact.Bytes()
+	return compact.Bytes(), nil
 }
 
 // typeKeys types an answer into the agent's terminal, one key at a time: Claude Code drops keys that arrive while it
