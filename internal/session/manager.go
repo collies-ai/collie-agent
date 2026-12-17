@@ -24,6 +24,7 @@ import (
 	"github.com/creack/pty"
 
 	"github.com/collies-ai/collie-agent/internal/bindings"
+	"github.com/collies-ai/collie-agent/internal/discovery"
 	"github.com/collies-ai/collie-agent/internal/dispatch"
 	"github.com/collies-ai/collie-agent/internal/machine"
 	"github.com/collies-ai/collie-agent/internal/transcript"
@@ -141,6 +142,7 @@ type Manager struct {
 	busy     map[int64]time.Time   // running sessions kept alive by a background command, since when
 	// agentSessions are the agent session ids running coordinator sessions hold, so two never run one at once.
 	agentSessions map[string]bool
+	blocks        map[string]agentBlock // agents this machine must not run for now (block)
 	onRevoked     func(error)
 	onAuth        func(agent, message string)
 	onLimit       func(agent string, limit UsageLimit)
@@ -423,13 +425,75 @@ func (m *Manager) adapter(agent string) (Adapter, string, error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("%s is not installed on this machine", a.Binary())
 	}
+	if v, ok := a.(verifier); ok {
+		if err := v.Verify(path); err != nil {
+			return nil, "", err
+		}
+	}
+	if s, ok := a.(sessionsIn); ok {
+		a = s.In(m.Dir)
+	}
 	return a, path, nil
 }
 
-// CanRun says whether this machine can run the agent: an adapter exists and its CLI is installed.
-func (m *Manager) CanRun(agent string) error {
-	_, _, err := m.adapter(agent)
-	return err
+// CanRun says whether this machine can run the agent for a purpose: an adapter exists and takes it, its CLI is
+// installed, and no session found a reason not to run it (block).
+func (m *Manager) CanRun(agent, purpose string) error {
+	a, _, err := m.adapter(agent)
+	if err != nil {
+		return err
+	}
+	if l, ok := a.(purposeLimiter); ok {
+		if err := l.RunsPurpose(purpose); err != nil {
+			return err
+		}
+	}
+	if why := m.Blocked(agent); why != "" {
+		return errors.New(why)
+	}
+	return nil
+}
+
+// blockedFor is how long a block stands when the agent's CLI does not change: the next dispatch then checks it again,
+// before its prompt is sent.
+const blockedFor = time.Hour
+
+// agentBlock is why this machine runs no sessions of an agent: which build of its CLI showed it, and until when.
+type agentBlock struct {
+	reason, file string
+	until        time.Time
+}
+
+// block stops this machine from taking more work for the agent, because of what a session of it showed.
+func (m *Manager) block(agent, binary, reason string) {
+	m.mu.Lock()
+	if m.blocks == nil {
+		m.blocks = map[string]agentBlock{}
+	}
+	m.blocks[agent] = agentBlock{reason: reason, file: discovery.FileID(binary), until: time.Now().Add(blockedFor)}
+	m.mu.Unlock()
+	m.logf("taking no %s work on this machine: %s", agent, reason)
+}
+
+// Blocked is why this machine takes no work for the agent though its CLI is installed, or "". It lifts when the CLI is
+// updated, after blockedFor, or with a restart of poimo-agent.
+func (m *Manager) Blocked(agent string) string {
+	m.mu.Lock()
+	b, ok := m.blocks[agent]
+	m.mu.Unlock()
+	if !ok {
+		return ""
+	}
+	_, path, err := m.adapter(agent)
+	if err == nil && discovery.FileID(path) == b.file && time.Now().Before(b.until) {
+		return b.reason
+	}
+	m.mu.Lock()
+	if m.blocks[agent] == b {
+		delete(m.blocks, agent)
+	}
+	m.mu.Unlock()
+	return ""
 }
 
 var errAlreadyRunning = errors.New("already running")
@@ -674,6 +738,9 @@ func (m *Manager) Start(ctx context.Context, s dispatch.Session, done func()) er
 }
 
 func (m *Manager) start(ctx context.Context, s dispatch.Session, done func()) error {
+	if err := m.CanRun(s.Agent, s.Dispatch.Purpose); err != nil {
+		return err
+	}
 	a, path, err := m.adapter(s.Agent)
 	if err != nil {
 		return err
@@ -798,6 +865,9 @@ func (m *Manager) run(ctx context.Context, s dispatch.Session, a Adapter, binary
 		m.logf("session %d: could not resume: %v", s.ID, err)
 		reason := "could not resume: " + err.Error()
 		m.noteResume(s.ID, "failed", reason)
+		if obs.AuthFailure != "" {
+			m.authFailed(s.Agent, obs.AuthFailure)
+		}
 		emit("resume_failed", func(c context.Context) error { return m.API.SessionResumeFailed(c, s.ID, reason) })
 	case suspend:
 		if err := updateMeta(dir, func(r *worktreeMeta) { r.Usage = usage }); err != nil {
@@ -823,7 +893,7 @@ func (m *Manager) run(ctx context.Context, s dispatch.Session, a Adapter, binary
 		} else if msg := authFailureOf(a, dir, obs, exitCode); msg != "" {
 			failure = &machine.Failure{Kind: "auth", Agent: s.Agent, Message: msg}
 			m.logf("session %d: %s cannot log in on this machine: %s (run `%s` as the user poimo-agent runs as; collie sends this machine no %s work until it can)",
-				s.ID, s.Agent, msg, loginCommand(s.Agent), s.Agent)
+				s.ID, s.Agent, msg, discovery.LoginCommand(s.Agent), s.Agent)
 			m.authFailed(s.Agent, msg)
 		} else if lim := usageLimitOf(a, dir, obs, exitCode); lim != nil {
 			// An agent at its usage limit stopped before its work was done: what it left is no review either.
@@ -840,6 +910,14 @@ func (m *Manager) run(ctx context.Context, s dispatch.Session, a Adapter, binary
 			m.limitHit(s.Agent, *lim)
 		} else {
 			review = m.readReview(s.ID, dir)
+			if ec, ok := a.(endChecker); ok && err == nil && ctx.Err() == nil {
+				if reason == "" {
+					reason = ec.EndProblem(obs, exitCode)
+				}
+				if reason != "" && exitCode == 0 {
+					exitCode = 1 // the CLI says all went well; the session did not do its job
+				}
+			}
 		}
 		usage = m.billUsage(s, a, dir, obs, usage, failure == nil, creditAtStart)
 		emit("finished", func(c context.Context) error {
@@ -851,17 +929,6 @@ func (m *Manager) run(ctx context.Context, s dispatch.Session, a Adapter, binary
 			m.logf("session %d finished with exit code %d", s.ID, exitCode)
 		}
 	}
-}
-
-// loginCommand is how a person logs the agent's CLI in again.
-func loginCommand(agent string) string {
-	switch agent {
-	case "claude":
-		return "claude auth login"
-	case "codex":
-		return "codex login"
-	}
-	return agent + " login"
 }
 
 // cleanup removes a session's worktree, branch and directory.
@@ -983,6 +1050,9 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 				return fail(err)
 			}
 		}
+		if n, ok := a.(promptNoter); ok && !repoless(s) {
+			note = strings.TrimSpace(note + "\n\n" + n.PromptNote(worktree))
+		}
 		prompt = promptWithNote(s.Dispatch.Purpose, s.Dispatch.LoopWorkspace, payload, note)
 		githubLogin = m.githubLogin(ctx, s, worktree)
 	} else {
@@ -998,14 +1068,29 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		agentSession, prompt, prCheckout = resume.AgentSession, resumePrompt, resume.PRHead != ""
 	}
 	name := fmt.Sprintf("collie %s #%d", s.Dispatch.Project, s.ID)
-	spec, err := a.Command(Launch{
+	launch := Launch{
 		Name: name, Worktree: worktree, Prompt: prompt, MCPURL: mcpURL(s),
 		PermissionMode: s.Binding.PermissionMode, Purpose: s.Dispatch.Purpose, LoopWorkspace: s.Dispatch.LoopWorkspace, Binary: binary, TokenEnv: TokenEnv, SessionDir: dir,
 		PhoneNotifications: m.PhoneNotifications, RemoteControl: m.RemoteControl, AgentSession: agentSession, Resume: resume != nil || agentResume,
 		PRCheckout: prCheckout, Repo: s.Binding.Folder,
-	})
+	}
+	spec, err := a.Command(launch)
 	if err != nil {
 		return fail(err)
+	}
+	environ := os.Environ()
+	if spec.Environ != nil {
+		environ = spec.Environ(environ)
+	}
+	environ = append(environ, spec.Env...)
+	if pf, ok := a.(preflighter); ok {
+		if obs, err := pf.Preflight(ctx, launch, withoutToken(environ)); err != nil {
+			var blocked agentBlocked
+			if errors.As(err, &blocked) && ctx.Err() == nil {
+				m.block(s.Agent, binary, blocked.reason)
+			}
+			return -1, obs, ending{reason: err.Error()}, notStarted{err}
+		}
 	}
 
 	logFile, err := os.OpenFile(filepath.Join(dir, "agent.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
@@ -1016,8 +1101,7 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 
 	cmd := exec.Command(binary, spec.Args...)
 	cmd.Dir = worktree
-	cmd.Env = append(os.Environ(), spec.Env...)
-	cmd.Env = append(cmd.Env, sessionVars("SESSION_TOKEN", s.Accepted.SessionToken, "MCP_URL", mcpURL(s))...)
+	cmd.Env = append(environ, sessionVars("SESSION_TOKEN", s.Accepted.SessionToken, "MCP_URL", mcpURL(s))...)
 	// The agent gets the session's details too, as session_setup does: a tool of the person's (a gh wrapper that picks
 	// the GitHub identity) can tell which session and purpose it runs for from any directory, not only the worktree.
 	cmd.Env = append(cmd.Env, sessionEnv(s)...)
@@ -1059,6 +1143,9 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		out = tty
 	} else {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // its own process group, so a stop reaches its children
+		if spec.StopTree {
+			cmd.WaitDelay = 5 * time.Second // what it leaves outside its group may still hold its output: stopped below
+		}
 		var r *io.PipeReader
 		r, pipeW = io.Pipe()
 		cmd.Stdout, cmd.Stderr = pipeW, pipeW
@@ -1137,6 +1224,30 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 	// noMCP gets why collie's MCP is not available, once the output tells it: the session is stopped, since it cannot
 	// do its job (or even report it) without collie's tools.
 	noMCP := make(chan string, 1)
+	// unsafe gets why the agent must be stopped for how its processes started (processChecker), and working says the
+	// agent started its turn: by then they must have been seen.
+	unsafe := make(chan error, 1)
+	working := make(chan struct{})
+	var (
+		watchedMu sync.Mutex
+		watched   []proc
+	)
+	var checked chan struct{} // closed once the check ended
+	if pc, ok := a.(processChecker); ok {
+		checkCtx, stopCheck := context.WithCancel(ctx)
+		defer stopCheck()
+		checked = make(chan struct{})
+		go func() {
+			defer close(checked)
+			found, err := checkProcesses(checkCtx, pc, cmd.Process.Pid, working)
+			watchedMu.Lock()
+			watched = found
+			watchedMu.Unlock()
+			if err != nil && checkCtx.Err() == nil {
+				unsafe <- err
+			}
+		}()
+	}
 	if resume != nil && resume.Usage != nil {
 		u := *resume.Usage // what the agent reported before it was suspended
 		obs.Usage = &u
@@ -1158,7 +1269,11 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 				fmt.Fprintln(logFile, text)
 			}
 			hadURL, hadThread, hadMCP, hadInit := obs.URL != "", obs.Thread != "", obs.MCPUnavailable != "", obs.Initialized
+			hadWork := obs.Working
 			a.Observe(raw, &obs)
+			if !hadWork && obs.Working {
+				close(working)
+			}
 			if !hadInit && obs.Initialized && agentResume {
 				sendStarted()
 			}
@@ -1241,6 +1356,10 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		// ended is why poimo-agent ended the agent, for the finished event's reason, when the agent cannot tell it.
 		ended string
 	)
+	stop := func() { m.stop(cmd, waited) }
+	if spec.StopTree {
+		stop = func() { m.killNow(context.WithoutCancel(ctx), s.ID, cmd, waited) } // its tree is listed after a shutdown too
+	}
 loop:
 	for {
 		select {
@@ -1250,18 +1369,25 @@ loop:
 			resumed("")
 		case reason := <-noMCP:
 			m.logf("session %d: stopping the agent, %s", s.ID, reason)
-			m.stop(cmd, waited)
+			stop()
+			waitErr = errors.New("stopped")
+			break loop
+		case err := <-unsafe:
+			ended = err.Error()
+			m.logf("session %d: stopping the agent: %s", s.ID, ended)
+			m.block(s.Agent, binary, ended)
+			stop()
 			waitErr = errors.New("stopped")
 			break loop
 		case <-ctx.Done():
 			m.logf("session %d: stopping the agent (%v)", s.ID, ctx.Err())
-			m.stop(cmd, waited)
+			stop()
 			waitErr = errors.New("stopped")
 			shutdown = true
 			break loop
 		case err := <-tokenDead:
 			m.logf("session %d: stopping the agent, its token is no longer valid: %v", s.ID, err)
-			m.stop(cmd, waited)
+			stop()
 			waitErr = errors.New("stopped")
 			tokenGone = true
 			break loop
@@ -1343,6 +1469,12 @@ loop:
 			break loop
 		}
 	}
+	watchedMu.Lock()
+	if left := stillRunning(watched); len(left) > 0 {
+		m.logf("session %d: stopping %d process(es) its agent left running", s.ID, len(left))
+		stopTree(left, m.killGrace())
+	}
+	watchedMu.Unlock()
 	select {
 	case <-scanned:
 	case <-time.After(5 * time.Second): // a terminal some leftover still holds: stop reading it
@@ -1350,6 +1482,16 @@ loop:
 			tty.Close()
 		}
 		<-scanned
+	}
+	if checked != nil && ended == "" && obs.Working && ctx.Err() == nil {
+		// It may have ended before the check did: a turn nobody saw start safely is not a good one.
+		<-checked
+		select {
+		case err := <-unsafe:
+			ended = err.Error()
+			m.block(s.Agent, binary, ended)
+		default:
+		}
 	}
 	if resume != nil {
 		resumed("") // it ended before showing its link: collie hears of the resume before the end
@@ -1377,6 +1519,57 @@ loop:
 		m.drainOutbox(ctx, s.ID) // collie could not take it all in time: it goes on, apart from the session
 	}
 	return exitCode(cmd, waitErr), obs, ending{suspend: suspend, stopped: stopped, dropReview: stopped != "" || tokenGone, reason: ended}, nil
+}
+
+// processWait is how long a processChecker's processes get to show.
+var processWait = 30 * time.Second
+
+// checkProcesses runs the adapter's check until it finds what it looks for or an error. It cannot tell when the agent
+// started its turn, or processWait passed, and they were not seen.
+func checkProcesses(ctx context.Context, pc processChecker, pid int, working <-chan struct{}) ([]proc, error) {
+	deadline := time.After(processWait)
+	for {
+		last := false
+		select {
+		case <-ctx.Done():
+			return nil, nil
+		case <-working:
+			last = true
+		case <-deadline:
+			last = true
+		default:
+		}
+		found, err := pc.CheckProcesses(ctx, pid)
+		if err != nil || found != nil {
+			return found, err
+		}
+		if last {
+			return nil, grokCannotTell("its background process was not seen")
+		}
+		select {
+		case <-ctx.Done():
+		case <-working:
+		case <-time.After(processPoll):
+		}
+	}
+}
+
+// stillRunning are the processes of procs that still run with the command line they had: a pid may be another's by now.
+func stillRunning(procs []proc) []proc {
+	var out []proc
+	for i, p := range withCommandLines(context.Background(), procs) {
+		if p.command != "" && p.command == procs[i].command {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// withoutToken is env without a session token, should poimo-agent itself have one in its environment.
+func withoutToken(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		return strings.HasPrefix(kv, TokenEnv+"=") || strings.HasPrefix(kv, "COLLIE_SESSION_TOKEN=")
+	})
 }
 
 // ending is how execute ended a session besides its exit code: suspended for a resume, stopped at collie's request

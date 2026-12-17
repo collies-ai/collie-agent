@@ -27,10 +27,11 @@ type LoginCheck struct {
 }
 
 // CheckLogin asks the agent's CLI whether it is logged in, with the command that makes no model call and spends no
-// tokens: `claude auth status` (JSON, loggedIn) and `codex login status` (exit 0 when it has a stored login). It never
+// tokens: `claude auth status` (JSON, loggedIn), `codex login status` (exit 0 when it has a stored login) and
+// `grok whoami --format json` (grokLogin). It never
 // reads the stored credentials and keeps nothing of the output but a short reason when the login failed.
 //
-// Neither can be trusted alone to say a failed login works again (G286, T2376): codex only reads the stored login and
+// Neither of the first two can be trusted alone to say a failed login works again (G286, T2376): codex only reads the stored login and
 // never refreshes it, so an expired refresh token still answers ok; claude refreshes, and the first check after a
 // failed refresh still answers ok. The caller applies those rules (agent/auth.go).
 func CheckLogin(ctx context.Context, agent string) LoginCheck {
@@ -40,12 +41,17 @@ func CheckLogin(ctx context.Context, agent string) LoginCheck {
 		args = []string{"auth", "status"}
 	case "codex":
 		args = []string{"login", "status"}
+	case Grok:
+		// grokLogin, below
 	default:
 		return LoginCheck{Status: LoginUnknown, Message: "no login check for " + agent}
 	}
 	path, err := LookPath(agent)
 	if err != nil {
 		return LoginCheck{Status: LoginUnknown, Message: agent + " is not installed"}
+	}
+	if agent == Grok {
+		return grokLogin(ctx, path)
 	}
 	ctx, cancel := context.WithTimeout(ctx, LoginTimeout)
 	defer cancel()

@@ -95,6 +95,10 @@ type App struct {
 	CheckGit func(ctx context.Context) discovery.GitCheck
 	// CheckGh, when set, replaces the gh check `status` runs from the terminal when no agent is running (tests).
 	CheckGh func(ctx context.Context) discovery.GhCheck
+	// FindAgents and CheckLogin, when set, replace how `status` looks for the agent CLIs and checks their logins from the
+	// terminal when no agent is running (tests).
+	FindAgents func(ctx context.Context) []machine.Agent
+	CheckLogin func(ctx context.Context, agent string) discovery.LoginCheck
 }
 
 // Main runs poimo-agent with args and returns the exit code.
@@ -600,6 +604,7 @@ func (a *App) status(p config.Profile, args []string) int {
 	}
 	a.statusGit(w, running, st)
 	a.statusGh(w, running, st)
+	a.statusAgents(w, running, st)
 	if st != nil {
 		for _, b := range st.Bindings {
 			line := fmt.Sprintf("Binding:     #%d %s/%s", b.RunnerID, b.Project, b.Codebase)
@@ -726,6 +731,77 @@ func (a *App) statusGh(w io.Writer, running bool, st *config.State) {
 	if hint := discovery.GhHint(c); hint != "" {
 		fmt.Fprintf(w, "             fix: %s\n", hint)
 	}
+}
+
+// statusAgents tells, for each agent this version can run, whether it is ready, not installed or not signed in, with
+// the command that fixes it: as the running agent last saw it, like statusGit, or checked from this terminal.
+func (a *App) statusAgents(w io.Writer, running bool, st *config.State) {
+	var agents []config.AgentState
+	from := "checked from this terminal; the service runs with its own PATH"
+	if running && st != nil && len(st.Agents) > 0 {
+		agents, from = st.Agents, "as the running agent sees it"
+	} else {
+		agents = a.checkAgents()
+	}
+	for _, ag := range agents {
+		label := discovery.AgentLabel(ag.Name)
+		fix := ""
+		switch {
+		case !ag.Installed:
+			fmt.Fprintf(w, "Agent:       %s: not installed (%s)\n", label, from)
+			fix = discovery.InstallCommand(ag.Name)
+		case ag.Blocked != "":
+			fmt.Fprintf(w, "Agent:       %s: runs no sessions: %s\n", label, ag.Blocked)
+		case ag.Login == discovery.LoginOK:
+			fmt.Fprintf(w, "Agent:       %s: ready, %s (%s)\n", label, ag.Version, from)
+		case ag.Login == discovery.LoginFailed:
+			fmt.Fprintf(w, "Agent:       %s: not signed in: %s (%s)\n", label, ag.Message, from)
+			fix = discovery.LoginCommand(ag.Name)
+		default:
+			why := "its sign-in is being checked"
+			if ag.Message != "" {
+				why = "its sign-in could not be checked: " + ag.Message
+			}
+			fmt.Fprintf(w, "Agent:       %s: installed, %s; %s (%s)\n", label, ag.Version, why, from)
+		}
+		if fix != "" {
+			fmt.Fprintf(w, "             fix: %s\n", fix)
+		}
+	}
+}
+
+// checkAgents looks for the agent CLIs and checks their logins from this terminal.
+func (a *App) checkAgents() []config.AgentState {
+	find, login := a.FindAgents, a.CheckLogin
+	if find == nil {
+		find = discovery.FindAgents
+	}
+	if login == nil {
+		login = discovery.CheckLogin
+	}
+	found := find(a.ctx())
+	out := make([]config.AgentState, len(discovery.KnownAgents))
+	var wg sync.WaitGroup
+	for i, name := range discovery.KnownAgents {
+		out[i].Name = name
+		for _, ag := range found {
+			if ag.Name != name {
+				continue
+			}
+			out[i].Installed, out[i].Version = true, ag.Version
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				c := login(a.ctx(), name)
+				out[i].Message = c.Message
+				if c.Status != discovery.LoginUnknown {
+					out[i].Login = c.Status
+				}
+			}()
+		}
+	}
+	wg.Wait()
+	return out
 }
 
 func (a *App) service(p config.Profile, args []string) int {

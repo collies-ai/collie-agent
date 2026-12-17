@@ -56,6 +56,13 @@ func (w *authWatch) get(agent string) *agentLogin {
 	return a
 }
 
+// watch adds an agent to the ones whose login is checked. One already there (uninstalled and back) is checked again.
+func (w *authWatch) watch(agent string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.get(agent).checked = time.Time{}
+}
+
 // snapshot is the heartbeat's agent_auth: each agent whose login is known, by name.
 func (w *authWatch) snapshot() []machine.AgentAuth {
 	w.mu.Lock()
@@ -77,14 +84,6 @@ func (w *authWatch) snapshot() []machine.AgentAuth {
 		return 0
 	})
 	return out
-}
-
-// authLoginCommand is how a person logs the agent's CLI in again.
-func authLoginCommand(agent string) string {
-	if agent == "claude" {
-		return "claude auth login"
-	}
-	return agent + " login"
 }
 
 // authFailed records that a session's agent could not log in: it is reported failed from the next heartbeat (sent now)
@@ -147,7 +146,7 @@ func (r *Runner) checkLogin(ctx context.Context, agent string) bool {
 	if c.Status == discovery.LoginFailed {
 		if a.status != "failed" {
 			r.logger().Printf("%s cannot log in on this machine: %s (run `%s` as the user poimo-agent runs as; collie sends this machine no %s work until it can)",
-				agent, c.Message, authLoginCommand(agent), agent)
+				agent, c.Message, discovery.LoginCommand(agent), agent)
 		}
 		a.status, a.message, a.at, a.failedAt, a.okStreak, a.stuck = "failed", c.Message, now, now, 0, ""
 		return false
@@ -187,13 +186,6 @@ func (r *Runner) authLoop(ctx context.Context) error {
 	}
 	if slow <= 0 {
 		slow = AuthRecheckOK
-	}
-	for _, a := range r.agents {
-		if a.Name == "claude" || a.Name == "codex" {
-			r.auth.mu.Lock()
-			r.auth.get(a.Name)
-			r.auth.mu.Unlock()
-		}
 	}
 	for {
 		now := r.now()

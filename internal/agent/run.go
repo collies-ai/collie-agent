@@ -155,7 +155,11 @@ type Runner struct {
 	stop    func(err error)
 	stateMu sync.Mutex
 	state   *config.State
-	agents  []machine.Agent
+	// agents are the agent CLIs found on this machine, looked for again while it runs (refreshAgents), and agentFiles
+	// their files then.
+	agentsMu   sync.Mutex
+	agents     []machine.Agent
+	agentFiles string
 
 	// syncMu serializes bindings syncs: the heartbeat and a discovery that changed the exact folders both sync.
 	syncMu sync.Mutex
@@ -379,6 +383,7 @@ func (r *Runner) Loop(ctx context.Context) error {
 	// Checked again by this run, which logs what it finds.
 	st.Git = nil
 	st.Skipped = nil
+	st.Agents = nil
 	r.state = st
 	r.updateState(func(*config.State) {})
 
@@ -448,7 +453,7 @@ func (r *Runner) Loop(ctx context.Context) error {
 		if len(r.settings().RootFolders) == 0 && len(r.settings().DiscoverFrom()) == 0 {
 			r.logger().Print("no root folders configured and discovery is off: no repos are reported and every binding is refused (poimo-agent roots add <folder>)")
 		}
-		r.agents = r.findAgents(ctx)
+		r.refreshAgents(ctx)
 	}
 	bound := make(chan struct{})
 	start(func(ctx context.Context) error { return r.heartbeatLoop(ctx, bound) })
@@ -491,11 +496,84 @@ func (r *Runner) Loop(ctx context.Context) error {
 	}
 }
 
-func (r *Runner) findAgents(ctx context.Context) []machine.Agent {
-	if r.FindAgents != nil {
-		return r.FindAgents(ctx)
+// refreshAgents looks for the agent CLIs again, so one installed, updated or removed while poimo-agent runs needs no
+// restart. A new one gets its login checked right away.
+func (r *Runner) refreshAgents(ctx context.Context) {
+	files := discovery.AgentFiles()
+	find := r.FindAgents
+	if find == nil {
+		find = discovery.FindAgents
 	}
-	return discovery.FindAgents(ctx)
+	found := find(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	r.agentsMu.Lock()
+	before, first := r.agents, r.agentFiles == ""
+	r.agents, r.agentFiles = found, files+"\n" // never "" once looked for
+	r.agentsMu.Unlock()
+	has := func(list []machine.Agent, name string) bool {
+		return slices.ContainsFunc(list, func(a machine.Agent) bool { return a.Name == name })
+	}
+	for _, a := range found {
+		if !has(before, a.Name) {
+			if !first {
+				r.logger().Printf("found %s on this machine: %s", a.Name, a.Version)
+			}
+			r.auth.watch(a.Name)
+			r.kickAuth()
+		}
+	}
+	for _, a := range before {
+		if !has(found, a.Name) {
+			r.logger().Printf("%s is no longer installed on this machine", a.Name)
+		}
+	}
+}
+
+// agentsChanged says whether the agents' files are not the ones last looked at. It runs nothing, so every heartbeat
+// asks it.
+func (r *Runner) agentsChanged() bool {
+	files := discovery.AgentFiles() + "\n"
+	r.agentsMu.Lock()
+	defer r.agentsMu.Unlock()
+	return r.agentFiles != "" && r.agentFiles != files
+}
+
+// foundAgents are the agent CLIs on this machine.
+func (r *Runner) foundAgents() []machine.Agent {
+	r.agentsMu.Lock()
+	defer r.agentsMu.Unlock()
+	return slices.Clone(r.agents)
+}
+
+// AgentBlocker is what Sessions implements (session.Manager) to tell why it runs no session of an installed agent.
+type AgentBlocker interface {
+	Blocked(agent string) string
+}
+
+// agentStates are the agents this version can run, for `status`.
+func (r *Runner) agentStates(auth []machine.AgentAuth) []config.AgentState {
+	found := r.foundAgents()
+	out := make([]config.AgentState, 0, len(discovery.KnownAgents))
+	for _, name := range discovery.KnownAgents {
+		st := config.AgentState{Name: name}
+		for _, a := range found {
+			if a.Name == name {
+				st.Installed, st.Version = true, a.Version
+			}
+		}
+		for _, a := range auth {
+			if a.Agent == name {
+				st.Login, st.Message = a.Status, a.Message
+			}
+		}
+		if b, ok := r.Sessions.(AgentBlocker); ok && st.Installed {
+			st.Blocked = b.Blocked(name)
+		}
+		out = append(out, st)
+	}
+	return out
 }
 
 // heartbeatLoop sends heartbeats and syncs the bindings whenever collie's bindings_version changes. bound is closed
@@ -508,14 +586,18 @@ func (r *Runner) heartbeatLoop(ctx context.Context, bound chan struct{}) error {
 	synced := ""
 	for {
 		r.reloadSettings()
+		if r.agentsChanged() {
+			r.refreshAgents(ctx)
+		}
 		hb := machine.Heartbeat{
-			Version:        version.Version,
-			OS:             runtime.GOOS + "/" + runtime.GOARCH,
-			MaxConcurrency: r.maxConcurrency(),
-			Agents:         r.agents,
-			RootsCount:     len(r.settings().RootFolders),
-			SelfUpdate:     r.selfUpdateSupport(),
-			Capabilities:   machine.CurrentCapabilities,
+			SupportedAgents: discovery.KnownAgents,
+			Version:         version.Version,
+			OS:              runtime.GOOS + "/" + runtime.GOARCH,
+			MaxConcurrency:  r.maxConcurrency(),
+			Agents:          r.foundAgents(),
+			RootsCount:      len(r.settings().RootFolders),
+			SelfUpdate:      r.selfUpdateSupport(),
+			Capabilities:    machine.CurrentCapabilities,
 		}
 		if r.dispatcher != nil {
 			hb.Running = r.dispatcher.Running()
@@ -528,6 +610,8 @@ func (r *Runner) heartbeatLoop(ctx context.Context, bound chan struct{}) error {
 		accts := r.readAccounts()
 		r.resolveAccounts(accts)
 		hb.AgentAuth = r.auth.snapshot()
+		states := r.agentStates(hb.AgentAuth)
+		r.updateState(func(st *config.State) { st.Agents = states })
 		hb.AgentLimits = r.limits.snapshot(r.now())
 		hb.AgentUsage = r.usageSnapshot(r.now())
 		hb.AgentAccounts = r.agentAccounts(accts)
@@ -731,6 +815,7 @@ func (r *Runner) reportInventory(ctx context.Context) error {
 	}
 	r.checkGit(ctx)
 	r.checkGh(ctx)
+	r.refreshAgents(ctx)
 	repos, skipped := discover(r.settings().RootFolders, r.settings().DiscoverFrom())
 	r.noteSkipped(skipped)
 	// Discovered folders are allowed binding folders. When they change, the dispatcher's boundary changes right away

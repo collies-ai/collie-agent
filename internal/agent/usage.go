@@ -164,7 +164,7 @@ func (r *Runner) usageSnapshot(now time.Time) []machine.AgentUsage {
 // calls it on its cadence, and a dispatch is accepted with whatever state is known.
 func (r *Runner) maybeProbe(ctx context.Context) {
 	if r.ProbeUsage == nil || r.dispatcher == nil || !r.dispatcher.UsesAgent("claude") ||
-		!slices.ContainsFunc(r.agents, func(a machine.Agent) bool { return a.Name == "claude" }) {
+		!slices.ContainsFunc(r.foundAgents(), func(a machine.Agent) bool { return a.Name == "claude" }) {
 		return
 	}
 	now := r.now()
@@ -206,8 +206,9 @@ type accountState struct {
 // readAccounts reads, again now, the account each agent found here is signed in to (an API-key login, no login or an
 // unreadable file has none).
 func (r *Runner) readAccounts() []discovery.Account {
-	names := make([]string, 0, len(r.agents))
-	for _, ag := range r.agents {
+	found := r.foundAgents()
+	names := make([]string, 0, len(found))
+	for _, ag := range found {
 		names = append(names, ag.Name)
 	}
 	read := r.ReadAccounts
@@ -230,7 +231,7 @@ func (r *Runner) readAccounts() []discovery.Account {
 // account's the first time.
 func (r *Runner) resolveAccounts(accts []discovery.Account) {
 	cur := map[string]string{}
-	for _, ag := range r.agents {
+	for _, ag := range r.foundAgents() {
 		cur[ag.Name] = noAccount
 	}
 	for _, a := range accts {

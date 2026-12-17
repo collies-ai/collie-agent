@@ -60,6 +60,11 @@ type Command struct {
 	Binary string
 	Args   []string
 	Env    []string // added to the environment
+	// Environ, when set, turns the environment poimo-agent runs with into the agent's, before Env and the session's
+	// variables are added: an agent that must not inherit some of it.
+	Environ func(base []string) []string
+	// StopTree says the agent works in processes outside its process group: a stop ends its whole process tree.
+	StopTree bool
 	// TTY runs the agent in a pseudo-terminal: for an interactive CLI.
 	TTY bool
 	// Answers are typed into the terminal when a startup dialog shows (TTY only): once each, and only while the agent
@@ -118,6 +123,37 @@ type Adapter interface {
 	HasTranscript(id string) bool
 }
 
+// What an Adapter may also know how to do:
+type (
+	// sessionsIn is an adapter that keeps its agent's files in the sessions dir: In returns it for one.
+	sessionsIn interface{ In(dir string) Adapter }
+	// verifier checks that the program found is the agent's CLI, not another of the same name.
+	verifier interface{ Verify(binary string) error }
+	// purposeLimiter runs only some purposes: RunsPurpose says why not this one.
+	purposeLimiter interface{ RunsPurpose(purpose string) error }
+	// promptNoter adds a note about the worktree to a new session's prompt.
+	promptNoter interface{ PromptNote(worktree string) string }
+	// preflighter checks a launch before the agent starts, with the session's environment but for its token. An error
+	// refuses the session, with Observed telling a failed login; agentBlocked also refuses the agent (Manager.block).
+	preflighter interface {
+		Preflight(ctx context.Context, l Launch, env []string) (Observed, error)
+	}
+	// processChecker checks the processes the agent started: it returns the ones it looked for once they run, nil
+	// while they do not, and an error when the agent must be stopped.
+	processChecker interface {
+		CheckProcesses(ctx context.Context, pid int) ([]proc, error)
+	}
+	// endChecker says why a session that ended by itself failed though its exit code may say otherwise, or "".
+	endChecker interface {
+		EndProblem(o Observed, exitCode int) string
+	}
+)
+
+// agentBlocked is why this machine must not run an agent at all for now.
+type agentBlocked struct{ reason string }
+
+func (e agentBlocked) Error() string { return e.reason }
+
 // TranscriptSource is an Adapter whose agent keeps a transcript of the session on disk that poimo-agent ships to
 // collie (collie goal #192), with no change or flag on the agent. Adding an agent to the session viewer is
 // implementing it.
@@ -164,6 +200,14 @@ type Observed struct {
 	RateLimit  *machine.AgentUsage
 	UsedCredit bool
 	APIKey     bool
+	// For an endChecker and a processChecker (grok): Working says a turn started, MCPReached that a call to collie's MCP
+	// server worked, Result that the final result came, ResultError what it said went wrong, and ErrorLine the last
+	// error the CLI printed.
+	Working     bool
+	MCPReached  bool
+	Result      bool
+	ResultError string
+	ErrorLine   string
 }
 
 // UsageLimit is an agent hitting its plan's usage limit: what it said, and when the limit lifts (zero when its output
@@ -221,6 +265,7 @@ func readTail(path string) []string {
 var Adapters = map[string]Adapter{
 	"claude": Claude{},
 	"codex":  Codex{},
+	"grok":   Grok{},
 }
 
 // Claude runs an interactive Claude Code session in a pseudo-terminal, starting on the prompt. With the machine's

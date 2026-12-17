@@ -94,8 +94,45 @@ func processesIn(ctx context.Context, dir string) []int {
 	return out
 }
 
-// proc is one row of the process table.
-type proc struct{ pid, ppid, pgid int }
+// proc is one row of the process table; command is its command line, only from withCommandLines.
+type proc struct {
+	pid, ppid, pgid int
+	command         string
+}
+
+// processPoll is how often a processChecker looks while what it waits for has not started.
+const processPoll = 50 * time.Millisecond
+
+// withCommandLines fills in the command lines of procs: from /proc on Linux, from ps elsewhere (macOS). One that cannot
+// be read stays "".
+func withCommandLines(ctx context.Context, procs []proc) []proc {
+	if len(procs) == 0 {
+		return nil
+	}
+	lines := map[int]string{}
+	if runtime.GOOS == "linux" {
+		for _, p := range procs {
+			b, _ := os.ReadFile(filepath.Join("/proc", strconv.Itoa(p.pid), "cmdline"))
+			lines[p.pid] = strings.TrimSpace(strings.ReplaceAll(string(b), "\x00", " "))
+		}
+	} else {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		b, _ := exec.CommandContext(ctx, "ps", "-A", "-ww", "-o", "pid=,command=").Output()
+		for _, line := range strings.Split(string(b), "\n") {
+			id, command, _ := strings.Cut(strings.TrimSpace(line), " ")
+			if pid, err := strconv.Atoi(id); err == nil {
+				lines[pid] = strings.TrimSpace(command)
+			}
+		}
+	}
+	out := make([]proc, len(procs))
+	for i, p := range procs {
+		p.command = lines[p.pid]
+		out[i] = p
+	}
+	return out
+}
 
 // processTable lists the machine's processes with their parent and process group: from /proc on Linux, from ps
 // elsewhere (macOS). Best effort: an unreadable process is skipped, and a failed listing is empty.
