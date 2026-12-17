@@ -32,7 +32,10 @@ type Heartbeat struct {
 	// SupportedAgents are the agents this version can run, installed or not: one in it and not in Agents is not
 	// installed here, while one in neither needs a newer poimo-agent.
 	SupportedAgents []string `json:"supported_agents"`
-	Running         []string `json:"running"`
+	// AgentPurposes are the purposes this version runs with each agent that does not take all of them: collie offers such
+	// an agent no other work. Always sent; an agent that is not in it has no such limit.
+	AgentPurposes map[string][]string `json:"agent_purposes"`
+	Running       []string            `json:"running"`
 	// RootsCount is how many root folders are configured. Always sent (no omitempty): 0 means "no roots", while
 	// collie reads a missing value (an older agent) as unknown.
 	RootsCount int `json:"roots_count"`
@@ -238,6 +241,9 @@ func (c *Client) Heartbeat(ctx context.Context, hb Heartbeat) (*HeartbeatRespons
 	}
 	if hb.SupportedAgents == nil {
 		hb.SupportedAgents = []string{}
+	}
+	if hb.AgentPurposes == nil {
+		hb.AgentPurposes = map[string][]string{}
 	}
 	if hb.Running == nil {
 		hb.Running = []string{}

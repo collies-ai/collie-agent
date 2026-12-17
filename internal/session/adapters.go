@@ -129,10 +129,22 @@ type (
 	sessionsIn interface{ In(dir string) Adapter }
 	// verifier checks that the program found is the agent's CLI, not another of the same name.
 	verifier interface{ Verify(binary string) error }
-	// purposeLimiter runs only some purposes: RunsPurpose says why not this one.
-	purposeLimiter interface{ RunsPurpose(purpose string) error }
-	// promptNoter adds a note about the worktree to a new session's prompt.
-	promptNoter interface{ PromptNote(worktree string) string }
+	// purposeLimiter runs only some purposes (Purposes, see AgentPurposes): RunsPurpose says why not this one, in the
+	// binding's permission mode.
+	purposeLimiter interface {
+		Purposes() []string
+		RunsPurpose(purpose, permissionMode string) error
+	}
+	// promptNoter adds a note about the worktree to a new session's prompt. PRPromptNote is the note when the worktree
+	// holds a PR's files: what it takes from the repo comes from base, a commit of the default branch ("" when unknown).
+	promptNoter interface {
+		PromptNote(worktree string) string
+		PRPromptNote(ctx context.Context, repo, base string) string
+	}
+	// guardedReviewer is an agent whose CLI cannot be held to poimo's limits by its flags alone in a review. Its session
+	// starts at the PR's head or fails, so Preflight checks the PR's files before any process has the token; and its
+	// answer is sent only when CheckReview finds nothing wrong, else the session ends with the reason.
+	guardedReviewer interface{ CheckReview(b []byte) error }
 	// preflighter checks a launch before the agent starts, with the session's environment but for its token. An error
 	// refuses the session, with Observed telling a failed login; agentBlocked also refuses the agent (Manager.block).
 	preflighter interface {
@@ -266,6 +278,18 @@ var Adapters = map[string]Adapter{
 	"claude": Claude{},
 	"codex":  Codex{},
 	"grok":   Grok{},
+}
+
+// AgentPurposes are the purposes of the agents that do not run all of them, for the heartbeat's agent_purposes: the same
+// rule an offer is accepted or declined by (purposeLimiter).
+func AgentPurposes() map[string][]string {
+	out := map[string][]string{}
+	for name, a := range Adapters {
+		if l, ok := a.(purposeLimiter); ok {
+			out[name] = l.Purposes()
+		}
+	}
+	return out
 }
 
 // Claude runs an interactive Claude Code session in a pseudo-terminal, starting on the prompt. With the machine's

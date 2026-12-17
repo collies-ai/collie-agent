@@ -30,9 +30,9 @@ type Session struct {
 // Sessions runs accepted sessions (step 9: a worktree and an agent process per session). Start must not block for
 // the whole session: it starts it and calls done when it ends.
 type Sessions interface {
-	// CanRun says whether this runner can run the agent for a dispatch of this purpose ("" is code); when not, the offer
-	// is declined with the reason.
-	CanRun(agent, purpose string) error
+	// CanRun says whether this runner can run the agent for a dispatch of this purpose ("" is code) in the binding's
+	// permission mode; when not, the offer is declined with the reason.
+	CanRun(agent, purpose, permissionMode string) error
 	Start(ctx context.Context, s Session, done func()) error
 }
 
@@ -41,7 +41,7 @@ type Sessions interface {
 type Unsupported struct{}
 
 // CanRun always refuses.
-func (Unsupported) CanRun(string, string) error {
+func (Unsupported) CanRun(string, string, string) error {
 	return errors.New("this poimo-agent version cannot run sessions yet")
 }
 
@@ -302,7 +302,7 @@ func (d *Dispatcher) reserve(key int64, m machine.Dispatch) (string, bindings.Bi
 	if agent == "" {
 		return fmt.Sprintf("no agent configured for purpose %q", m.Purpose), b, ""
 	}
-	if err := d.Sessions.CanRun(agent, m.Purpose); err != nil {
+	if err := d.Sessions.CanRun(agent, m.Purpose, b.PermissionMode); err != nil {
 		return err.Error(), b, ""
 	}
 	if why != "" {
@@ -374,7 +374,7 @@ func (d *Dispatcher) chooseAgent(b bindings.Binding, m machine.Dispatch) (agent,
 	if pin, ok := b.PinnedAgents(m.Purpose); ok && !slices.Contains(pin, m.Agent) {
 		return fallback, "the local config pins " + strings.Join(pin, ", ")
 	}
-	if err := d.Sessions.CanRun(m.Agent, m.Purpose); err != nil {
+	if err := d.Sessions.CanRun(m.Agent, m.Purpose, b.PermissionMode); err != nil {
 		if fallback == "" {
 			return m.Agent, "" // nothing else to run: decline with its reason
 		}

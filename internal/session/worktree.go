@@ -332,6 +332,25 @@ func Sweep(ctx context.Context, sessionsDir string, running func(name string) bo
 	return n, first
 }
 
+// fileAt is the text of a file of repo at a commit, following links inside that commit's tree only, or "" when there is
+// none (or it is not a file).
+func fileAt(ctx context.Context, repo, commit, path string) string {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-C", repo, "cat-file", "--batch", "--follow-symlinks")
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Stdin = strings.NewReader(commit + ":" + path + "\n")
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	header, body, _ := strings.Cut(string(out), "\n") // "<oid> blob <size>", or why there is no file
+	if f := strings.Fields(header); len(f) != 3 || f[1] != "blob" {
+		return ""
+	}
+	return body
+}
+
 // fetchRefPrefix is where prHead fetches a PR's head: one temporary ref per session, deleted once the session branch
 // is created at it, and by cleanup.
 const fetchRefPrefix = "refs/collie-agent/"

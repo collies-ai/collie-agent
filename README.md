@@ -319,7 +319,8 @@ instead.
     still apply (a `reviewer` setup command runs in the PR's checkout: keep it to identity setup). Everything else
     (record, cleanup, sweep, resume) is a code session's. When the dispatch has no `pull_request` (an older collie),
     no remote is the PR's repo, or the fetch or the sha check fails, the review starts from the default branch
-    with the usual prompt, and the reason is logged: the session never fails for it;
+    with the usual prompt, and the reason is logged: the session never fails for it. A Grok Build review is the
+    exception: it fails with the reason (see **Grok Build sessions**);
   - the agent CLI runs there with collie's runner prompt for the binding's purpose (worker, `qa-browser` or
     `reviewer`, `ops`; a coordinator or a loop targeted at the machine runs outside any repo, see **Coordinator** and **Loops** above) and the job reference appended in `<routine-fire-payload>`;
   - it reaches collie's MCP server with a short-lived session token (1 hour, renewed 10 minutes before it expires)
@@ -392,13 +393,13 @@ instead.
     Claude reports its own usage to collie;
   - **Codex** runs headless (`codex exec --json`), and the token usage of its turns goes to collie with the session's
     end;
-  - **Grok Build** (formerly Cursor CLI) runs headless (`grok --output-format stream-json`), for the purposes `code` and
-    `research` only, limited to poimo's MCP server: see **Grok Build sessions**;
+  - **Grok Build** (formerly Cursor CLI) runs headless (`grok --output-format stream-json`), for the purposes `code`,
+    `research` and `reviewer` only, limited to poimo's MCP server: see **Grok Build sessions**;
   - a review session, whatever its agent, gets `POIMO_REVIEW_FILE` and `POIMO_REVIEW_SCHEMA`: where to write its verdict
     in collie's review shape (verdict, summary, reason, findings with file, line, whether it blocks, severity and
     origin, and `reviewed_heads`: one `{pr_number, head_sha}` per PR the review read, every PR of a stack, the head it
     reviewed, which collie needs to auto-merge an approved PR at that head), as collie's review steps ask. Codex is also held to that shape (`--output-schema` / `-o`). poimo-agent
-    checks the answer and sends it to collie with the session's end;
+    checks the answer (Grok Build's against the whole shape) and sends it to collie with the session's end;
   - output goes to `<profile dir>/sessions/<id>/agent.log`, next to the session's private files (MCP config, hooks)
     and its record, `session.json` (0600: repo, worktree, branch, the dispatch, agent, permission mode and the agent's
     own session id; never the session token). When the agent exits (or the token dies, or it sat idle) poimo-agent
@@ -676,7 +677,8 @@ hooks and plugins. A session on poimo's work gets none of them. On every start a
   `--disallowed-tools` takes away the resource tools;
 - the session token is only in the session's environment: never in an argument or a file. The prompt is passed as a file;
 - the repo's folder is never trusted, so the repo's own MCP servers, hooks, skills and rules do not load. The
-  `AGENTS.md`, `AGENT.md` and `CLAUDE.md` at its root go into the prompt instead (64 KB each at most).
+  `AGENTS.md`, `AGENT.md` and `CLAUDE.md` at its root go into the prompt instead (64 KB each at most). In a review they
+  are the default branch's, never the pull request's: see **Code reviews** below.
 
 Before the prompt is sent, and before any process has the token, poimo-agent checks two things:
 
@@ -700,8 +702,35 @@ Permission modes: `auto` is Grok's auto mode, `plan` its plan mode, both with po
 
 Grok exits 0 with a successful result even when it never reached poimo, so a run counts as finished only with a final
 `result` event, no error in it and at least one call to poimo's MCP server that worked. Otherwise it is reported failed,
-with the reason. No token usage or live transcript is sent for Grok. Offers for any other purpose (reviews, the
+with the reason. No token usage or live transcript is sent for Grok. Offers for any other purpose (the
 coordinator, loops, ops, qa-browser) are declined with the reason.
+
+**Code reviews.** Grok Build takes them too, with what it needs to work on a pull request nobody merged:
+
+- **The session starts at the pull request's head, or not at all.** The two checks above then see the pull request's own
+  files, so one that defines its own `poimo_agent` is refused before any process has the token. When poimo-agent cannot
+  fetch the head, the review fails with the reason; a Claude Code or Codex review starts from the default branch instead.
+- **A pull request never instructs its reviewer.** The instructions in the prompt are the default branch's, and Grok is
+  told that the ones in its folder are part of the change it reviews.
+- **Its verdict is checked** against the whole review shape (`POIMO_REVIEW_SCHEMA`) before it goes to collie, because
+  Grok cannot be held to a schema with a Cursor sign-in. An invalid one is not sent. A review that ends without a valid
+  verdict says so in its reason, and keeps Grok's exit code.
+
+Set the permission mode of a use with Grok Build reviews to **`full`** (recommended) or `auto`. poimo-agent never changes it:
+
+| Mode | A Grok Build review |
+|---|---|
+| `full` | Nothing is refused, so the review can finish. Grok is not confined: it can run any command as you. |
+| `auto` | Usually finishes. Grok may refuse a command, such as posting the review with `gh`, and stop there: that review is lost and runs again. It is not a sandbox either. |
+| `plan` | Declined: Grok could not read the pull request with `gh` or write its verdict. |
+
+The mode belongs to the use, so it applies to Claude Code and Codex too when they share it.
+
+One session may go on to another pull request (a stack, or the next review). It holds the session token by then, and only
+a resume checks the folder again. Grok Build 2.0.21 did not load a `poimo_agent` that showed up mid-session.
+
+Grok's shell loads your shell profile. The `gh` it finds there must act as the same GitHub login as the one in
+poimo-agent's `PATH`, which the session reports to collie: collie takes a verdict only from that login.
 
 ### Agent usage limits
 
@@ -797,9 +826,10 @@ poimo-agent talks to collie over HTTPS:
   `POST /oauth/token` with `grant_type=urn:ietf:params:oauth:grant-type:device_code` until collie answers
   `{machine_id, machine_token}`. It waits `interval` seconds between polls and 5 more after every `slow_down`.
 - `POST /machine/v1/heartbeat` with `Authorization: Bearer <machine_token>` and
-  `{version, os, max_concurrency, agents, supported_agents, running, busy_sessions, agent_auth, agent_limits, roots_count, self_update: {supported, reason}, capabilities: {dispatch_agent}, allowed_agents, agent_usage, agent_accounts}` every 30 seconds (backing off up to 5 minutes on
+  `{version, os, max_concurrency, agents, supported_agents, agent_purposes, running, busy_sessions, agent_auth, agent_limits, roots_count, self_update: {supported, reason}, capabilities: {dispatch_agent}, allowed_agents, agent_usage, agent_accounts}` every 30 seconds (backing off up to 5 minutes on
   errors). `supported_agents` (always sent, `["claude","codex","grok"]`) lists the agents this version can run: one in it
-  and not in `agents` is not installed here. `busy_sessions` (`[{session_id, since}]`, always sent, `[]` for none) lists the running sessions whose agent
+  and not in `agents` is not installed here. `agent_purposes` (always sent, `{"grok": ["code", "research", "reviewer"]}`)
+  lists the purposes of each agent this version does not run for all of them, by the same rule that declines an offer. `busy_sessions` (`[{session_id, since}]`, always sent, `[]` for none) lists the running sessions whose agent
   stopped its turn while a background command it started still runs, since when poimo-agent first saw it; a session
   leaves it when the command ends, when it reaches the 2-hour busy cap or when it ends. `agent_auth`
   (`[{agent, status: "ok"|"failed", message, at}]`, left out until an agent's login is known) is each agent CLI's

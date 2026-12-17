@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,6 +43,9 @@ func TestAnAgentInstalledWhileRunningIsReported(t *testing.T) {
 	until(t, "a heartbeat", func() bool { return last().Version != "" })
 	if hb := last(); len(hb.Agents) != 0 || !slices.Equal(hb.SupportedAgents, []string{"claude", "codex", "grok"}) {
 		t.Errorf("agents %+v, supported %v", hb.Agents, hb.SupportedAgents)
+	}
+	if b, _ := json.Marshal(last()); !strings.Contains(string(b), `"agent_purposes":{"grok":["code","research","reviewer"]}`) {
+		t.Errorf("agent_purposes is not in the heartbeat: %s", b)
 	}
 	if err := os.WriteFile(filepath.Join(bin, "grok"), []byte("#!/bin/sh\necho 'grok 2.0.21 (x)'\n"), 0o755); err != nil {
 		t.Fatal(err)
