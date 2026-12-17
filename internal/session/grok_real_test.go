@@ -34,6 +34,9 @@ type poimoServer struct {
 func newPoimoServer(t *testing.T) *poimoServer {
 	p := &poimoServer{tokens: map[string]bool{}}
 	tool := func(name, what string, props map[string]any) map[string]any {
+		if props == nil {
+			props = map[string]any{} // Grok leaves out a tool whose properties are null
+		}
 		return map[string]any{"name": name, "description": what, "inputSchema": map[string]any{"type": "object", "properties": props}}
 	}
 	str := map[string]any{"type": "string"}
