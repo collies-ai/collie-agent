@@ -4,15 +4,53 @@ package discovery
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/collies-ai/collie-agent/internal/machine"
 )
 
-// KnownAgents are the agent CLIs poimo-agent has (or will have) an adapter for, by the name collie uses.
-var KnownAgents = []string{"claude", "codex"}
+// KnownAgents are the agent CLIs poimo-agent has an adapter for, by the name collie uses. The heartbeat sends them as
+// supported_agents, so collie can tell an agent that is not installed here from one this version does not know.
+var KnownAgents = []string{"claude", "codex", Grok}
+
+// InstallCommand is how a person installs the agent's CLI.
+func InstallCommand(agent string) string {
+	switch agent {
+	case "claude":
+		return "curl -fsSL https://claude.ai/install.sh | bash"
+	case "codex":
+		return "npm install -g @openai/codex"
+	case Grok:
+		return "curl -fsSL https://x.ai/cli/unified/install.sh | bash"
+	}
+	return ""
+}
+
+// LoginCommand is how a person signs the agent's CLI in.
+func LoginCommand(agent string) string {
+	if agent == "claude" {
+		return "claude auth login"
+	}
+	return agent + " login"
+}
+
+// AgentLabel is the agent's name as people read it.
+func AgentLabel(agent string) string {
+	switch agent {
+	case "claude":
+		return "Claude Code"
+	case "codex":
+		return "Codex"
+	case Grok:
+		return GrokLabel
+	}
+	return agent
+}
 
 // LookPath and Version are replaced by tests.
 var (
@@ -28,9 +66,39 @@ func FindAgents(ctx context.Context) []machine.Agent {
 		if err != nil {
 			continue
 		}
-		out = append(out, machine.Agent{Name: name, Version: Version(ctx, path)})
+		version := Version(ctx, path)
+		if name == Grok && !IsGrokVersion(version) {
+			continue // some other program called grok
+		}
+		out = append(out, machine.Agent{Name: name, Version: version})
 	}
 	return out
+}
+
+// AgentFiles says, without running anything, which files the known agents' CLIs are now: it changes when one is
+// installed, updated or removed, so a caller knows when FindAgents has news.
+func AgentFiles() string {
+	var b strings.Builder
+	for _, name := range KnownAgents {
+		path, err := LookPath(name)
+		if err != nil {
+			continue
+		}
+		fmt.Fprintf(&b, "%s=%s\n", name, FileID(path))
+	}
+	return b.String()
+}
+
+// FileID tells one build of the program at path from the next: the file it resolves to, its size and its time.
+func FileID(path string) string {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return path
+	}
+	return fmt.Sprintf("%s %d %d", path, fi.Size(), fi.ModTime().UnixNano())
 }
 
 func cliVersion(ctx context.Context, path string) string {

@@ -231,6 +231,8 @@ type State struct {
 	// Gh is the last check of gh and its stack extension, as the running agent's sessions use them (nil before the
 	// first one).
 	Gh *GhState `json:"gh,omitempty"`
+	// Agents are the agent CLIs this version can run, as the running agent last saw each one.
+	Agents []AgentState `json:"agents,omitempty"`
 	// Running are the sessions running now.
 	Running []string `json:"running,omitempty"`
 	// Resumed are the sessions the last run left that this one resumed, or could not.
@@ -259,6 +261,17 @@ type GhState struct {
 	Stack     bool      `json:"stack,omitempty"`
 	Error     string    `json:"error,omitempty"`
 	CheckedAt time.Time `json:"checked_at"`
+}
+
+// AgentState is one agent CLI on this machine: whether it is installed, whether it can log in ("ok", "failed" or "" while
+// unknown, with what it said) and why poimo-agent runs no session of it though it is installed (Blocked).
+type AgentState struct {
+	Name      string `json:"name"`
+	Installed bool   `json:"installed"`
+	Version   string `json:"version,omitempty"`
+	Login     string `json:"login,omitempty"`
+	Message   string `json:"message,omitempty"`
+	Blocked   string `json:"blocked,omitempty"`
 }
 
 // ResumedSession is a session found at startup: Status is resuming, resumed or failed (with the Reason).

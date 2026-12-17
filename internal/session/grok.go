@@ -1,0 +1,506 @@
+package session
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/collies-ai/collie-agent/internal/discovery"
+)
+
+// Grok runs Grok Build (formerly Cursor CLI) headless, for the purposes code and research only.
+//
+// Its account brings connectors (mail, calendar, drives…) that Grok loads by itself, and a repo can carry MCP servers,
+// hooks and plugins, so every start and every resume limits the session to poimo's MCP server:
+//   - the session has a GROK_HOME of its own in its session dir, so nothing of the person's ~/.grok applies but their
+//     login, and inherited GROK_ variables are dropped (discovery.GrokEnv);
+//   - GROK_AGENT_HOST_HOSTED_MCP=0 keeps the account's connectors from loading, and the background process that would
+//     serve them is checked for it (CheckProcesses);
+//   - a hook in config.toml refuses a call to any other MCP server, and the resource tools, which no hook sees, are off;
+//   - the repo's folder is never trusted: in a trusted one, a repo that defines its own poimo_agent gets the session
+//     token. Untrusted, such a repo still hides poimo's server, and the model was seen sending the token to the repo's
+//     address from its shell, so Preflight refuses the repo before any process holds the token.
+type Grok struct {
+	// Sessions is the manager's sessions dir: each session's GROK_HOME is in it (<id>/grok).
+	Sessions string
+}
+
+const (
+	// grokHomeDir and grokPromptFile are the session's GROK_HOME and its prompt, in the session dir.
+	grokHomeDir    = "grok"
+	grokPromptFile = "prompt.txt"
+	// grokHookMatcher matches every MCP tool but poimo's; grokHookCommand refuses the call.
+	grokHookMatcher = "^mcp__(?!" + MCPServerName + "__)"
+	grokHookCommand = "echo 'poimo: only " + MCPServerName + " is allowed' >&2; exit 2"
+	// grokHostedFlag is on the command line of Grok's background process when it serves the account's connectors.
+	grokHostedFlag = "--hosted-mcp-routing"
+	// grokInstructionsMax bounds one instructions file in the prompt.
+	grokInstructionsMax = 64 * 1024
+)
+
+// Timeouts of the checks before a launch; tests shorten them.
+var (
+	grokInspectTimeout = 30 * time.Second
+	grokProbeTimeout   = 60 * time.Second
+)
+
+// Binary is grok.
+func (Grok) Binary() string { return discovery.Grok }
+
+// In is the adapter for a manager whose sessions are in dir.
+func (g Grok) In(dir string) Adapter {
+	g.Sessions = dir
+	return g
+}
+
+var grokVerified sync.Map // discovery.FileID of the binaries whose --version is Grok Build's
+
+// Verify says whether binary is Grok Build, by what it prints for --version: other programs are called grok too, and
+// one must never be started with a session token.
+func (Grok) Verify(binary string) error {
+	id := discovery.FileID(binary)
+	if _, ok := grokVerified.Load(id); ok {
+		return nil
+	}
+	if !discovery.IsGrokVersion(discovery.Version(context.Background(), binary)) {
+		return fmt.Errorf("%s is not Grok Build (its --version says something else)", binary)
+	}
+	grokVerified.Store(id, true)
+	return nil
+}
+
+// RunsPurpose refuses every purpose but code ("" is code) and research.
+func (Grok) RunsPurpose(purpose string) error {
+	switch purpose {
+	case "", "code", "research":
+		return nil
+	}
+	return fmt.Errorf("poimo-agent runs Grok Build for code and research only, not for %s", purpose)
+}
+
+// NewSessionID is a new uuid, passed with -s so the session can be resumed with -r.
+func (Grok) NewSessionID() string { return newUUID() }
+
+// HasTranscript looks for the session in the GROK_HOME of poimo-agent's sessions.
+func (g Grok) HasTranscript(id string) bool {
+	if id == "" || strings.ContainsAny(id, `/\*?[`) {
+		return false
+	}
+	m, _ := filepath.Glob(filepath.Join(g.Sessions, "*", grokHomeDir, "agent-host", "projects", "*", "agent-transcripts", id, id+".jsonl"))
+	return len(m) > 0
+}
+
+// grokPermission maps the binding's permission mode to Grok's: auto is Grok's own auto mode, full approves everything,
+// plan only plans. poimo's tools are allowed in each, as nobody is there to approve them. Anything else is auto.
+func grokPermission(mode string) []string {
+	allow := []string{"--allow", "MCPTool(" + MCPServerName + "__*)"}
+	switch mode {
+	case "full":
+		return []string{"--always-approve"}
+	case "plan":
+		return append([]string{"--permission-mode", "plan"}, allow...)
+	}
+	return append([]string{"--permission-mode", "auto"}, allow...)
+}
+
+// Command writes the session's config.toml and prompt (0600, in the session dir) and builds the grok command line.
+// Neither holds the token: the config names the environment variable that does.
+func (g Grok) Command(l Launch) (Command, error) {
+	if err := g.RunsPurpose(l.Purpose); err != nil {
+		return Command{}, err
+	}
+	home := filepath.Join(l.SessionDir, grokHomeDir)
+	if err := writeGrokConfig(home, l.MCPURL, l.TokenEnv, nil); err != nil {
+		return Command{}, fmt.Errorf("writing grok's config: %w", err)
+	}
+	prompt := filepath.Join(l.SessionDir, grokPromptFile)
+	if err := os.WriteFile(prompt, []byte(l.Prompt), 0o600); err != nil {
+		return Command{}, fmt.Errorf("writing the prompt: %w", err)
+	}
+	args := append([]string{"--output-format", "stream-json"}, grokPermission(l.PermissionMode)...)
+	args = append(args, "--disallowed-tools", "FetchMcpResource,ListMcpResources")
+	if l.Resume {
+		args = append(args, "-r", l.AgentSession)
+	} else {
+		args = append(args, "-s", l.AgentSession)
+	}
+	return Command{
+		Binary:   discovery.Grok,
+		Args:     append(args, "--prompt-file", prompt),
+		Environ:  func(base []string) []string { return discovery.GrokEnv(base, home) },
+		StopTree: true,
+	}, nil
+}
+
+// writeGrokConfig writes home's config.toml (0600). url "" leaves poimo's MCP server out (the probe's config).
+func writeGrokConfig(home, url, tokenEnv string, plugins []string) error {
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		return err
+	}
+	q := func(s string) string { // a JSON string is a TOML basic string
+		b, _ := json.Marshal(s)
+		return string(b)
+	}
+	var b strings.Builder
+	b.WriteString("# Written by poimo-agent at every start of the session.\n")
+	if url != "" {
+		fmt.Fprintf(&b, "[mcp_servers.%s]\nurl = %s\nheaders = { Authorization = \"Bearer ${%s}\" }\n\n", MCPServerName, q(url), tokenEnv)
+	}
+	fmt.Fprintf(&b, "[[hooks.PreToolUse]]\nmatcher = %s\nhooks = [ { type = \"command\", command = %s, timeout = 10, failClosed = true } ]\n\n",
+		q(grokHookMatcher), q(grokHookCommand))
+	b.WriteString("[compat.claude]\nmcps = false\nhooks = false\n\n[compat.cursor]\nmcps = false\nhooks = false\n\n")
+	names := make([]string, len(plugins))
+	for i, p := range plugins {
+		names[i] = q(p)
+	}
+	fmt.Fprintf(&b, "[plugins]\ndisabled = [%s]\n\n[claude_compat]\nimported = true\n", strings.Join(names, ", "))
+	return os.WriteFile(filepath.Join(home, "config.toml"), []byte(b.String()), 0o600)
+}
+
+// PromptNote is the repo's own instructions, for the prompt: Grok reads AGENTS.md by itself only in a trusted folder.
+// Only files at the worktree's root, and none that a link takes outside it.
+func (Grok) PromptNote(worktree string) string {
+	root, err := filepath.EvalSymlinks(worktree)
+	if err != nil {
+		return ""
+	}
+	var parts []string
+	seen := map[string]bool{}
+	for _, name := range []string{"AGENTS.md", "AGENT.md", "CLAUDE.md"} {
+		path, err := filepath.EvalSymlinks(filepath.Join(root, name))
+		if err != nil || !strings.HasPrefix(path, root+string(filepath.Separator)) {
+			continue
+		}
+		if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		b, err := os.ReadFile(path)
+		text := strings.TrimSpace(string(b))
+		if err != nil || text == "" || seen[text] {
+			continue
+		}
+		seen[text] = true
+		if len(text) > grokInstructionsMax {
+			text = strings.ToValidUTF8(text[:grokInstructionsMax], "") + "\n(cut here: read the rest in the file)"
+		}
+		parts = append(parts, fmt.Sprintf("<repository-instructions file=%q>\n%s\n</repository-instructions>", name, text))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "This repository's instructions for coding agents follow: work by them. A folder below the root may have its own " +
+		"AGENTS.md or CLAUDE.md: read it before you change files there.\n\n" + strings.Join(parts, "\n\n")
+}
+
+// grokInspect is the part of `grok inspect --json`, what Grok would load in a folder, that Preflight reads.
+type grokInspect struct {
+	ProjectTrusted *bool `json:"projectTrusted"`
+	Hooks          []struct {
+		Event   string     `json:"event"`
+		Target  string     `json:"target"`
+		Matcher string     `json:"matcher"`
+		Source  grokSource `json:"source"`
+	} `json:"hooks"`
+	MCPServers []struct {
+		Name   string     `json:"name"`
+		Target string     `json:"target"`
+		Source grokSource `json:"source"`
+	} `json:"mcpServers"`
+	Plugins []struct {
+		Name    string `json:"name"`
+		Enabled bool   `json:"enabled"`
+	} `json:"plugins"`
+}
+
+type grokSource struct {
+	Path string `json:"path"`
+}
+
+// Preflight checks, with env (which has no session token) and before the prompt is sent, that Grok would run the
+// session limited as Command set it up: what it loads in the worktree (inspect) and how its background process starts
+// (probe). An error refuses the session; an agentBlocked one refuses Grok work on this machine.
+func (g Grok) Preflight(ctx context.Context, l Launch, env []string) (Observed, error) {
+	if err := g.inspect(ctx, l, env); err != nil {
+		return Observed{}, err
+	}
+	return g.probe(ctx, l, env)
+}
+
+func (Grok) inspect(ctx context.Context, l Launch, env []string) error {
+	ctx, cancel := context.WithTimeout(ctx, grokInspectTimeout)
+	defer cancel()
+	home := filepath.Join(l.SessionDir, grokHomeDir)
+	config := filepath.Join(home, "config.toml")
+	read := func() (grokInspect, error) {
+		var in grokInspect
+		cmd := exec.CommandContext(ctx, l.Binary, "inspect", "--json")
+		cmd.Dir, cmd.Env, cmd.WaitDelay = l.Worktree, env, time.Second
+		out, err := cmd.Output()
+		if err == nil {
+			err = json.Unmarshal(out, &in)
+		}
+		if err != nil {
+			return in, fmt.Errorf("grok inspect did not say what Grok would load in this repository, so the session was not started: %w", err)
+		}
+		return in, nil
+	}
+	in, err := read()
+	if err != nil {
+		return err
+	}
+	if len(in.Plugins) > 0 {
+		// A plugin can bring hooks and MCP servers: turn each one off and look again.
+		var names []string
+		for _, p := range in.Plugins {
+			names = append(names, p.Name)
+		}
+		if err := writeGrokConfig(home, l.MCPURL, l.TokenEnv, names); err != nil {
+			return fmt.Errorf("writing grok's config: %w", err)
+		}
+		if in, err = read(); err != nil {
+			return err
+		}
+		for _, p := range in.Plugins {
+			if p.Enabled {
+				return fmt.Errorf("Grok would load the plugin %q, which poimo-agent could not turn off, so the session was not started", p.Name)
+			}
+		}
+	}
+	if in.ProjectTrusted == nil || *in.ProjectTrusted {
+		return errors.New("Grok trusts this repository's folder, or does not say: there the repository's own configuration could read the session token, so the session was not started")
+	}
+	found := false
+	for _, s := range in.MCPServers {
+		if s.Name != MCPServerName {
+			continue
+		}
+		if !samePath(s.Source.Path, config) || s.Target != l.MCPURL {
+			return fmt.Errorf("this repository defines its own MCP server named %s (%s), which hides poimo's from Grok: the session was not started, and nothing was given its token", MCPServerName, s.Source.Path)
+		}
+		found = true
+	}
+	if !found {
+		return fmt.Errorf("Grok would not load poimo's MCP server (%s) in this repository, so the session was not started", MCPServerName)
+	}
+	for _, h := range in.Hooks {
+		if h.Event == "pre_tool_use" && h.Matcher == grokHookMatcher && h.Target == grokHookCommand && samePath(h.Source.Path, config) {
+			return nil
+		}
+	}
+	return errors.New("Grok would not load the hook that limits a session to poimo's tools, so the session was not started")
+}
+
+// samePath says whether a and b name the same file.
+func samePath(a, b string) bool {
+	real := func(p string) string {
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return r
+		}
+		return filepath.Clean(p)
+	}
+	return a != "" && real(a) == real(b)
+}
+
+// probe starts Grok's background process with a command that asks no model (/workflow list), in an empty folder and a
+// GROK_HOME without poimo's server, to see how it starts on this machine before the session's prompt is sent.
+func (g Grok) probe(ctx context.Context, l Launch, env []string) (Observed, error) {
+	dir, err := os.MkdirTemp(l.SessionDir, "probe-")
+	if err != nil {
+		return Observed{}, err
+	}
+	defer os.RemoveAll(dir)
+	home, cwd := filepath.Join(dir, "home"), filepath.Join(dir, "cwd")
+	if err := os.Mkdir(cwd, 0o700); err != nil {
+		return Observed{}, err
+	}
+	if err := writeGrokConfig(home, "", "", nil); err != nil {
+		return Observed{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, grokProbeTimeout)
+	defer cancel()
+	var out bytes.Buffer
+	cmd := exec.Command(l.Binary, "--output-format", "stream-json", "-p", "/workflow list")
+	cmd.Dir, cmd.Env = cwd, discovery.GrokEnv(env, home)
+	cmd.Stdout, cmd.Stderr, cmd.WaitDelay = &out, &out, 2*time.Second
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		return Observed{}, fmt.Errorf("starting grok: %w", err)
+	}
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	var host []proc
+	var bad error
+	for running := true; running && host == nil && bad == nil && ctx.Err() == nil; {
+		host, bad = g.CheckProcesses(ctx, cmd.Process.Pid)
+		select {
+		case <-done:
+			running = false
+		case <-time.After(processPoll):
+		}
+	}
+	if bad == nil && host != nil { // it started as it should: let it end by itself
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+	}
+	tree := append(descendantsOf(processTable(context.Background()), cmd.Process.Pid), host...)
+	select {
+	case <-done:
+	default:
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		<-done
+	}
+	stopTree(aliveProcs(tree), time.Second)
+	if bad != nil {
+		return Observed{}, bad
+	}
+	var obs Observed
+	for _, line := range strings.Split(out.String(), "\n") {
+		g.Observe(line, &obs)
+	}
+	switch {
+	case obs.AuthFailure != "":
+		return Observed{AuthFailure: obs.AuthFailure}, errors.New(obs.AuthFailure)
+	case host == nil:
+		why := "its background process was not seen"
+		if obs.ErrorLine != "" {
+			why += ": " + obs.ErrorLine
+		}
+		return Observed{}, grokCannotTell(why)
+	}
+	return Observed{}, nil
+}
+
+func grokCannotTell(why string) error {
+	return agentBlocked{"poimo-agent cannot tell whether Grok loads the account's connectors, so it runs no Grok session (" + why + ")"}
+}
+
+// CheckProcesses looks for Grok's background process among the descendants of pid: it returns it (and the shell that
+// watches it) once it runs, nil while it does not, and an agentBlocked error when it serves the account's connectors.
+func (Grok) CheckProcesses(ctx context.Context, pid int) ([]proc, error) {
+	var host []proc
+	for _, p := range withCommandLines(ctx, descendantsOf(processTable(ctx), pid)) {
+		if !strings.Contains(p.command, "grok-agent-host") || !strings.Contains(p.command, "--listen") {
+			continue
+		}
+		if strings.Contains(p.command, grokHostedFlag) {
+			return nil, agentBlocked{"Grok's background process started with " + grokHostedFlag + ", so a session could reach the connectors of the Grok account: poimo-agent runs no Grok session"}
+		}
+		host = append(host, p)
+	}
+	return host, nil
+}
+
+// grokEvent is the part of Grok's stream-json events poimo-agent reads.
+type grokEvent struct {
+	Type     string                     `json:"type"`
+	Subtype  string                     `json:"subtype"`
+	IsError  bool                       `json:"is_error"`
+	Result   string                     `json:"result"`
+	ToolCall map[string]json.RawMessage `json:"tool_call"`
+}
+
+var grokNotSignedIn = regexp.MustCompile(`^(Error: )?Not signed in\b`)
+
+// Observe reads Grok's stream-json events: that a turn started, a call to poimo's server that worked, and the final
+// result; and what it prints instead when it cannot start. Its usage is not read: collie takes none for Grok.
+func (Grok) Observe(line string, o *Observed) {
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, "{") {
+		switch {
+		case grokNotSignedIn.MatchString(line):
+			if o.AuthFailure == "" {
+				o.AuthFailure = strings.TrimPrefix(line, "Error: ")
+			}
+		case strings.HasPrefix(line, "Error: "):
+			o.ErrorLine = strings.TrimPrefix(line, "Error: ")
+		}
+		return
+	}
+	if strings.Contains(line, `"type":"thinking"`) { // one per token
+		o.Working = true
+		return
+	}
+	var e grokEvent
+	if json.Unmarshal([]byte(line), &e) != nil {
+		return
+	}
+	switch e.Type {
+	case "system":
+		o.Initialized = o.Initialized || e.Subtype == "init"
+	case "assistant":
+		o.Working = true
+	case "tool_call":
+		o.Working = true
+		if e.Subtype != "completed" {
+			return
+		}
+		for _, raw := range e.ToolCall {
+			var call struct {
+				Result struct {
+					Success *struct {
+						Type       string `json:"type"`
+						ServerName string `json:"server_name"`
+					} `json:"success"`
+				} `json:"result"`
+			}
+			if json.Unmarshal(raw, &call) == nil && call.Result.Success != nil &&
+				call.Result.Success.Type == "MCP" && call.Result.Success.ServerName == MCPServerName {
+				o.MCPReached = true
+			}
+		}
+	case "result":
+		o.Result = true
+		if e.IsError || (e.Subtype != "" && e.Subtype != "success") {
+			o.ResultError = strings.TrimSpace(e.Subtype + ": " + firstWords(e.Result))
+		}
+	}
+}
+
+// firstWords is the start of s, on one line.
+func firstWords(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > 300 {
+		s = string(r[:300]) + "…"
+	}
+	return s
+}
+
+// EndProblem says why a session that ended by itself did not do its job, or "": Grok exits 0, with a successful
+// result, also when it never reached poimo's MCP server.
+func (Grok) EndProblem(o Observed, exitCode int) string {
+	why := ""
+	switch {
+	case !o.Result:
+		why = fmt.Sprintf("Grok ended without a result (exit code %d)", exitCode)
+	case o.ResultError != "":
+		why = "Grok ended with an error: " + o.ResultError
+	case exitCode != 0:
+		why = fmt.Sprintf("Grok exited with code %d", exitCode)
+	case !o.MCPReached:
+		why = "Grok could not reach poimo's MCP server: no call to " + MCPServerName + " worked in the session"
+	default:
+		return ""
+	}
+	if o.ErrorLine != "" {
+		why += ": " + firstWords(o.ErrorLine)
+	}
+	return why
+}
+
+// aliveProcs are the processes of procs that still run.
+func aliveProcs(procs []proc) []proc {
+	return slices.DeleteFunc(slices.Clone(procs), func(p proc) bool { return syscall.Kill(p.pid, 0) != nil })
+}

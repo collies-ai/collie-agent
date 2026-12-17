@@ -25,11 +25,14 @@ type Agent struct {
 
 // Heartbeat is the body of POST /machine/v1/heartbeat.
 type Heartbeat struct {
-	Version        string   `json:"version"`
-	OS             string   `json:"os"`
-	MaxConcurrency int      `json:"max_concurrency"`
-	Agents         []Agent  `json:"agents"`
-	Running        []string `json:"running"`
+	Version        string  `json:"version"`
+	OS             string  `json:"os"`
+	MaxConcurrency int     `json:"max_concurrency"`
+	Agents         []Agent `json:"agents"`
+	// SupportedAgents are the agents this version can run, installed or not: one in it and not in Agents is not
+	// installed here, while one in neither needs a newer poimo-agent.
+	SupportedAgents []string `json:"supported_agents"`
+	Running         []string `json:"running"`
 	// RootsCount is how many root folders are configured. Always sent (no omitempty): 0 means "no roots", while
 	// collie reads a missing value (an older agent) as unknown.
 	RootsCount int `json:"roots_count"`
@@ -232,6 +235,9 @@ func (e *StatusError) Error() string {
 func (c *Client) Heartbeat(ctx context.Context, hb Heartbeat) (*HeartbeatResponse, error) {
 	if hb.Agents == nil {
 		hb.Agents = []Agent{}
+	}
+	if hb.SupportedAgents == nil {
+		hb.SupportedAgents = []string{}
 	}
 	if hb.Running == nil {
 		hb.Running = []string{}

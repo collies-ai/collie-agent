@@ -19,6 +19,7 @@ import (
 	"github.com/collies-ai/collie-agent/internal/agent"
 	"github.com/collies-ai/collie-agent/internal/config"
 	"github.com/collies-ai/collie-agent/internal/discovery"
+	"github.com/collies-ai/collie-agent/internal/machine"
 	"github.com/collies-ai/collie-agent/internal/pairing"
 )
 
@@ -62,6 +63,10 @@ func newHarness(t *testing.T, goos string) *harness {
 		},
 		CheckGh: func(context.Context) discovery.GhCheck {
 			return discovery.GhCheck{Path: "/opt/homebrew/bin/gh", Version: "gh version 2.83.0 (2026-11-20)", Stack: true}
+		},
+		FindAgents: func(context.Context) []machine.Agent { return nil },
+		CheckLogin: func(context.Context, string) discovery.LoginCheck {
+			return discovery.LoginCheck{Status: discovery.LoginOK}
 		},
 	}
 	return h
@@ -806,4 +811,49 @@ func TestStatusShowsTheRunningAgentsGhCheck(t *testing.T) {
 			t.Errorf("status lacks %q:\n%s", want, h.out)
 		}
 	}
+}
+
+func TestStatusShowsEachAgent(t *testing.T) {
+	h := newHarness(t, "linux")
+	status := func(want ...string) {
+		t.Helper()
+		h.run("status")
+		for _, w := range want {
+			if !strings.Contains(h.out.String(), w) {
+				t.Errorf("status lacks %q:\n%s", w, h.out)
+			}
+		}
+	}
+	const grok = "Agent:       Grok Build (formerly Cursor CLI): "
+	status(grok+"not installed", "fix: curl -fsSL https://x.ai/cli/unified/install.sh | bash", "Agent:       Claude Code: not installed", "Agent:       Codex: not installed")
+
+	h.app.FindAgents = func(context.Context) []machine.Agent {
+		return []machine.Agent{{Name: "claude", Version: "2.1.0"}, {Name: "grok", Version: "grok 2.0.21"}}
+	}
+	status(grok+"ready, grok 2.0.21", "Agent:       Claude Code: ready, 2.1.0")
+
+	h.app.CheckLogin = func(_ context.Context, agent string) discovery.LoginCheck {
+		if agent == "grok" {
+			return discovery.LoginCheck{Status: discovery.LoginFailed, Message: "grok is not signed in (grok whoami)"}
+		}
+		return discovery.LoginCheck{Status: discovery.LoginUnknown, Message: "no answer"}
+	}
+	status(grok+"not signed in", "fix: grok login\n", "Claude Code: installed, 2.1.0; its sign-in could not be checked: no answer")
+
+	// With an agent running, what it saw counts, with why it runs no Grok session.
+	p, err := config.Resolve("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.EnsureDir(); err != nil {
+		t.Fatal(err)
+	}
+	_ = p.SaveState(&config.State{Connection: "cable", Agents: []config.AgentState{{Name: "grok", Installed: true, Version: "grok 2.0.21", Login: "ok",
+		Blocked: "Grok's background process started with --hosted-mcp-routing"}}})
+	unlock, err := agent.Lock(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	status(grok + "runs no sessions: Grok's background process started with --hosted-mcp-routing")
 }

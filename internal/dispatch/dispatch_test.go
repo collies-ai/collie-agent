@@ -50,7 +50,7 @@ type fakeSessions struct {
 	refuse  string
 }
 
-func (f *fakeSessions) CanRun(agent string) error {
+func (f *fakeSessions) CanRun(agent, _ string) error {
 	if f.refuse != "" && agent == f.refuse {
 		return fmt.Errorf("%s is not installed", agent)
 	}

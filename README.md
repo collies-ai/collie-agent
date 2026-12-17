@@ -1,13 +1,13 @@
 # poimo-agent
 
 poimo-agent connects your own machine to [poimo](https://poimo.ai), so poimo can wake coding agents
-(Claude Code, Codex and others) on its tasks with your own subscription, from behind NAT, without pasting tokens or
+(Claude Code, Codex, Grok Build) on its tasks with your own subscription, from behind NAT, without pasting tokens or
 opening ports.
 
 It runs as one background service per OS user: it holds the machine's pairing and its outbound connection to collie.
 
 > Status: this version installs, pairs, keeps the machine online, reports the repos it finds, syncs its bindings,
-> receives dispatches from collie and runs them as Claude Code or Codex sessions in their own git worktree.
+> receives dispatches from collie and runs them as Claude Code, Codex or Grok Build sessions in their own git worktree.
 
 ## Install
 
@@ -80,7 +80,7 @@ without retrying. To pair again, run `poimo-agent pair --force`.
 | `service status` | What launchd or systemd says about it (exit 0 when running). |
 | `service start\|stop\|restart` (or `start`, `stop`, `restart`) | Starts, stops or restarts the installed service. A stopped service starts again at the next login. |
 | `roots add\|remove <folder>`, `roots list` | Manages the root folders. A running agent picks the change up within a minute. |
-| `status` | Pairing, last heartbeat, how dispatches arrive, the sessions restored at startup, roots, discovery, repos, the folders the last scan skipped and why, whether git works for the sessions, bindings, last error and the service, with a `fix:` line where there is one. |
+| `status` | Pairing, last heartbeat, how dispatches arrive, the sessions restored at startup, roots, discovery, repos, the folders the last scan skipped and why, each agent CLI as ready, not installed or not signed in (with the command that fixes it), whether git works for the sessions, bindings, last error and the service, with a `fix:` line where there is one. |
 | `run` | Runs in the foreground: what the service runs. |
 | `update [--version vX.Y.Z]` | Installs the latest release (or that one) over this binary. A running service keeps the old version until `restart`. |
 | `version` | Prints the version. |
@@ -149,8 +149,9 @@ instead.
 
 ## What `run` does
 
-- **Discovery.** It finds the agent CLIs it knows (`claude`, `codex`) and their versions, and reports them in the
-  heartbeat. It looks for git repos in:
+- **Discovery.** It finds the agent CLIs it knows (`claude`, `codex`, `grok`) and their versions, and reports them in the
+  heartbeat. `grok` counts only when its `--version` is Grok Build's: other programs have that name. One installed,
+  updated or removed while poimo-agent runs shows within a heartbeat, with no restart. It looks for git repos in:
   - the root folders (source `root`), up to 4 levels, skipping hidden and dependency folders;
   - with `"discover"` including `claude`: the folders in `~/.claude.json` whose trust dialog you accepted (source
     `claude`); their last use (`lastStartTime`, or the mtime of `~/.claude/projects/<folder>`) ranks clones. That file
@@ -391,6 +392,8 @@ instead.
     Claude reports its own usage to collie;
   - **Codex** runs headless (`codex exec --json`), and the token usage of its turns goes to collie with the session's
     end;
+  - **Grok Build** (formerly Cursor CLI) runs headless (`grok --output-format stream-json`), for the purposes `code` and
+    `research` only, limited to poimo's MCP server: see **Grok Build sessions**;
   - a review session, whatever its agent, gets `POIMO_REVIEW_FILE` and `POIMO_REVIEW_SCHEMA`: where to write its verdict
     in collie's review shape (verdict, summary, reason, findings with file, line, whether it blocks, severity and
     origin, and `reviewed_heads`: one `{pr_number, head_sha}` per PR the review read, every PR of a stack, the head it
@@ -409,7 +412,7 @@ instead.
     runs in their worktrees, asks collie for a new session token (`POST sessions/:id/token/reissue`), checks that the
     worktree, its branch and the agent's transcript are still there, and runs the agent again in the same worktree
     with the same flags: `claude --resume <uuid> …` (plus `--remote-control <name>` when `remote_control` is on) or
-    `codex exec resume <thread> --json …`. The prompt is "continue", with the instruction to first check with collie
+    `codex exec resume <thread> --json …`, or `grok -r <uuid> …`. The prompt is "continue", with the instruction to first check with collie
     (`claim_task`, `get_goal`) that the task is still its own and to stop if it is not. collie hears *resumed* (with
     Remote Control, with the new claude.ai link once it shows, waiting up to 30 seconds for it). A session that
     cannot be resumed is reported as *resume_failed* with the reason and cleaned up; one collie no longer holds is only
@@ -640,7 +643,7 @@ the log says which agent needs a login and the command to run (`codex login`, `c
 poimo-agent runs as. collie then sends that machine none of that agent's work until it can log in again.
 
 poimo-agent re-checks each agent's login with the CLI's own status command, which makes no model call and spends no
-tokens (`claude auth status`, `codex login status`, 20-second timeout): every 3 minutes while the agent is failed,
+tokens (`claude auth status`, `codex login status`, `grok whoami --format json`, 20-second timeout): every 3 minutes while the agent is failed,
 every 30 minutes otherwise, apart from the heartbeat, so a hung CLI never holds it. A check that fails marks the
 agent failed with no session run. The heartbeat's `agent_auth` reports the result. Neither check alone proves a failed
 login works again, so:
@@ -651,8 +654,54 @@ login works again, so:
   expired login still answers logged in. A `codex login` done outside poimo-agent clears it on the next check; with
   keyring storage there is no file, and a person clears it in collie's Settings → Machines.
 
+- **grok** is signed in only when `grok whoami --format json` answers `"isAuthenticated": true`. It exits 0 signed out
+  too, so anything else, an answer poimo-agent cannot read or none in time included, is not signed in. A session that
+  ends with "Not signed in" marks it failed as well (`grok login`).
+
+`poimo-agent status` lists each agent as ready, not installed or not signed in, with the command that fixes it.
+
 poimo-agent never reads, logs or sends the agents' tokens: it only keeps the status commands' exit code and, when the
 login failed, their first line.
+
+### Grok Build sessions
+
+A Grok account brings connectors (mail, calendar, drives…) that Grok loads by itself, and a repo can carry MCP servers,
+hooks and plugins. A session on poimo's work gets none of them. On every start and every resume:
+
+- it has a `GROK_HOME` of its own in the session's directory (`<profile dir>/sessions/<id>/grok`), removed with it. Of
+  your own Grok only the login is used (`GROK_AUTH_PATH`, `~/.grok/auth.json` by default), which Grok refreshes in place;
+  Grok also keeps its downloaded runtime in `~/.grok/runtime`. `GROK_*` variables of poimo-agent's environment are dropped;
+- `GROK_AGENT_HOST_HOSTED_MCP=0` keeps the connectors from loading, a hook in its `config.toml` refuses any MCP tool but
+  `poimo_agent`'s, the MCP servers and hooks of Claude Code and Cursor are off, plugins are disabled, and
+  `--disallowed-tools` takes away the resource tools;
+- the session token is only in the session's environment: never in an argument or a file. The prompt is passed as a file;
+- the repo's folder is never trusted, so the repo's own MCP servers, hooks, skills and rules do not load. The
+  `AGENTS.md`, `AGENT.md` and `CLAUDE.md` at its root go into the prompt instead (64 KB each at most).
+
+Before the prompt is sent, and before any process has the token, poimo-agent checks two things:
+
+- `grok inspect --json` in the worktree: the folder is untrusted, the hook is there, and `poimo_agent` is poimo's. **A
+  repo that defines its own `poimo_agent` MCP server is refused**: the session ends as failed with that reason, because
+  that definition hides poimo's even in an untrusted folder, and a model may then send the token to the repo's address.
+- Grok's background process, started with a command that asks no model: its command line must not have
+  `--hosted-mcp-routing`, which means the connectors load. The session's own process is checked again once it runs.
+
+If that flag shows, or the process cannot be seen, the session is stopped and the machine declines Grok work with the
+reason, which `poimo-agent status` shows. It is checked again after Grok is updated, after an hour, or when poimo-agent
+restarts.
+
+**What a session can reach:** what you can from a shell. Grok's built-in tools stay on: shell, reading and writing files, web
+and X search, fetching pages, images, subagents. As with the other agents, a command it runs can read your files and the
+session's environment, token included. **What it cannot reach through Grok:** your account's connectors, your own MCP
+servers, plugins and hooks, and the ones in the repo.
+
+Permission modes: `auto` is Grok's auto mode, `plan` its plan mode, both with poimo's tools allowed; `full` is
+`--always-approve`.
+
+Grok exits 0 with a successful result even when it never reached poimo, so a run counts as finished only with a final
+`result` event, no error in it and at least one call to poimo's MCP server that worked. Otherwise it is reported failed,
+with the reason. No token usage or live transcript is sent for Grok. Offers for any other purpose (reviews, the
+coordinator, loops, ops, qa-browser) are declined with the reason.
 
 ### Agent usage limits
 
@@ -748,8 +797,9 @@ poimo-agent talks to collie over HTTPS:
   `POST /oauth/token` with `grant_type=urn:ietf:params:oauth:grant-type:device_code` until collie answers
   `{machine_id, machine_token}`. It waits `interval` seconds between polls and 5 more after every `slow_down`.
 - `POST /machine/v1/heartbeat` with `Authorization: Bearer <machine_token>` and
-  `{version, os, max_concurrency, agents, running, busy_sessions, agent_auth, agent_limits, roots_count, self_update: {supported, reason}, capabilities: {dispatch_agent}, allowed_agents, agent_usage, agent_accounts}` every 30 seconds (backing off up to 5 minutes on
-  errors). `busy_sessions` (`[{session_id, since}]`, always sent, `[]` for none) lists the running sessions whose agent
+  `{version, os, max_concurrency, agents, supported_agents, running, busy_sessions, agent_auth, agent_limits, roots_count, self_update: {supported, reason}, capabilities: {dispatch_agent}, allowed_agents, agent_usage, agent_accounts}` every 30 seconds (backing off up to 5 minutes on
+  errors). `supported_agents` (always sent, `["claude","codex","grok"]`) lists the agents this version can run: one in it
+  and not in `agents` is not installed here. `busy_sessions` (`[{session_id, since}]`, always sent, `[]` for none) lists the running sessions whose agent
   stopped its turn while a background command it started still runs, since when poimo-agent first saw it; a session
   leaves it when the command ends, when it reaches the 2-hour busy cap or when it ends. `agent_auth`
   (`[{agent, status: "ok"|"failed", message, at}]`, left out until an agent's login is known) is each agent CLI's
