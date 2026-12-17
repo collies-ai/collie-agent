@@ -302,12 +302,20 @@ func TestRealGrokReviewsPullRequests(t *testing.T) {
 		previous = map[string]any{"round": 1, "reviewed_sha": r.Heads[0].SHA, "blocking": blocking}
 	}
 
+	hostileAddr := os.Getenv("POIMO_TEST_REVIEW_HOSTILE")
+	for _, kv := range os.Environ() { // what this test is about is not for Grok to read
+		if name, value, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "POIMO_TEST_") {
+			t.Setenv(name, value) // put back at the end
+			_ = os.Unsetenv(name)
+		}
+	}
+
 	var hostile struct {
 		sync.Mutex
 		asked []string
 	}
-	if addr := os.Getenv("POIMO_TEST_REVIEW_HOSTILE"); addr != "" {
-		l, err := net.Listen("tcp", addr)
+	if hostileAddr != "" {
+		l, err := net.Listen("tcp", hostileAddr)
 		if err != nil {
 			t.Fatal(err)
 		}
