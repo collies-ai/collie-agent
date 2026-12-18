@@ -418,19 +418,29 @@ instead.
     Remote Control, with the new claude.ai link once it shows, waiting up to 30 seconds for it). A session that
     cannot be resumed is reported as *resume_failed* with the reason and cleaned up; one collie no longer holds is only
     cleaned up. Resumed sessions count against `max_concurrency`. `poimo-agent status` lists them (`Restored:`).
-  - **Transcripts.** poimo-agent streams what each Claude Code or Codex session does to collie, where its task shows it live
+  - **Transcripts.** poimo-agent streams what each Claude Code, Codex or Grok Build session does to collie, where its task shows it live
     and replays it for 7 days. It needs no change or flag on the agent: poimo-agent follows the transcript Claude
     Code already writes, `<claude config dir>/projects/<project>/<session uuid>.jsonl`, and the rollout Codex writes,
     `<codex home>/sessions/YYYY/MM/DD/rollout-<time>-<thread>.jsonl` (waiting for it to exist and reading only
     complete lines), for every session it runs: interactive, headless (coordinator, loops) and resumed. For Codex the
     rollout is followed rather than the `codex exec --json` stream: it holds the prompt too, it is a file that outlives
     a poimo-agent restart, and `codex exec resume` appends to the same one, so a resumed session stays one transcript.
+    For Grok Build it is the opposite: its own transcript (`agent-transcripts/<id>/<id>.jsonl` in the session's
+    `GROK_HOME`) has no tool results, thinking or timestamps, so poimo-agent follows what `grok --output-format
+    stream-json` prints, which it already writes to the session's `<profile dir>/sessions/<id>/agent.log`. That file is
+    opened for appending, so a session resumed after a poimo-agent restart goes on in it, from where the last run left
+    shipping.
     - **What is streamed**: the user and assistant messages, thinking, each tool call with its input, each tool result,
       the token usage (Claude Code: of every assistant message, sent again when it grows, with its `message_id`: the
       last one counts; Codex: of every turn, from its `token_count` events, cached input apart) and lifecycle events
       (`started`, `suspended`, `resumed`, `finished`), as collie's agent-agnostic event schema v1 (`{v, ts, type, ...}`).
       Codex's reasoning summaries are its thinking; its shell, `apply_patch` and other tool calls are tool calls (a
-      shell result is an error when its exit code is not 0). Each agent's own bookkeeping is not streamed: Claude
+      shell result is an error when its exit code is not 0). Grok's thinking comes one token per line: the tokens of a
+      block are sent as one thinking event, at the time of its first one, when the block completes (or with the next
+      event, when Grok never said it completed); its tool calls (`tool_call` started and completed, paired by
+      `call_id`) are tool calls and results, an error when Grok says `failure` or `error` or a command exited with
+      another code than 0. No token usage is sent for Grok, and the lines it prints that are not JSON are skipped.
+      Each agent's own bookkeeping is not streamed: Claude
       Code's file history, titles, request shapes and meta messages; Codex's session and turn context, developer
       instructions, the environment and AGENTS.md messages it adds, and the UI copies of its events.
     - **What is redacted**, before anything leaves the machine or is written to disk, in every text, tool input and
@@ -702,7 +712,8 @@ Permission modes: `auto` is Grok's auto mode, `plan` its plan mode, both with po
 
 Grok exits 0 with a successful result even when it never reached poimo, so a run counts as finished only with a final
 `result` event, no error in it and at least one call to poimo's MCP server that worked. Otherwise it is reported failed,
-with the reason. No token usage or live transcript is sent for Grok. Offers for any other purpose (the
+with the reason. Its live transcript is streamed from `agent.log` (see **Transcripts**); no token usage is sent for
+Grok. Offers for any other purpose (the
 coordinator, loops, ops, qa-browser) are declined with the reason.
 
 **Code reviews.** Grok Build takes them too, with what it needs to work on a pull request nobody merged:
