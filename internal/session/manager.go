@@ -33,6 +33,9 @@ import (
 // ReviewFile is where a review agent that takes an output schema writes its answer, in the session dir.
 const ReviewFile = "review.json"
 
+// agentLog is what the agent prints, in the session dir. It is opened for appending: a resumed run goes on in it.
+const agentLog = "agent.log"
+
 // TokenEnv is the environment variable that carries the session token to the agent: the MCP config references it.
 const TokenEnv = "POIMO_SESSION_TOKEN"
 
@@ -1132,7 +1135,7 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		}
 	}
 
-	logFile, err := os.OpenFile(filepath.Join(dir, "agent.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	logFile, err := os.OpenFile(filepath.Join(dir, agentLog), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return fail(err)
 	}

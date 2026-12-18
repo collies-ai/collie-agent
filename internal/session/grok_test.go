@@ -80,6 +80,7 @@ else
   else
     echo '{"type":"tool_call","subtype":"completed","tool_call":{"function":{"name":"use_tool","result":{"success":{"type":"MCP","tool_name":"get_task","server_name":"poimo_agent","output":{"OkayOutput":"x"}}}},"startedAtMs":"1"}}'
   fi
+  echo '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"turn '"$(wc -l < "$out/ids" | tr -d ' ')"'"}]}}'
   git log -1 --format=%s > "$out/head"
   if [ -n "$FAKE_REVIEW" ]; then printf '%s' "$FAKE_REVIEW" > "$POIMO_REVIEW_FILE"; fi
   touch "$out/turn"

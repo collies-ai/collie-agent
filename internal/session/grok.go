@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/collies-ai/collie-agent/internal/discovery"
+	"github.com/collies-ai/collie-agent/internal/transcript"
 )
 
 // Grok runs Grok Build (formerly Cursor CLI) headless, for the purposes code, research and reviewer only.
@@ -119,6 +120,38 @@ func (g Grok) HasTranscript(id string) bool {
 	m, _ := filepath.Glob(filepath.Join(g.Sessions, "*", grokHomeDir, "agent-host", "projects", "*", "agent-transcripts", id, id+".jsonl"))
 	return len(m) > 0
 }
+
+// TranscriptPath is the agent.log of the session whose record names this Grok session, or "" while there is none:
+// what Grok prints with --output-format stream-json is the transcript poimo-agent ships, as Grok's own transcript has
+// no tool results and no thinking. A resume after a restart of poimo-agent appends to the same file, and the shipper
+// goes on from what it saved.
+func (g Grok) TranscriptPath(id string) string {
+	if id == "" || g.Sessions == "" {
+		return ""
+	}
+	entries, err := os.ReadDir(g.Sessions)
+	if err != nil {
+		return ""
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		dir := filepath.Join(g.Sessions, e.Name())
+		if r, err := readMeta(dir); err != nil || r.AgentSession != id {
+			continue
+		}
+		path := filepath.Join(dir, agentLog)
+		if _, err := os.Stat(path); err != nil {
+			return ""
+		}
+		return path
+	}
+	return ""
+}
+
+// TranscriptAdapter reads Grok's stream-json lines.
+func (Grok) TranscriptAdapter() transcript.Adapter { return transcript.NewGrok() }
 
 // grokPermission maps the binding's permission mode to Grok's: auto is Grok's own auto mode, full approves everything,
 // plan only plans. poimo's tools are allowed in each, as nobody is there to approve them. Anything else is auto.
