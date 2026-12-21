@@ -1071,6 +1071,13 @@ func codexUntrusted(repo, worktree string) []string {
 	return args
 }
 
+// codexPoimoPreApproval approves every tool of poimo's MCP server up front. codex asks before calling a tool marked
+// destructive (poimo's propose_plan, cancel_task, cancel_goal...), and with approval_policy never nobody can answer:
+// codex refused the call without sending it ("MCP tool call requires approval, but approval policy is never"), so a
+// coordinator never saved its plan (poimo goal G438). It is server-wide, not per tool, so tools poimo adds later are
+// covered too; the session's token already limits what it may do there. approval_policy stays never for the rest.
+var codexPoimoPreApproval = "mcp_servers." + MCPServerName + `.default_tools_approval_mode="approve"`
+
 // Command builds the codex exec command line.
 func (Codex) Command(l Launch) (Command, error) {
 	sandbox, ok := codexSandbox[l.PermissionMode]
@@ -1122,6 +1129,7 @@ func (Codex) Command(l Launch) (Command, error) {
 	args = append(args,
 		"-c", "mcp_servers."+MCPServerName+".url="+string(url),
 		"-c", "mcp_servers."+MCPServerName+".bearer_token_env_var="+string(env),
+		"-c", codexPoimoPreApproval,
 	)
 	if l.Resume {
 		args = append(args, l.AgentSession)
