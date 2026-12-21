@@ -33,10 +33,10 @@ type secretPattern struct {
 
 // secretPatterns are secrets of a known shape, whoever's they are.
 var secretPatterns = []secretPattern{
-	// collie's own session (cms_) and machine (cm_) tokens, whatever session they belong to: after a resume only the
-	// current session token is known, so an earlier one is only found by its shape. Matched anywhere, even glued to
+	// collie's own session (cms_), machine (cm_) and transcript URL (cmt_) tokens, whatever session they belong to:
+	// after a resume only the current session token is known, so an earlier one is only found by its shape. Matched anywhere, even glued to
 	// other characters (TOKEN=x$TOKEN, a JSON key, a URL): redacting a little too much is fine, missing one is not.
-	{regexp.MustCompile(`cms?_[A-Za-z0-9_-]{43}`), []string{"cm_", "cms_"}},
+	{regexp.MustCompile(`cm[st]?_[A-Za-z0-9_-]{43}`), []string{"cm_", "cms_", "cmt_"}},
 	// GitHub tokens.
 	{regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{36,}`), []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_"}},
 	{regexp.MustCompile(`github_pat_[A-Za-z0-9_]{22,}`), []string{"github_pat_"}},

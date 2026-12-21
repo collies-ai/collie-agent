@@ -421,6 +421,17 @@ func (c *Client) PostTranscript(ctx context.Context, sessionID, seq int64, event
 		AckedSeq int64 `json:"acked_seq"`
 	}
 	err := c.do(ctx, http.MethodPost, fmt.Sprintf("/machine/v1/sessions/%d/transcript", sessionID), map[string]any{"seq": seq, "events": events}, &out)
+	if err := transcriptError(err); err != nil {
+		return 0, err
+	}
+	return out.AckedSeq, nil
+}
+
+// transcriptError maps collie's answers to a transcript batch to the errors the shipper acts on: a 409 with the acked
+// seq is a *TranscriptGap, 410 and 404 are ErrGone, 413 and 422 are ErrTranscriptRejected. Any other error is
+// returned as is (retried). Both transcript endpoints answer the same way (the machine one and a dispatch's transcript
+// URL), so both posters use it.
+func transcriptError(err error) error {
 	var se *StatusError
 	if errors.As(err, &se) {
 		switch se.Status {
@@ -429,16 +440,13 @@ func (c *Client) PostTranscript(ctx context.Context, sessionID, seq int64, event
 				AckedSeq *int64 `json:"acked_seq"`
 			}
 			if json.Unmarshal([]byte(se.Body), &gap) == nil && gap.AckedSeq != nil {
-				return 0, &TranscriptGap{Acked: *gap.AckedSeq}
+				return &TranscriptGap{Acked: *gap.AckedSeq}
 			}
 		case http.StatusGone, http.StatusNotFound:
-			return 0, fmt.Errorf("%w: %s", ErrGone, se.Body)
+			return fmt.Errorf("%w: %s", ErrGone, se.Body)
 		case http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
-			return 0, fmt.Errorf("%w: %s", ErrTranscriptRejected, se.Body)
+			return fmt.Errorf("%w: %s", ErrTranscriptRejected, se.Body)
 		}
 	}
-	if err != nil {
-		return 0, err
-	}
-	return out.AckedSeq, nil
+	return err
 }

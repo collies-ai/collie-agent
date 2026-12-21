@@ -113,6 +113,10 @@ func exists(path string) bool {
 	return err == nil
 }
 
+// BaseDir is the directory profiles live in: $POIMO_AGENT_CONFIG_DIR (or $COLLIE_AGENT_CONFIG_DIR) when set, otherwise
+// $XDG_CONFIG_HOME or ~/.config. Commands that need no profile (`ship`) keep their state under <base>/poimo-agent.
+func BaseDir() (string, error) { return baseDir() }
+
 func baseDir() (string, error) {
 	if d := Getenv("CONFIG_DIR"); d != "" {
 		return filepath.Abs(d)

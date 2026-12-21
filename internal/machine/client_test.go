@@ -640,3 +640,59 @@ func TestHeartbeatAccountsAndPeerUsage(t *testing.T) {
 		t.Errorf("account_usage[0] = %+v", u)
 	}
 }
+
+// A dispatch's transcript URL answers like the machine endpoint; it is posted to with no Authorization header, and a
+// refused URL (401, 403) stops the shipper like a closed window instead of asking to pair again.
+func TestTranscriptURLAnswers(t *testing.T) {
+	status, body := 0, ""
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/transcripts/v1/cmt_x" {
+			t.Errorf("%s %s", r.Method, r.URL.Path)
+		}
+		if a := r.Header.Get("Authorization"); a != "" {
+			t.Errorf("Authorization: %q", a)
+		}
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	defer srv.Close()
+	c := &TranscriptURL{URL: srv.URL + "/transcripts/v1/cmt_x", UserAgent: "test"}
+	post := func(st int, b string) (int64, error) {
+		status, body = st, b
+		return c.PostTranscript(context.Background(), 0, 3, []map[string]any{{"v": 1, "type": "x"}})
+	}
+
+	if acked, err := post(200, `{"acked_seq":3}`); err != nil || acked != 3 || got["seq"] != 3.0 {
+		t.Fatalf("200: %d %v %v", acked, err, got)
+	}
+	var gap *TranscriptGap
+	if _, err := post(409, `{"error":"gap","acked_seq":1}`); !errors.As(err, &gap) || gap.Acked != 1 {
+		t.Fatalf("409: %v", err)
+	}
+	for _, st := range []int{401, 403, 404, 410} {
+		if _, err := post(st, `{"error":"gone"}`); !errors.Is(err, ErrGone) || errors.Is(err, ErrRevoked) {
+			t.Fatalf("%d: %v", st, err)
+		}
+	}
+	for _, st := range []int{413, 422} {
+		if _, err := post(st, `{}`); !errors.Is(err, ErrTranscriptRejected) {
+			t.Fatalf("%d: %v", st, err)
+		}
+	}
+	if _, err := post(503, ``); err == nil || errors.Is(err, ErrGone) || errors.Is(err, ErrTranscriptRejected) {
+		t.Fatalf("503: %v", err)
+	}
+	// An answer that echoes the request's path never carries the token into an error (errors are logged).
+	for _, st := range []int{400, 404, 409, 410, 413, 500} {
+		if _, err := post(st, `{"error":"not found: /transcripts/v1/cmt_x"}`); err == nil || strings.Contains(err.Error(), "cmt_x") {
+			t.Fatalf("%d: %v", st, err)
+		}
+	}
+	// A network error does not carry the URL (the credential) into the logs.
+	down := &TranscriptURL{URL: "http://127.0.0.1:1/transcripts/v1/cmt_secretsecret"}
+	if _, err := down.PostTranscript(context.Background(), 0, 1, nil); err == nil || strings.Contains(err.Error(), "cmt_secretsecret") {
+		t.Fatalf("network error: %v", err)
+	}
+}

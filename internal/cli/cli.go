@@ -55,6 +55,13 @@ Usage:
   poimo-agent run
   poimo-agent update [--version vX.Y.Z]
   poimo-agent version
+  poimo-agent ship --file TRANSCRIPT [--url URL] [--agent claude|codex] [--pid PID] [--idle 30m] [--from-end]
+  poimo-agent ship --hook | --print-hook
+
+ship streams one Claude Code or Codex transcript to a transcript URL (default
+$POIMO_TRANSCRIPT_URL) with no pairing: a gateway exports the variable and installs the
+hook (` + "`poimo-agent ship --print-hook`" + ` prints its Claude Code settings), or runs
+` + "`poimo-agent ship --agent codex --file <rollout>`" + ` itself.
 
 Every command takes --profile NAME (or $POIMO_AGENT_PROFILE) to work on a separate
 instance with its own pairing, config and service. The default is one instance per OS user.
@@ -99,6 +106,11 @@ type App struct {
 	// terminal when no agent is running (tests).
 	FindAgents func(ctx context.Context) []machine.Agent
 	CheckLogin func(ctx context.Context, agent string) discovery.LoginCheck
+	// StartDetached, when set, replaces how `ship --hook` starts `poimo-agent <argv>` in the background (tests).
+	StartDetached func(argv []string) error
+	// ReadProcess and Getppid, when set, replace how `ship --hook` reads the process table to find claude (tests).
+	ReadProcess func(pid int) (Process, error)
+	Getppid     func() int
 }
 
 // Main runs poimo-agent with args and returns the exit code.
@@ -137,6 +149,9 @@ func (a *App) Run(args []string) int {
 	case "version", "--version":
 		fmt.Fprintf(a.Stdout, "%s %s (%s/%s)\n", a.programName(), version.Version, a.GOOS, runtime.GOARCH)
 		return exitOK
+	case "ship":
+		// No profile: ship needs no pairing, settings nor the profile's lock.
+		return a.ship(cmdArgs)
 	}
 	profile, err := config.Resolve(profileName)
 	if err != nil {
