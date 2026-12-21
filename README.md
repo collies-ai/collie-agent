@@ -392,7 +392,11 @@ instead.
     the reason `claude API error after 3 retries: <the error>`. A turn that ends normally starts the count again.
     Claude reports its own usage to collie;
   - **Codex** runs headless (`codex exec --json`), and the token usage of its turns goes to collie with the session's
-    end;
+    end. Every Codex session, of any purpose and also when resumed, keeps `approval_policy="never"` (it never waits
+    for a person) and pre-approves poimo's MCP server as a whole
+    (`-c mcp_servers.poimo_agent.default_tools_approval_mode="approve"`): codex asks before calling a tool marked
+    destructive, such as `propose_plan`, and with nobody to answer it refused the call, so a coordinator never saved
+    its plan. The session's token already limits what it may do on poimo;
   - **Grok Build** (formerly Cursor CLI) runs headless (`grok --output-format stream-json`), for the purposes `code`,
     `research` and `reviewer` only, limited to poimo's MCP server: see **Grok Build sessions**;
   - a review session, whatever its agent, gets `POIMO_REVIEW_FILE` and `POIMO_REVIEW_SCHEMA`: where to write its verdict
@@ -555,6 +559,17 @@ go vet ./...
 go test -race ./...
 shellcheck install.sh scripts/*.sh
 ```
+
+Some tests run the machine's own agent CLI, signed in, so they spend a little of its plan and run only when asked:
+`POIMO_TEST_REAL_GROK=1` for Grok Build, and for codex
+
+```sh
+POIMO_TEST_REAL_CODEX=1 go test ./internal/session -run TestRealCodex -v
+```
+
+which starts a coordinator session as poimo-agent builds it against a local stand-in for poimo's MCP server and
+passes only when its destructive `propose_plan` call reaches that server (`POIMO_TEST_CODEX_OUT` keeps codex's
+output in a folder).
 
 Layout: `cmd/poimo-agent` (entry point) and `internal/`: `cli` (commands), `pairing` (device flow), `config`
 (profiles, credentials, settings, state), `machine` (the `/machine/v1` API client), `discovery` (agent CLIs, repo
