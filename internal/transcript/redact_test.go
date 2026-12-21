@@ -390,3 +390,17 @@ func TestLeaseTokenInTheSkippedPartOfALineStaysRedacted(t *testing.T) {
 		t.Fatalf("payload: %s", payload)
 	}
 }
+
+// A dispatch's transcript URL is a credential: its cmt_ token is redacted by shape, and the URL given to the redactor
+// (as `poimo-agent ship` does) is redacted whole.
+func TestTranscriptURLTokenIsRedacted(t *testing.T) {
+	token := "cmt_DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
+	url := "https://poimo.test/transcripts/v1/" + token
+	for name, r := range map[string]*Redactor{"by shape": NewRedactor(), "given": NewRedactor(url, token)} {
+		e := NewEvent("assistant_message", time.Time{}, map[string]any{"text": "POIMO_TRANSCRIPT_URL=" + url + " and glued" + token})
+		got := fmt.Sprint(r.Prepare(e)["text"])
+		if strings.Contains(got, token) || strings.Contains(got, "DDDDDDDD") {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}

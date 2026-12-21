@@ -159,6 +159,10 @@ func (s *Shipper) Start(state string) {
 	go s.run()
 }
 
+// Done is closed once the shipper stopped following the transcript: after Close, or on its own when collie takes no
+// more of it (410) or there was nothing to ship. Nil before Start.
+func (s *Shipper) Done() <-chan struct{} { return s.done }
+
 // Close adds a lifecycle event in state (finished, suspended), writes everything left to the outbox and ships it,
 // giving up after timeout. It reports whether batches were left unsent: they stay in the outbox, for Drain (a finished
 // session) or the next run (a suspended one).

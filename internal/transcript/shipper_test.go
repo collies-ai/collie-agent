@@ -32,6 +32,8 @@ type fakeCollie struct {
 	forget    int
 	gone      bool
 	conflicts int
+	// urlPath, when set, makes it a dispatch's transcript URL instead: that path, with no Authorization header.
+	urlPath string
 }
 
 func (f *fakeCollie) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -41,7 +43,11 @@ func (f *fakeCollie) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.posts++
 	n := f.posts
 	f.bodies = append(f.bodies, string(b))
-	if r.Header.Get("Authorization") != "Bearer machine-token" || r.URL.Path != "/machine/v1/sessions/7/transcript" {
+	wantAuth, wantPath := "Bearer machine-token", "/machine/v1/sessions/7/transcript"
+	if f.urlPath != "" {
+		wantAuth, wantPath = "", f.urlPath
+	}
+	if r.Header.Get("Authorization") != wantAuth || r.URL.Path != wantPath {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
@@ -552,4 +558,41 @@ func TestShipperRelocatesToTheFreshSessionsTranscript(t *testing.T) {
 	if got := fc.labels(); !equal(got, want) {
 		t.Fatalf("collie holds %v, want %v", got, want)
 	}
+}
+
+// A shipper posting to a dispatch's transcript URL (machine.TranscriptURL) ships exactly once like one posting to the
+// machine endpoint, and stops by itself (Done) once the URL is refused.
+func TestShipperToATranscriptURL(t *testing.T) {
+	fc := &fakeCollie{urlPath: "/transcripts/v1/cmt_x", forget: 3}
+	srv := httptest.NewServer(fc)
+	defer srv.Close()
+	tf := &testFile{t: t, path: filepath.Join(t.TempDir(), "uuid.jsonl")}
+	tf.add(3)
+	s := newShipper(t, srv, t.TempDir(), tf.path)
+	s.SessionID = 0
+	s.API = &machine.TranscriptURL{URL: srv.URL + "/transcripts/v1/cmt_x"}
+	s.Start(Started)
+	waitFor(t, "the first messages", func() bool { return len(fc.labels()) >= 4 })
+	tf.add(2)
+	waitFor(t, "the next messages", func() bool { return len(fc.labels()) >= 6 })
+	if pending := s.Close(Finished, 2*time.Second); pending {
+		t.Fatal("batches left unsent")
+	}
+	want := append(append([]string{"lifecycle:started"}, tf.labels(1, 5)...), "lifecycle:finished")
+	if got := fc.labels(); !equal(got, want) {
+		t.Errorf("stored %v\nwant %v", got, want)
+	}
+
+	// A refused URL (here: a wrong path answers 404) is gone: the shipper stops on its own.
+	tf2 := &testFile{t: t, path: filepath.Join(t.TempDir(), "uuid.jsonl")}
+	tf2.add(1)
+	s2 := newShipper(t, srv, t.TempDir(), tf2.path)
+	s2.API = &machine.TranscriptURL{URL: srv.URL + "/transcripts/v1/cmt_other"}
+	s2.Start(Started)
+	select {
+	case <-s2.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the shipper did not stop on a refused URL")
+	}
+	s2.Close(Finished, time.Second)
 }

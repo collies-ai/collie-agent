@@ -844,6 +844,44 @@ machine of the same owner signed in to the same account.
   restart, and so is a usage limit when the agent's account changed. A state cached by an older poimo-agent, which
   tracked no account, is taken as the current account's.
 
+## Stream a session without pairing: `ship`
+
+A webhook agent (a gateway such as openclaw) that runs Claude Code or Codex for a poimo task can show that session
+live on the task, like a poimo-agent session, with no paired machine and no `run`. poimo gives the dispatch a
+transcript URL (the `{{transcript_url}}` placeholder of the agent's envelope); `poimo-agent ship` follows the agent's
+transcript file and posts it there.
+
+- **Claude Code**: export the URL as `POIMO_TRANSCRIPT_URL` when you launch `claude`, and install the hook once.
+  `poimo-agent ship --print-hook` prints the settings:
+
+  ```json
+  {"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"poimo-agent ship --hook"}]}]}}
+  ```
+
+  Merge it into `~/.claude/settings.json`, or pass it with `claude --settings`. On every SessionStart the hook does
+  nothing when `POIMO_TRANSCRIPT_URL` is unset or empty. Otherwise it walks up its process ancestry (it runs under a
+  shell) to the `claude` process, starts `poimo-agent ship --file <transcript_path> --pid <claude's pid>` detached,
+  and returns at once. It never prints anything, so nothing reaches the agent's context.
+- **Codex**, or anything else: start it yourself, e.g.
+  `POIMO_TRANSCRIPT_URL=<url> poimo-agent ship --agent codex --file <rollout.jsonl> --pid <codex's pid> &`.
+
+Flags: `--url` (default `$POIMO_TRANSCRIPT_URL`), `--file`, `--agent claude|codex` (default claude), `--pid` (stop
+when that process exits), `--idle` (stop after that long with no growth in the file, default 30m), `--from-end` (ship
+only what is added from now on; the hook passes it for a resumed Claude session).
+
+- **The URL is the credential.** It is never put on a command line by the hook, never logged and never written to
+  disk, and it is redacted from the transcript (with any `cmt_` token). Posts carry no Authorization header.
+- **No pairing.** `ship` reads no credentials, settings or profile lock, and works on a machine poimo-agent never
+  paired.
+- **One shipper per URL.** Its outbox is `<config dir>/poimo-agent/ship/<first 16 hex of sha256(url)>` (the config dir
+  as in [profiles](#a-second-instance-profiles)), locked while a ship runs. A second `ship` of the same URL exits 0 at
+  once: Claude fires SessionStart again on resume, clear and compact, and poimo renders the same URL every time it
+  retries a dispatch to the same agent. On `clear` (a new transcript file) the second run hands the new path to the
+  running one, which moves to it.
+- **Stopping**: when `--pid` exits, after `--idle`, on SIGTERM or SIGINT, or when poimo refuses the URL (410 once the
+  transcript window closed, 404, 401 or 403), it sends a `finished` lifecycle event and what is left within 10s. Batches
+  it could not send stay in the outbox; a later `ship` with the same URL sends them.
+
 ## Protocol
 
 poimo-agent talks to collie over HTTPS:
