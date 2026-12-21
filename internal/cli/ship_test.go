@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -295,7 +296,8 @@ func TestReadProcessWalksTheRealTree(t *testing.T) {
 	for i := 0; i < maxAncestors && pid > 1; i++ {
 		p, err := readProcess(pid)
 		if err != nil {
-			t.Fatalf("pid %d: %v", pid, err)
+			// A sandbox may forbid ps or /proc: the hook then starts ship without --pid (its idle timeout).
+			t.Skipf("the process table cannot be read here (pid %d): %v", pid, err)
 		}
 		if i == 0 && !strings.Contains(p.Name, "test") && !strings.Contains(strings.Join(p.Args, " "), "test") {
 			t.Errorf("own process read as %+v", p)
@@ -305,3 +307,58 @@ func TestReadProcessWalksTheRealTree(t *testing.T) {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+// R1-2 of PR 81: a running ship is handed a new transcript by a second invocation (Claude's clear) and is stopped
+// right away: the new file's events are shipped too, before finished.
+func TestShipFollowsAHandedOverTranscriptOnAQuickExit(t *testing.T) {
+	shortWatch(t)
+	h := newHarness(t, "linux")
+	fu := &transcriptURL{t: t}
+	srv := httptest.NewServer(fu)
+	defer srv.Close()
+	path, n := claudeFixture(t)
+	url := srv.URL + "/transcripts/v1/cmt_test"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h.app.Context = ctx
+	done := make(chan int, 1)
+	go func() { done <- h.app.Run([]string{"ship", "--url", url, "--file", path}) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(fu.stored()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the first ship posted nothing")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	cleared := filepath.Join(t.TempDir(), "cleared.jsonl")
+	line, _ := json.Marshal(map[string]any{"type": "user", "timestamp": "2026-12-21T15:00:00Z",
+		"message": map[string]any{"role": "user", "content": "after clear"}})
+	if err := os.WriteFile(cleared, append(line, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h2 := newHarness(t, "linux")
+	t.Setenv("COLLIE_AGENT_CONFIG_DIR", h.base) // the same machine as the running ship
+	if code := h2.run("ship", "--url", url, "--file", cleared); code != 0 {
+		t.Fatalf("second ship = %d: %s", code, h2.err)
+	}
+	cancel() // SIGTERM before the two-second flush
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("ship = %d", code)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("ship did not stop")
+	}
+	got := fu.stored()
+	if len(got) != n+3 {
+		t.Fatalf("stored %d events, want %d (started, the transcript's %d, the cleared one's message, finished)", len(got), n+3, n)
+	}
+	if got[n+1]["type"] != transcript.UserMessage || got[n+1]["text"] != "after clear" {
+		t.Errorf("event %d: %v", n+1, got[n+1])
+	}
+	if last := got[n+2]; last["state"] != transcript.Finished {
+		t.Errorf("last event: %v", last)
+	}
+}

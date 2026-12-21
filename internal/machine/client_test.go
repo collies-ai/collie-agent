@@ -684,6 +684,12 @@ func TestTranscriptURLAnswers(t *testing.T) {
 	if _, err := post(503, ``); err == nil || errors.Is(err, ErrGone) || errors.Is(err, ErrTranscriptRejected) {
 		t.Fatalf("503: %v", err)
 	}
+	// An answer that echoes the request's path never carries the token into an error (errors are logged).
+	for _, st := range []int{400, 404, 409, 410, 413, 500} {
+		if _, err := post(st, `{"error":"not found: /transcripts/v1/cmt_x"}`); err == nil || strings.Contains(err.Error(), "cmt_x") {
+			t.Fatalf("%d: %v", st, err)
+		}
+	}
 	// A network error does not carry the URL (the credential) into the logs.
 	down := &TranscriptURL{URL: "http://127.0.0.1:1/transcripts/v1/cmt_secretsecret"}
 	if _, err := down.PostTranscript(context.Background(), 0, 1, nil); err == nil || strings.Contains(err.Error(), "cmt_secretsecret") {

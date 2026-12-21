@@ -137,18 +137,23 @@ type Shipper struct {
 	backoff  time.Duration
 	nextTry  time.Time
 
-	ctx     context.Context
-	cancel  context.CancelFunc
-	closeCh chan closeReq
-	done    chan struct{}
-	pending bool // after Close: batches were left unsent
+	ctx    context.Context
+	cancel context.CancelFunc
+	// sendCtx bounds the posts made before Close: Close cancels it, so a post stuck on a slow collie does not hold the
+	// close back (the batch is sent again within the close's deadline).
+	sendCtx    context.Context
+	sendCancel context.CancelFunc
+	closeCh    chan closeReq
+	done       chan struct{}
+	pending    bool // after Close: batches were left unsent
 }
 
 // Start loads what a previous run left in the outbox, adds a lifecycle event in state (started, or resumed: after what
 // the agent wrote before poimo-agent stopped) and follows the transcript in the background.
 func (s *Shipper) Start(state string) {
 	s.ctx, s.cancel = context.WithCancel(context.Background())
-	s.closeCh = make(chan closeReq)
+	s.sendCtx, s.sendCancel = context.WithCancel(s.ctx)
+	s.closeCh = make(chan closeReq, 1) // run takes it before its next post, even while it is sending a backlog
 	s.done = make(chan struct{})
 	if !s.begin(state) {
 		s.cancel()
@@ -172,6 +177,7 @@ func (s *Shipper) Close(state string, timeout time.Duration) bool {
 	}
 	select {
 	case s.closeCh <- closeReq{state: state, deadline: time.Now().Add(timeout)}:
+		s.sendCancel() // a post in flight gives way to the close
 	case <-s.done:
 		// It stopped on its own (collie said gone): nothing more to send.
 		if state == Finished && s.st.Gone {
@@ -305,6 +311,12 @@ func (s *Shipper) run() {
 			return
 		}
 		if closing == nil {
+			select {
+			case req := <-s.closeCh:
+				closing = s.beginClose(req)
+				continue
+			default:
+			}
 			s.read()
 			s.cut(false)
 		}
@@ -332,26 +344,35 @@ func (s *Shipper) run() {
 			return
 		case req := <-s.closeCh:
 			t.Stop()
-			// Everything the agent wrote comes before the lifecycle event, and all of it goes to the outbox now.
-			for s.read() {
-			}
-			s.push(LifecycleEvent(req.state, ""))
-			s.cut(true)
-			if req.state == Finished {
-				s.st.Closed = true
-				s.save()
-			}
-			closing = &req
-			s.nextTry = time.Time{}
+			closing = s.beginClose(req)
 		case <-t.C:
 		}
 	}
+}
+
+// beginClose writes everything the agent wrote, then the lifecycle event, to the outbox, so it is all persisted
+// whatever collie does within the close's deadline.
+func (s *Shipper) beginClose(req closeReq) *closeReq {
+	for s.read() {
+		s.cut(false) // a full buffer stops read: cut it so the rest is read too
+	}
+	s.push(LifecycleEvent(req.state, ""))
+	s.cut(true)
+	if req.state == Finished {
+		s.st.Closed = true
+		s.save()
+	}
+	s.nextTry = time.Time{}
+	return &req
 }
 
 // trySend sends the oldest unsent batch, within the close deadline while closing. It reports false when that failed;
 // the next try waits until nextTry.
 func (s *Shipper) trySend(closing *closeReq) bool {
 	ctx := s.ctx
+	if s.sendCtx != nil {
+		ctx = s.sendCtx
+	}
 	if closing != nil {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithDeadline(s.ctx, closing.deadline)
@@ -420,11 +441,42 @@ func (s *Shipper) read() bool {
 			s.st.Pos = s.readPos
 			s.warm()
 		}
-	} else if s.Relocate && s.Locate != nil && len(s.buf) == 0 {
-		if p := s.Locate(); p != "" && p != s.st.Path {
-			s.st.Path, s.readPos, s.st.Pos = p, Position{}, Position{}
-			s.adapter = s.NewAdapter()
+	} else if s.Relocate && s.Locate != nil {
+		if p := s.Locate(); p != "" && p != s.st.Path && !s.moveTo(p) {
+			return false
 		}
+	}
+	return s.readFile()
+}
+
+// moveTo switches to a new transcript file (Relocate) once what the current one holds is in the outbox: its unread
+// lines are read and every buffered event is cut first, so the outbox's position never mixes the two files. It
+// reports false, and stays on the current file, while that cannot be done yet (collie is behind, the outbox cannot be
+// written).
+func (s *Shipper) moveTo(p string) bool {
+	for {
+		more := s.readFile()
+		s.cut(true)
+		if len(s.buf) > 0 {
+			return false
+		}
+		if !more {
+			break
+		}
+	}
+	if s.unackedBytes() > maxUnacked {
+		return false // reading stopped before the end of the file
+	}
+	s.st.Path, s.readPos, s.st.Pos = p, Position{}, Position{}
+	s.adapter = s.NewAdapter()
+	s.save()
+	return true
+}
+
+// readFile reads the complete lines added to the current transcript file since the last read (see read).
+func (s *Shipper) readFile() bool {
+	if s.unackedBytes() > maxUnacked || len(s.buf) >= 4*MaxEvents {
+		return false
 	}
 	f, err := os.Open(s.st.Path)
 	if err != nil {

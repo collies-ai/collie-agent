@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
 )
 
 // TranscriptURL posts a session's transcript to a transcript URL collie gave a webhook dispatch
@@ -58,14 +57,7 @@ func (t *TranscriptURL) PostTranscript(ctx context.Context, _, seq int64, events
 		return 0, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		snippet := strings.TrimSpace(string(body))
-		if len(snippet) > 200 {
-			snippet = snippet[:200]
-		}
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			return 0, fmt.Errorf("%w: the transcript URL was refused (HTTP %d)", ErrGone, resp.StatusCode)
-		}
-		return 0, transcriptError(&StatusError{Status: resp.StatusCode, Body: snippet})
+		return 0, transcriptURLError(resp.StatusCode, body)
 	}
 	var out struct {
 		AckedSeq int64 `json:"acked_seq"`
@@ -74,4 +66,22 @@ func (t *TranscriptURL) PostTranscript(ctx context.Context, _, seq int64, events
 		return 0, fmt.Errorf("unexpected answer from collie: %w", err)
 	}
 	return out.AckedSeq, nil
+}
+
+// transcriptURLError maps a refused post to the shipper's errors by its status alone. The body is read only for a
+// 409's acked seq and is never put in an error: an answer may echo the request's path, which holds the URL's token,
+// and errors end up in logs.
+func transcriptURLError(status int, body []byte) error {
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return fmt.Errorf("%w: the transcript URL was refused (HTTP %d)", ErrGone, status)
+	case http.StatusConflict:
+		var gap struct {
+			AckedSeq *int64 `json:"acked_seq"`
+		}
+		if json.Unmarshal(body, &gap) == nil && gap.AckedSeq != nil {
+			return &TranscriptGap{Acked: *gap.AckedSeq}
+		}
+	}
+	return transcriptError(&StatusError{Status: status, Body: "(body not shown)"})
 }
