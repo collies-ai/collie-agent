@@ -1087,9 +1087,22 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 				return fail(err)
 			}
 		}
+		var prBase string // the default branch's commit, for a review at a PR's head
+		if prCheckout {
+			_, noter := a.(promptNoter)
+			pp, preparer := a.(prCheckoutPreparer)
+			if noter || preparer {
+				prBase = m.defaultCommit(ctx, s)
+			}
+			if preparer {
+				if err := pp.PreparePRCheckout(ctx, s.Binding.Folder, worktree, prBase); err != nil {
+					return -1, Observed{}, ending{reason: err.Error()}, notStarted{err}
+				}
+			}
+		}
 		if n, ok := a.(promptNoter); ok && !repoless(s) {
 			if prCheckout {
-				note += "\n\n" + n.PRPromptNote(ctx, s.Binding.Folder, m.defaultCommit(ctx, s))
+				note += "\n\n" + n.PRPromptNote(ctx, s.Binding.Folder, prBase)
 			} else {
 				note += "\n\n" + n.PromptNote(worktree)
 			}
@@ -1140,6 +1153,18 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		return fail(err)
 	}
 	defer logFile.Close()
+	var tokenDone func() string // a tokenWriter's: removes the token it wrote, says what went wrong
+	if tw, ok := a.(tokenWriter); ok {
+		tokenDone, err = tw.WriteToken(launch, s.Accepted.SessionToken)
+		if err != nil {
+			return fail(err)
+		}
+		defer func() {
+			if tokenDone != nil {
+				tokenDone()
+			}
+		}()
+	}
 
 	cmd := exec.Command(binary, spec.Args...)
 	cmd.Dir = worktree
@@ -1517,6 +1542,17 @@ loop:
 		stopTree(left, m.killGrace())
 	}
 	watchedMu.Unlock()
+	if tokenDone != nil {
+		why := tokenDone()
+		tokenDone = nil
+		if why != "" {
+			m.logf("session %d: %s", s.ID, why)
+			m.block(s.Agent, binary, why)
+			if ended == "" {
+				ended = why
+			}
+		}
+	}
 	select {
 	case <-scanned:
 	case <-time.After(5 * time.Second): // a terminal some leftover still holds: stop reading it

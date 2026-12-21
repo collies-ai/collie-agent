@@ -159,6 +159,19 @@ type (
 	endChecker interface {
 		EndProblem(o Observed, exitCode int) string
 	}
+	// tokenWriter is an agent that cannot read the session token from the environment (agy expands no variable in its
+	// MCP config): WriteToken puts it in the session dir right before the agent starts, after Preflight, and the func it
+	// returns, called once the agent ended, removes it and says why the session was not limited to poimo's tools ("" when
+	// it was; the agent is then blocked here).
+	tokenWriter interface {
+		WriteToken(l Launch, token string) (done func() string, err error)
+	}
+	// prCheckoutPreparer changes a review's worktree, which holds a PR's files, before the agent starts: what the agent
+	// would read by itself from it comes from base, a commit of the default branch ("" when unknown). An error refuses
+	// the session.
+	prCheckoutPreparer interface {
+		PreparePRCheckout(ctx context.Context, repo, worktree, base string) error
+	}
 )
 
 // agentBlocked is why this machine must not run an agent at all for now.
@@ -220,6 +233,9 @@ type Observed struct {
 	Result      bool
 	ResultError string
 	ErrorLine   string
+	// Refused are the tools the agent refused to run because nobody could approve them (agy's denied_actions): its run
+	// then stops with a successful result that did not do the job.
+	Refused []string
 }
 
 // UsageLimit is an agent hitting its plan's usage limit: what it said, and when the limit lifts (zero when its output
@@ -278,6 +294,7 @@ var Adapters = map[string]Adapter{
 	"claude": Claude{},
 	"codex":  Codex{},
 	"grok":   Grok{},
+	"agy":    Agy{},
 }
 
 // AgentPurposes are the purposes of the agents that do not run all of them, for the heartbeat's agent_purposes: the same

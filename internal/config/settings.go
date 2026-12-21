@@ -50,8 +50,8 @@ type PinnedBinding struct {
 	Purpose     string `json:"purpose,omitempty"`
 	Environment string `json:"environment,omitempty"`
 	Folder      string `json:"folder,omitempty"`
-	// Agents pins the agents of each purpose this binding may run: one agent ("code": "codex") or a list
-	// ("code": ["codex", "claude"]). The first is the one it runs when collie names none, or names one the pin
+	// Agents pins the agents of each purpose this binding may run (claude, codex, grok, agy): one agent ("code": "codex")
+	// or a list ("code": ["codex", "claude"]). The first is the one it runs when collie names none, or names one the pin
 	// leaves out.
 	Agents         map[string]AgentPin `json:"agents,omitempty"`
 	PermissionMode string              `json:"permission_mode,omitempty"`
