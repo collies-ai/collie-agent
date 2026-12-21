@@ -72,11 +72,28 @@ func TestRealAgyWorksATaskLimitedToPoimosServer(t *testing.T) {
 	if err := m.Start(context.Background(), s, func() { close(done) }); err != nil {
 		t.Fatal(err)
 	}
+	// The session dir goes with the session: keep its log as it grows.
+	var lastLog []byte
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case <-time.After(200 * time.Millisecond):
+				if b, err := os.ReadFile(filepath.Join(m.Dir, "7", "agent.log")); err == nil && len(b) >= len(lastLog) {
+					lastLog = b
+				}
+			}
+		}
+	}()
 	select {
 	case <-done:
 	case <-time.After(10 * time.Minute):
 		b, _ := os.ReadFile(filepath.Join(m.Dir, "7", "agent.log"))
 		t.Fatalf("the session did not finish:\n%s", b)
+	}
+	if len(log) == 0 {
+		log = lastLog
 	}
 	if out := agyLogOut; out != "" {
 		_ = os.WriteFile(out, log, 0o600)

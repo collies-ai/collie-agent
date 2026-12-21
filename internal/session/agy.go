@@ -10,8 +10,10 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -54,10 +56,6 @@ const (
 	agyHomeDir = "agy"
 	// agyGemini is agy's folder in a HOME.
 	agyGemini = ".gemini"
-	// agyAllow lets agy run shell commands, read and write files outside the worktree too (the review file is in the
-	// session dir), read web pages and call poimo's tools without asking, and nothing of another MCP server: headless, a
-	// tool that needs a permission nobody can give is refused.
-	agyAllow = `{"permissions":{"allow":["command(*)","read_file(*)","write_file(*)","read_url(*)","mcp(` + MCPServerName + `/*)"]}}`
 )
 
 // agyConfigDirs are the folders of a repo agy loads configuration from (T4437).
@@ -106,7 +104,30 @@ func (Agy) RunsPurpose(purpose, permissionMode string) error {
 	if permissionMode == "plan" {
 		return errors.New("Antigravity runs no tool in plan mode, not even poimo's, so it cannot work a task there. Set this use's permission mode to auto or full")
 	}
+	if permissionMode != "full" {
+		if why := agyUsernsRestricted(); why != "" {
+			return fmt.Errorf("Antigravity's auto mode needs unprivileged user namespaces for its sandbox, which this machine restricts (%s). Allow them, or set this use's permission mode to full", why)
+		}
+	}
 	return nil
+}
+
+// agyUsernsRestricted says why agy's --mode auto cannot sandbox its commands here ("" when it can): on Linux it needs
+// unprivileged user namespaces, which Ubuntu's AppArmor restricts by default (T4437). A variable for tests.
+var agyUsernsRestricted = func() string {
+	if runtime.GOOS != "linux" {
+		return ""
+	}
+	for file, restricted := range map[string]string{
+		"/proc/sys/kernel/apparmor_restrict_unprivileged_userns": "1",
+		"/proc/sys/kernel/unprivileged_userns_clone":             "0",
+		"/proc/sys/user/max_user_namespaces":                     "0",
+	} {
+		if b, err := os.ReadFile(file); err == nil && strings.TrimSpace(string(b)) == restricted {
+			return strings.TrimPrefix(file, "/proc/sys/") + " is " + restricted
+		}
+	}
+	return ""
 }
 
 // CheckReview says why b is not a review in poimo's shape, or nil: agy's --json-schema does not hold it to one.
@@ -154,14 +175,22 @@ func (a Agy) TranscriptPath(id string) string {
 // TranscriptAdapter reads agy's stream-json lines.
 func (Agy) TranscriptAdapter() transcript.Adapter { return transcript.NewAgy() }
 
-// agyPermission maps the binding's permission mode to agy's flags: full approves everything, any other mode (auto) runs
-// shell commands and poimo's tools by the allow list. agy's own --mode auto is not used: it needs user namespaces,
-// which Ubuntu's AppArmor refuses (T4437), and on macOS its sandbox kept git from reading ~/.gitconfig.
-func agyPermission(mode string) []string {
-	if mode == "full" {
+// agyPermission maps the binding's permission mode to agy's flags: full approves everything; any other mode (auto) is
+// agy's own auto mode, which sandboxes its commands, and allows besides only poimo's tools (and reading their
+// descriptions) and, for a review, writing its review file. RunsPurpose declines auto where that sandbox cannot run.
+func agyPermission(l Launch) []string {
+	if l.PermissionMode == "full" {
 		return []string{"--dangerously-skip-permissions"}
 	}
-	return []string{"--settings", agyAllow}
+	// agy keeps the description of each of poimo's tools in a file of the session's HOME, and reads it before a call.
+	tools := filepath.Join(agyServersDir(filepath.Join(l.SessionDir, agyHomeDir)), MCPServerName)
+	// Its auto mode asks before reading the worktree's .git, which in a git worktree is a file naming the repo's folder.
+	allow := []string{"mcp(" + MCPServerName + "/*)", "read_file(" + tools + "/*)", "read_file(" + filepath.Join(l.Worktree, ".git") + ")"}
+	if l.Purpose == reviewerPurpose {
+		allow = append(allow, "write_file("+filepath.Join(l.SessionDir, ReviewFile)+")")
+	}
+	b, _ := json.Marshal(map[string]any{"permissions": map[string]any{"allow": allow}})
+	return []string{"--mode", "auto", "--settings", string(b)}
 }
 
 // Command sets up the session's HOME (agyHome) and builds the agy command line, with the prompt last: -p takes the
@@ -175,7 +204,7 @@ func (a Agy) Command(l Launch) (Command, error) {
 	if err != nil {
 		return Command{}, fmt.Errorf("setting up agy's home: %w", err)
 	}
-	args := append([]string{"--output-format", "stream-json", "--no-server"}, agyPermission(l.PermissionMode)...)
+	args := append([]string{"--output-format", "stream-json", "--no-server"}, agyPermission(l)...)
 	if l.Resume && l.AgentSession != "" {
 		args = append(args, "--conversation", l.AgentSession)
 	}
@@ -203,7 +232,7 @@ func agyHome(home string) (bool, error) {
 		return false, err
 	}
 	for _, e := range entries {
-		if slices.Contains(agyHomeSkip, e.Name()) {
+		if agyFoldIn(agyHomeSkip, e.Name()) {
 			continue
 		}
 		link := filepath.Join(home, e.Name())
@@ -307,55 +336,205 @@ func (Agy) PRPromptNote(_ context.Context, _, base string) string {
 		"(git diff " + base + " HEAD)."
 }
 
-// PreparePRCheckout sets the instruction files and agy configuration a PR changes (agyPRPath) back to base, a commit of
-// the default branch, in the worktree of a review, before agy starts: agy loads them by itself, and a PR's author must
-// not instruct its reviewer (memory 823). A file base does not have is removed. Each one is marked skip-worktree, so
-// git shows no change in the worktree; the PR's version is still in its commits. Without base it refuses the review.
+// PreparePRCheckout replaces what agy reads by itself in a review's worktree (agyPRPath: instruction files and the
+// agyConfigDirs folders, at any depth and in any letter case) with base's, a commit of the default branch, before agy
+// starts: a PR's author must not instruct its reviewer (memory 823). It does not go by what the PR changes: every such
+// path in the worktree is removed (a link as a link, never followed) and base's regular files are written back; a
+// link in base is not (its target may be the PR's). Tracked paths are marked skip-worktree, so git shows no change; the
+// PR's versions are still in its commits. It refuses the review without base, or when one of base's paths would be
+// written through a link or a file the PR put in its way: nothing is written outside the worktree.
 func (Agy) PreparePRCheckout(ctx context.Context, repo, worktree, base string) error {
 	if base == "" {
 		return errors.New("poimo-agent cannot tell the default branch's commit, and Antigravity would read the pull request's own AGENTS.md and GEMINI.md as instructions: the review was not started")
 	}
-	out, err := exec.CommandContext(ctx, "git", "-C", worktree, "diff", "--name-only", "--no-renames", "-z", base, "HEAD").Output()
-	if err != nil {
-		return fmt.Errorf("listing what the pull request changes: %w", err)
+	refuse := func(err error) error {
+		return fmt.Errorf("setting the pull request's AGENTS.md, GEMINI.md and .agents folders back to the default branch's: %w; the review was not started", err)
 	}
-	for _, path := range strings.Split(string(out), "\x00") {
-		if path == "" || !agyPRPath(path) {
+	root, err := os.OpenRoot(worktree)
+	if err != nil {
+		return refuse(err)
+	}
+	defer root.Close()
+	// What base has, read before anything changes.
+	out, err := exec.CommandContext(ctx, "git", "-C", repo, "ls-tree", "-r", "-z", "--full-tree", base).Output()
+	if err != nil {
+		return refuse(fmt.Errorf("listing %s: %w", base, err))
+	}
+	type entry struct{ path, mode, blob string }
+	var want []entry
+	for _, line := range strings.Split(string(out), "\x00") {
+		meta, path, ok := strings.Cut(line, "\t")
+		fields := strings.Fields(meta)
+		if !ok || len(fields) != 3 || fields[1] != "blob" || !agyPRPath(path) {
 			continue
 		}
-		full := filepath.Join(worktree, filepath.FromSlash(path))
-		if _, err := os.Lstat(full); err != nil {
-			continue // the PR removes it
+		if fields[0] == "120000" {
+			continue // a link: its target may be the PR's
 		}
-		if err := os.Remove(full); err != nil {
+		want = append(want, entry{path, fields[0], fields[2]})
+	}
+	// Every path to write must go through real folders: a link or a file in the way is refused before any change.
+	for _, e := range want {
+		if err := agyRealParents(root, e.path); err != nil {
+			return refuse(err)
+		}
+	}
+	// Remove what agy would read. WalkDir follows no link, so each path found sits below real folders only.
+	var remove []string
+	err = filepath.WalkDir(worktree, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
 			return err
 		}
-		// fileAt's text ends with the newline git cat-file --batch puts after the blob.
-		if text := strings.TrimSuffix(fileAt(ctx, repo, base, path), "\n"); text != "" {
-			if err := os.WriteFile(full, []byte(text), 0o644); err != nil {
-				return err
+		rel, _ := filepath.Rel(worktree, path)
+		rel = filepath.ToSlash(rel)
+		switch {
+		case rel == ".":
+			return nil
+		case d.IsDir() && strings.EqualFold(d.Name(), ".git"):
+			return filepath.SkipDir
+		case agyPRPath(rel):
+			remove = append(remove, rel)
+			if d.IsDir() {
+				return filepath.SkipDir
 			}
 		}
-		if out, err := exec.CommandContext(ctx, "git", "-C", worktree, "update-index", "--skip-worktree", "--", path).CombinedOutput(); err != nil {
-			return fmt.Errorf("git update-index %s: %v: %s", path, err, bytes.TrimSpace(out))
+		return nil
+	})
+	if err != nil {
+		return refuse(err)
+	}
+	for _, rel := range remove {
+		if err := agyRemoveAll(root, rel); err != nil {
+			return refuse(err)
+		}
+	}
+	for _, e := range want {
+		if err := agyMkdirs(root, path.Dir(e.path)); err != nil {
+			return refuse(err)
+		}
+		blob, err := exec.CommandContext(ctx, "git", "-C", repo, "cat-file", "blob", e.blob).Output()
+		if err != nil {
+			return refuse(fmt.Errorf("reading %s at %s: %w", e.path, base, err))
+		}
+		perm := fs.FileMode(0o644)
+		if e.mode == "100755" {
+			perm = 0o755
+		}
+		f, err := root.OpenFile(filepath.FromSlash(e.path), os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+		if err != nil {
+			return refuse(err)
+		}
+		_, werr := f.Write(blob)
+		if err := errors.Join(werr, f.Close()); err != nil {
+			return refuse(err)
+		}
+	}
+	// git shows no change for the tracked ones.
+	out, err = exec.CommandContext(ctx, "git", "-C", worktree, "ls-files", "-z").Output()
+	if err != nil {
+		return refuse(fmt.Errorf("listing the worktree's files: %w", err))
+	}
+	var tracked []string
+	for _, p := range strings.Split(string(out), "\x00") {
+		if p != "" && agyPRPath(p) {
+			tracked = append(tracked, p)
+		}
+	}
+	if len(tracked) > 0 {
+		cmd := exec.CommandContext(ctx, "git", "-C", worktree, "update-index", "--skip-worktree", "-z", "--stdin")
+		cmd.Stdin = strings.NewReader(strings.Join(tracked, "\x00") + "\x00")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return refuse(fmt.Errorf("git update-index: %v: %s", err, bytes.TrimSpace(out)))
 		}
 	}
 	return nil
 }
 
-// agyPRPath says whether path (slash-separated, from the repo's root) is something agy reads by itself: an
-// instructions file, or anything in one of agyConfigDirs.
-func agyPRPath(path string) bool {
-	parts := strings.Split(path, "/")
-	if slices.Contains(agyInstructions, strings.ToLower(parts[len(parts)-1])) {
+// agyRealParents says whether every folder above rel (slash-separated) in root is a real folder or missing: neither a
+// link nor a file.
+func agyRealParents(root *os.Root, rel string) error {
+	dir := ""
+	for _, part := range strings.Split(path.Dir(rel), "/") {
+		if part == "." || part == "" {
+			continue
+		}
+		dir = path.Join(dir, part)
+		fi, err := root.Lstat(filepath.FromSlash(dir))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil
+		case err != nil:
+			return err
+		case fi.Mode()&fs.ModeSymlink != 0:
+			return fmt.Errorf("%s is a link in the pull request", dir)
+		case !fi.IsDir():
+			return fmt.Errorf("%s is not a folder in the pull request", dir)
+		}
+	}
+	return nil
+}
+
+// agyMkdirs makes the folders of dir (slash-separated) in root that are missing; agyRealParents checked the others.
+func agyMkdirs(root *os.Root, dir string) error {
+	cur := ""
+	for _, part := range strings.Split(dir, "/") {
+		if part == "." || part == "" {
+			continue
+		}
+		cur = path.Join(cur, part)
+		if err := root.Mkdir(filepath.FromSlash(cur), 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+// agyRemoveAll removes rel from root: a file or a link itself, or a folder with all it holds (links inside are removed,
+// never followed).
+func agyRemoveAll(root *os.Root, rel string) error {
+	name := filepath.FromSlash(rel)
+	fi, err := root.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if fi.IsDir() {
+		f, err := root.Open(name)
+		if err != nil {
+			return err
+		}
+		entries, err := f.ReadDir(-1)
+		f.Close()
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if err := agyRemoveAll(root, path.Join(rel, e.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return root.Remove(name)
+}
+
+// agyPRPath says whether p (slash-separated, from the repo's root) is something agy reads by itself: an instructions
+// file, or anything in one of agyConfigDirs. Names match in any letter case: on a case-insensitive volume .Agents is
+// .agents.
+func agyPRPath(p string) bool {
+	parts := strings.Split(p, "/")
+	if agyFoldIn(agyInstructions, parts[len(parts)-1]) {
 		return true
 	}
-	for _, p := range parts {
-		if slices.Contains(agyConfigDirs, p) {
+	for _, part := range parts {
+		if agyFoldIn(agyConfigDirs, part) {
 			return true
 		}
 	}
 	return false
+}
+
+// agyFoldIn says whether name is one of names, in any letter case.
+func agyFoldIn(names []string, name string) bool {
+	return slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, name) })
 }
 
 // Preflight checks, with env (which has no session token) and before agy starts: that the worktree carries no agy
@@ -395,13 +574,16 @@ func agyRepoConfigIn(root string) []string {
 		if d.IsDir() && d.Name() == ".git" {
 			return filepath.SkipDir
 		}
-		if !slices.Contains(agyConfigDirs, d.Name()) {
+		if !agyFoldIn(agyConfigDirs, d.Name()) {
 			return nil
 		}
-		for _, name := range agyRepoConfig {
-			if _, err := os.Lstat(filepath.Join(path, name)); err == nil {
-				rel, _ := filepath.Rel(root, filepath.Join(path, name))
-				found = append(found, filepath.ToSlash(rel))
+		if d.IsDir() {
+			entries, _ := os.ReadDir(path)
+			for _, e := range entries {
+				if agyFoldIn(agyRepoConfig, e.Name()) {
+					rel, _ := filepath.Rel(root, filepath.Join(path, e.Name()))
+					found = append(found, filepath.ToSlash(rel))
+				}
 			}
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
