@@ -41,10 +41,10 @@ func TestAnAgentInstalledWhileRunningIsReported(t *testing.T) {
 		return api.sent[len(api.sent)-1]
 	}
 	until(t, "a heartbeat", func() bool { return last().Version != "" })
-	if hb := last(); len(hb.Agents) != 0 || !slices.Equal(hb.SupportedAgents, []string{"claude", "codex", "grok"}) {
+	if hb := last(); len(hb.Agents) != 0 || !slices.Equal(hb.SupportedAgents, []string{"claude", "codex", "grok", "agy"}) {
 		t.Errorf("agents %+v, supported %v", hb.Agents, hb.SupportedAgents)
 	}
-	if b, _ := json.Marshal(last()); !strings.Contains(string(b), `"agent_purposes":{"grok":["code","research","reviewer"]}`) {
+	if b, _ := json.Marshal(last()); !strings.Contains(string(b), `"agent_purposes":{"agy":["code","research","reviewer"],"grok":["code","research","reviewer"]}`) {
 		t.Errorf("agent_purposes is not in the heartbeat: %s", b)
 	}
 	if err := os.WriteFile(filepath.Join(bin, "grok"), []byte("#!/bin/sh\necho 'grok 2.0.21 (x)'\n"), 0o755); err != nil {
@@ -56,7 +56,7 @@ func TestAnAgentInstalledWhileRunningIsReported(t *testing.T) {
 	})
 	until(t, "the state for status", func() bool {
 		st, _ := r.Profile.LoadState()
-		return st != nil && len(st.Agents) == 3 && st.Agents[2].Name == "grok" && st.Agents[2].Installed && st.Agents[2].Login == "failed" && !st.Agents[0].Installed
+		return st != nil && len(st.Agents) == 4 && st.Agents[2].Name == "grok" && st.Agents[2].Installed && st.Agents[2].Login == "failed" && !st.Agents[0].Installed
 	})
 	cancel()
 	if err := <-done; err != nil {

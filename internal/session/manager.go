@@ -855,7 +855,7 @@ func (m *Manager) run(ctx context.Context, s dispatch.Session, a Adapter, binary
 	usage, reason := obs.Usage, obs.MCPUnavailable
 	if end.stopped != "" {
 		reason = "stopped by poimo: " + end.stopped
-	} else if reason == "" {
+	} else if end.isolation || reason == "" {
 		reason = end.reason
 	}
 	var ns notStarted
@@ -890,7 +890,12 @@ func (m *Manager) run(ctx context.Context, s dispatch.Session, a Adapter, binary
 		// An agent that could not log in did no work: what it left is no review, and collie hears why it failed.
 		// A session collie stopped, or whose token died, no longer holds its task: what it wrote is not its review.
 		if end.dropReview {
-			if err := os.Remove(filepath.Join(dir, ReviewFile)); err == nil {
+			if end.isolation && exitCode == 0 {
+				exitCode = 1 // the CLI says all went well; the session reached more than poimo's tools
+			}
+			if err := os.Remove(filepath.Join(dir, ReviewFile)); err == nil && end.isolation {
+				m.logf("session %d: its review is not sent: the agent was not kept to poimo's tools", s.ID)
+			} else if err == nil {
 				m.logf("session %d: its review is not sent: collie no longer holds this session's task", s.ID)
 			}
 		} else if msg := authFailureOf(a, dir, obs, exitCode); msg != "" {
@@ -1087,9 +1092,25 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 				return fail(err)
 			}
 		}
+		var prBase string // the default branch's commit, for a review at a PR's head
+		if prCheckout {
+			_, noter := a.(promptNoter)
+			pp, preparer := a.(prCheckoutPreparer)
+			if noter || preparer {
+				prBase = m.defaultCommit(ctx, s)
+			}
+			if preparer {
+				if err := pp.PreparePRCheckout(ctx, s.Binding.Folder, worktree, prBase); err != nil {
+					return -1, Observed{}, ending{reason: err.Error()}, notStarted{err}
+				}
+				if err := updateMeta(dir, func(r *worktreeMeta) { r.PRBase = prBase }); err != nil {
+					return fail(fmt.Errorf("writing the session record: %w", err))
+				}
+			}
+		}
 		if n, ok := a.(promptNoter); ok && !repoless(s) {
 			if prCheckout {
-				note += "\n\n" + n.PRPromptNote(ctx, s.Binding.Folder, m.defaultCommit(ctx, s))
+				note += "\n\n" + n.PRPromptNote(ctx, s.Binding.Folder, prBase)
 			} else {
 				note += "\n\n" + n.PromptNote(worktree)
 			}
@@ -1108,6 +1129,12 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 			return fail(fmt.Errorf("writing the session record: %w", err))
 		}
 		agentSession, prompt, prCheckout = resume.AgentSession, resumePrompt, resume.PRHead != ""
+		// What the agent reads by itself is set back again: the previous run may have changed it.
+		if pp, ok := a.(prCheckoutPreparer); ok && prCheckout {
+			if err := pp.PreparePRCheckout(ctx, s.Binding.Folder, worktree, resume.PRBase); err != nil {
+				return -1, Observed{}, ending{reason: err.Error()}, notStarted{err}
+			}
+		}
 	}
 	name := fmt.Sprintf("collie %s #%d", s.Dispatch.Project, s.ID)
 	launch := Launch{
@@ -1140,6 +1167,18 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		return fail(err)
 	}
 	defer logFile.Close()
+	var tokenDone func() string // a tokenWriter's: removes the token it wrote, says what went wrong
+	if tw, ok := a.(tokenWriter); ok {
+		tokenDone, err = tw.WriteToken(launch, s.Accepted.SessionToken)
+		if err != nil {
+			return fail(err)
+		}
+		defer func() {
+			if tokenDone != nil {
+				tokenDone()
+			}
+		}()
+	}
 
 	cmd := exec.Command(binary, spec.Args...)
 	cmd.Dir = worktree
@@ -1517,6 +1556,18 @@ loop:
 		stopTree(left, m.killGrace())
 	}
 	watchedMu.Unlock()
+	// isolation: the agent may have reached more than poimo's tools. Its run is over for good: no review is sent, it
+	// is not suspended, nor retried, and that is why it ended.
+	isolation := false
+	if tokenDone != nil {
+		why := tokenDone()
+		tokenDone = nil
+		if why != "" {
+			m.logf("session %d: %s", s.ID, why)
+			m.block(s.Agent, binary, why)
+			ended, isolation = why, true
+		}
+	}
 	select {
 	case <-scanned:
 	case <-time.After(5 * time.Second): // a terminal some leftover still holds: stop reading it
@@ -1530,7 +1581,7 @@ loop:
 		<-checked
 		select {
 		case err := <-unsafe:
-			ended = err.Error()
+			ended, isolation = err.Error(), true
 			m.block(s.Agent, binary, ended)
 		default:
 		}
@@ -1540,7 +1591,7 @@ loop:
 	}
 	// A stop collie asked for wins over a shutdown that came at the same time: its task is gone, nothing to resume.
 	stopped := m.stopRequested(s.ID)
-	if agentResume && obs.NoTurn != "" && !shutdown && !tokenGone && stopped == "" && ctx.Err() == nil {
+	if agentResume && obs.NoTurn != "" && !shutdown && !tokenGone && !isolation && stopped == "" && ctx.Err() == nil {
 		why := resumeFailedError(agentSession, obs.NoTurn)
 		m.logf("session %d: %s; starting a fresh agent session instead", s.ID, why)
 		return exitCode(cmd, waitErr), obs, ending{retry: &coordinatorLaunch{ResumeError: why, Retry: true, ship: ship}}, nil
@@ -1549,7 +1600,7 @@ loop:
 		sendStarted() // it ended before its init event: collie still hears it started, before it finished
 	}
 	suspend := false
-	if shutdown && stopped == "" && !m.revokedNow() {
+	if shutdown && stopped == "" && !isolation && !m.revokedNow() {
 		r, err := readMeta(dir)
 		suspend = err == nil && r.resumable() && a.HasTranscript(r.AgentSession)
 	}
@@ -1560,7 +1611,7 @@ loop:
 	if ship.Close(end, m.transcriptFlush()) && end == transcript.Finished {
 		m.drainOutbox(ctx, s.ID) // collie could not take it all in time: it goes on, apart from the session
 	}
-	return exitCode(cmd, waitErr), obs, ending{suspend: suspend, stopped: stopped, dropReview: stopped != "" || tokenGone, reason: ended}, nil
+	return exitCode(cmd, waitErr), obs, ending{suspend: suspend, stopped: stopped, dropReview: stopped != "" || tokenGone || isolation, isolation: isolation, reason: ended}, nil
 }
 
 // processWait is how long a processChecker's processes get to show.
@@ -1621,7 +1672,9 @@ type ending struct {
 	suspend    bool
 	stopped    string
 	dropReview bool
-	reason     string
+	// isolation: the agent was not kept to poimo's tools (reason says how); it wins over any other reason.
+	isolation bool
+	reason    string
 	// retry is the fresh launch to run next, in the same collie session, after a coordinator's resume failed before
 	// its first turn.
 	retry *coordinatorLaunch

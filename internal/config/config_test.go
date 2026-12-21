@@ -163,7 +163,7 @@ func TestAgentsPinIsAStringOrAList(t *testing.T) {
 	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	body := `{"bindings": [{"runner_id": 1, "agents": {"code": "codex", "reviewer": ["claude", "codex", "claude"]}}]}`
+	body := `{"bindings": [{"runner_id": 1, "agents": {"code": "codex", "reviewer": ["claude", "codex", "claude"], "research": ["agy", "grok"]}}]}`
 	if err := os.WriteFile(p.SettingsPath(), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -172,11 +172,12 @@ func TestAgentsPinIsAStringOrAList(t *testing.T) {
 		t.Fatal(err)
 	}
 	agents := s.Bindings[0].Agents
-	if fmt.Sprint(agents["code"]) != "[codex]" || fmt.Sprint(agents["reviewer"]) != "[claude codex]" || agents["reviewer"].Primary() != "claude" {
+	if fmt.Sprint(agents["code"]) != "[codex]" || fmt.Sprint(agents["reviewer"]) != "[claude codex]" || agents["reviewer"].Primary() != "claude" ||
+		fmt.Sprint(agents["research"]) != "[agy grok]" {
 		t.Errorf("agents = %v", agents)
 	}
 	out, err := json.Marshal(agents)
-	if err != nil || string(out) != `{"code":"codex","reviewer":["claude","codex"]}` {
+	if err != nil || string(out) != `{"code":"codex","research":["agy","grok"],"reviewer":["claude","codex"]}` {
 		t.Errorf("marshal = %s, %v", out, err)
 	}
 	// An empty agent (a config from before lists) is an explicit override that allows none, kept apart from no pin.

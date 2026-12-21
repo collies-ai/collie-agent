@@ -16,7 +16,7 @@ import (
 
 // KnownAgents are the agent CLIs poimo-agent has an adapter for, by the name collie uses. The heartbeat sends them as
 // supported_agents, so collie can tell an agent that is not installed here from one this version does not know.
-var KnownAgents = []string{"claude", "codex", Grok}
+var KnownAgents = []string{"claude", "codex", Grok, Agy}
 
 // InstallCommand is how a person installs the agent's CLI.
 func InstallCommand(agent string) string {
@@ -27,14 +27,19 @@ func InstallCommand(agent string) string {
 		return "npm install -g @openai/codex"
 	case Grok:
 		return "curl -fsSL https://x.ai/cli/unified/install.sh | bash"
+	case Agy:
+		return "curl -fsSL https://antigravity.google/cli/install.sh | bash"
 	}
 	return ""
 }
 
 // LoginCommand is how a person signs the agent's CLI in.
 func LoginCommand(agent string) string {
-	if agent == "claude" {
+	switch agent {
+	case "claude":
 		return "claude auth login"
+	case Agy:
+		return AgyLoginCommand()
 	}
 	return agent + " login"
 }
@@ -48,6 +53,8 @@ func AgentLabel(agent string) string {
 		return "Codex"
 	case Grok:
 		return GrokLabel
+	case Agy:
+		return AgyLabel
 	}
 	return agent
 }

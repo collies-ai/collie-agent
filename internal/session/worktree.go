@@ -32,6 +32,9 @@ type worktreeMeta struct {
 	// nobody vetted yet, so the agent is launched without the repo's own agent configuration (Launch.PRCheckout), on a
 	// resume too.
 	PRHead string `json:"pr_head,omitempty"`
+	// PRBase is the default branch's commit a review's worktree was prepared against (prCheckoutPreparer), so a resume
+	// prepares it again against the same instructions.
+	PRBase string `json:"pr_base,omitempty"`
 
 	SessionID int64 `json:"session_id,omitempty"`
 	// Dispatch is the offer as collie sent it: dispatch id, runner, kind, purpose, reference, project and codebase.
