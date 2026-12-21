@@ -160,6 +160,51 @@ func TestMCPServerNameInSync(t *testing.T) {
 	}
 }
 
+// poimo goal G438: codex 0.172.0 asks before calling an MCP tool marked destructive (propose_plan, cancel_task...),
+// and with approval_policy never nobody can answer, so it refused the call and the coordinator's plan was never
+// saved. Every codex session (any purpose, new or resumed, a PR checkout too) pre-approves poimo's server as a whole,
+// while approval_policy stays never for everything else.
+func TestCodexPreApprovesPoimoToolsAndNeverAsks(t *testing.T) {
+	preApproval := "mcp_servers." + MCPServerName + `.default_tools_approval_mode="approve"`
+	hasConfig := func(args []string, value string) bool {
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == "-c" && args[i+1] == value {
+				return true
+			}
+		}
+		return false
+	}
+	for _, purpose := range []string{"code", "research", "qa-browser", "reviewer", "coordinator", "loop"} {
+		for _, mode := range []string{"auto", "full", "plan"} {
+			for _, variant := range []string{"new", "resume", "pr-checkout"} {
+				l := Launch{Prompt: "p", MCPURL: "https://x/mcp", PermissionMode: mode, Purpose: purpose,
+					TokenEnv: TokenEnv, SessionDir: t.TempDir(), Worktree: "/w", Repo: "/r"}
+				switch variant {
+				case "resume":
+					l.Resume, l.AgentSession = true, "019a0000-0000-7000-8000-000000000000"
+				case "pr-checkout":
+					l.PRCheckout = true
+				}
+				c, err := Codex{}.Command(l)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !hasConfig(c.Args, preApproval) {
+					t.Errorf("%s/%s/%s: poimo's MCP server is not pre-approved (-c %s): %q", purpose, mode, variant, preApproval, c.Args)
+				}
+				if !hasConfig(c.Args, `approval_policy="never"`) {
+					t.Errorf("%s/%s/%s: approval_policy is no longer never: %q", purpose, mode, variant, c.Args)
+				}
+				for _, a := range c.Args {
+					if strings.HasPrefix(a, "mcp_servers."+MCPServerName+".tools.") {
+						t.Errorf("%s/%s/%s: a per-tool approval instead of the server-wide one: %q", purpose, mode, variant, a)
+					}
+				}
+			}
+		}
+	}
+}
+
 // Claude Code's init event says how each MCP server came up. Only collie's server counts, and only a status that
 // says it will not come up (needs-auth, failed) makes the session unusable.
 func TestClaudeObserveMCPNeedsAuth(t *testing.T) {
