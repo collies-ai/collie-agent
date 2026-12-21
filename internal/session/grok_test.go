@@ -379,7 +379,7 @@ func TestStoppingGrokEndsItsWholeProcessTree(t *testing.T) {
 func TestGrokRunsCodeResearchAndReviewsOnly(t *testing.T) {
 	m, api, repo, out := grokEnv(t)
 	accepted := AgentPurposes()["grok"]
-	if !slices.Equal(accepted, []string{"code", "research", "reviewer"}) || len(AgentPurposes()) != 1 {
+	if !slices.Equal(accepted, []string{"code", "research", "reviewer"}) || len(AgentPurposes()) != 2 {
 		t.Errorf("agent_purposes %v", AgentPurposes())
 	}
 	for _, p := range append([]string{""}, accepted...) {

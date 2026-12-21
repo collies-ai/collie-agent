@@ -504,7 +504,7 @@ instead.
 dispatch (`agent`). poimo-agent runs that agent when this machine can run it (its CLI is installed) and the binding's
 `agents` pin allows it; otherwise it runs the binding's agent for the purpose, the one an older collie names in
 `agents`. A dispatch with no `agent` (from an older collie) runs the binding's agent, as before. A binding's `agents`
-pin takes one agent per purpose (`"code": "codex"`) or a list (`"code": ["codex", "claude"]`); an empty one (`"code": ""`) allows no agent, so the binding declines that purpose. The list is the agents
+pin takes one agent per purpose (`"code": "codex"`) or a list (`"code": ["codex", "claude"]`; the agents are `claude`, `codex`, `grok` and `agy`); an empty one (`"code": ""`) allows no agent, so the binding declines that purpose. The list is the agents
 this machine allows for that purpose, and its first one runs when collie names none, or names one the pin leaves out.
 A purpose with no pin runs whatever agent collie names. The heartbeat tells collie which pins narrow its list
 (`allowed_agents`), so it stops naming agents this machine would replace. The agent that actually started is sent back in the ack and in
@@ -669,7 +669,7 @@ the log says which agent needs a login and the command to run (`codex login`, `c
 poimo-agent runs as. collie then sends that machine none of that agent's work until it can log in again.
 
 poimo-agent re-checks each agent's login with the CLI's own status command, which makes no model call and spends no
-tokens (`claude auth status`, `codex login status`, `grok whoami --format json`, 20-second timeout): every 3 minutes while the agent is failed,
+tokens (`claude auth status`, `codex login status`, `grok whoami --format json`, `agy login --status`, 20-second timeout): every 3 minutes while the agent is failed,
 every 30 minutes otherwise, apart from the heartbeat, so a hung CLI never holds it. A check that fails marks the
 agent failed with no session run. The heartbeat's `agent_auth` reports the result. Neither check alone proves a failed
 login works again, so:
@@ -683,6 +683,9 @@ login works again, so:
 - **grok** is signed in only when `grok whoami --format json` answers `"isAuthenticated": true`. It exits 0 signed out
   too, so anything else, an answer poimo-agent cannot read or none in time included, is not signed in. A session that
   ends with "Not signed in" marks it failed as well (`grok login`).
+- **agy** is signed in when `agy login --status` exits 0. A session checks it again with its own home before agy starts
+  (a signed-out agy would wait a minute for a sign-in code), and one that ends with "authentication failed" marks it
+  failed as well (`agy login`, or `agy login --no-browser` over SSH).
 
 `poimo-agent status` lists each agent as ready, not installed or not signed in, with the command that fixes it.
 
@@ -757,6 +760,71 @@ a resume checks the folder again. Grok Build 2.0.21 did not load a `poimo_agent`
 
 Grok's shell loads your shell profile. The `gh` it finds there must act as the same GitHub login as the one in
 poimo-agent's `PATH`, which the session reports to collie: collie takes a verdict only from that login.
+
+### Antigravity sessions
+
+poimo-agent runs Antigravity's CLI, `agy`, for code, research and review work: the agent `agy` in a use's settings,
+"Antigravity" in poimo. Offers for any other purpose (the coordinator, loops, ops, qa-browser) are declined with the
+reason, and so is a use in `plan` mode, where agy runs no tool, not even poimo's.
+
+**Install and sign in** as the user poimo-agent runs as:
+
+```sh
+curl -fsSL https://antigravity.google/cli/install.sh | bash   # installs ~/.local/bin/agy
+agy login                # agy login --no-browser over SSH or on a machine without a display
+agy login --status       # exit 0: signed in
+```
+
+`poimo-agent status` shows agy as ready, not installed or not signed in. agy keeps the login in the system keychain or,
+when you signed in over SSH, in a file (`~/.gemini/antigravity-cli/antigravity-oauth-token-unified`), which agy reads only
+when it believes it runs over SSH: poimo-agent then starts it with `SSH_CONNECTION` set.
+
+agy keeps its settings, MCP servers, plugins and skills in `~/.gemini` and has no variable to move it, and a repo can
+bring MCP servers, plugins and hooks in `.agents/` (or `.agent/`, `_agents/`, `_agent/`), which agy loads with no trust
+prompt. A session on poimo's work gets none of them. On every start and every resume:
+
+- it runs with a `HOME` of its own in the session's directory (`<profile dir>/sessions/<id>/agy`), removed with it. It
+  links every entry of your home but `.gemini` and the `.agents` folders, so git, gh and your tools find their
+  configuration, and has a `.gemini` of its own with a copy of your agy login and an `mcp_config.json` that holds only
+  `poimo_agent`;
+- agy expands no variable in an MCP server's headers, so that `mcp_config.json` holds the session token itself: written
+  (0600, in the session's 0700 directory) right before agy starts and removed when it ends;
+- it runs with `--no-server`, so no shared agy server outlives it, and a stop ends its whole process tree;
+- **a repo that carries agy configuration of its own is refused**: a `mcp_config.json`, `hooks.json` or `plugins/` in
+  one of those folders, at any depth and in any letter case (`.Agents` is `.agents` on macOS), ends the session as failed with that reason before any process has the token.
+  Skills, rules and workflows there are the repo's instructions, as its `AGENTS.md` and `GEMINI.md` are, and agy reads
+  them by itself;
+- once agy ended, the MCP servers it loaded are checked (`.gemini/antigravity-cli/mcp/` in its home): any but
+  `poimo_agent` fails the session and the machine declines agy work with the reason, which `poimo-agent status` shows,
+  until agy is updated, an hour passes or poimo-agent restarts.
+
+**What a session can reach:** what you can from a shell, through agy's built-in tools: shell commands, files, the web,
+the browser, subagents. As with the other agents, a command it runs can read your files and the session's environment,
+token included. **What it cannot reach through agy:** your own MCP servers, plugins, skills and hooks, and the repo's.
+
+Permission modes:
+
+| Mode | An agy session |
+|---|---|
+| `auto` | agy's own `--mode auto`, which runs shell commands in its sandbox, plus a `--settings` allow list with only poimo's tools, reading their descriptions in the session's `HOME`, reading the worktree's `.git` file and, in a review, writing the review file; whatever else agy's auto mode would ask about is refused, another server's tools included, and a refused tool ends the run as failed. On Linux it needs unprivileged user namespaces: where they are restricted (Ubuntu's AppArmor default, `kernel.apparmor_restrict_unprivileged_userns=1`) an `auto` use is declined with that reason. On macOS the sandbox cannot read your home folder (git's and gh's configuration), so committing with your identity, pushing and `gh` may fail: use `full` there for work that opens pull requests or posts reviews. |
+| `full` | `--dangerously-skip-permissions`: nothing is refused, and agy is not confined. |
+| `plan` | Declined. |
+
+agy exits 0 with a successful result even when it refused a tool it needed or never reached poimo, so a run counts as
+finished only with a final `result` event that succeeded, refused nothing, and at least one call to poimo's MCP server
+that worked. A result error that reads as a quota (`RESOURCE_EXHAUSTED`, `429`, "exhausted your capacity"…) is reported
+as agy's usage limit, with no reset time. Its live transcript is streamed from `agent.log` (see **Transcripts**); no
+token usage is sent for agy. agy runs on its default model.
+
+**Code reviews** start at the pull request's head or not at all, as Grok's, and the verdict is checked against the whole
+review shape before it goes to collie. agy reads `AGENTS.md`, `AGENT.md` and `GEMINI.md` (and the `.agents` folders)
+by itself, so before agy starts, and again on a resume, every one of them in the worktree, at any depth and in any letter
+case, is replaced with the default branch's, whatever the pull request changed: a link is removed without being
+followed, a link in the default branch is not written back (its target may be the pull request's), one the pull request
+deleted comes back (as an untracked file), and the tracked ones are marked skip-worktree, so git shows no change. agy is
+told the pull request's versions are in its diff. A review is not started without the default branch's commit, or when
+the pull request puts a link or a file where one of those paths needs a folder: nothing is written outside the
+worktree. A run whose MCP server check fails sends no verdict, is not suspended and fails.
 
 ### Agent usage limits
 
@@ -853,8 +921,8 @@ poimo-agent talks to collie over HTTPS:
   `{machine_id, machine_token}`. It waits `interval` seconds between polls and 5 more after every `slow_down`.
 - `POST /machine/v1/heartbeat` with `Authorization: Bearer <machine_token>` and
   `{version, os, max_concurrency, agents, supported_agents, agent_purposes, running, busy_sessions, agent_auth, agent_limits, roots_count, self_update: {supported, reason}, capabilities: {dispatch_agent}, allowed_agents, agent_usage, agent_accounts}` every 30 seconds (backing off up to 5 minutes on
-  errors). `supported_agents` (always sent, `["claude","codex","grok"]`) lists the agents this version can run: one in it
-  and not in `agents` is not installed here. `agent_purposes` (always sent, `{"grok": ["code", "research", "reviewer"]}`)
+  errors). `supported_agents` (always sent, `["claude","codex","grok","agy"]`) lists the agents this version can run: one in it
+  and not in `agents` is not installed here. `agent_purposes` (always sent, `{"agy": ["code", "research", "reviewer"], "grok": ["code", "research", "reviewer"]}`)
   lists the purposes of each agent this version does not run for all of them, by the same rule that declines an offer. `busy_sessions` (`[{session_id, since}]`, always sent, `[]` for none) lists the running sessions whose agent
   stopped its turn while a background command it started still runs, since when poimo-agent first saw it; a session
   leaves it when the command ends, when it reaches the 2-hour busy cap or when it ends. `agent_auth`
