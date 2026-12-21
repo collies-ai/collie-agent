@@ -791,7 +791,7 @@ prompt. A session on poimo's work gets none of them. On every start and every re
   (0600, in the session's 0700 directory) right before agy starts and removed when it ends;
 - it runs with `--no-server`, so no shared agy server outlives it, and a stop ends its whole process tree;
 - **a repo that carries agy configuration of its own is refused**: a `mcp_config.json`, `hooks.json` or `plugins/` in
-  one of those folders, at any depth, ends the session as failed with that reason before any process has the token.
+  one of those folders, at any depth and in any letter case (`.Agents` is `.agents` on macOS), ends the session as failed with that reason before any process has the token.
   Skills, rules and workflows there are the repo's instructions, as its `AGENTS.md` and `GEMINI.md` are, and agy reads
   them by itself;
 - once agy ended, the MCP servers it loaded are checked (`.gemini/antigravity-cli/mcp/` in its home): any but
@@ -806,7 +806,7 @@ Permission modes:
 
 | Mode | An agy session |
 |---|---|
-| `auto` | `--settings` with an allow list: shell commands, reading and writing files (the review file is outside the worktree), reading web pages and poimo's tools run without asking; anything else, another server's tools included, is refused, and a refused tool ends the run. agy's own `--mode auto` is not used: it needs user namespaces, which Ubuntu's AppArmor refuses. On macOS agy runs shell commands in its sandbox, which cannot read your home folder (git's and gh's configuration) unless agy runs the command outside it. |
+| `auto` | agy's own `--mode auto`, which runs shell commands in its sandbox, plus a `--settings` allow list with only poimo's tools, reading their descriptions in the session's `HOME`, reading the worktree's `.git` file and, in a review, writing the review file; whatever else agy's auto mode would ask about is refused, another server's tools included, and a refused tool ends the run as failed. On Linux it needs unprivileged user namespaces: where they are restricted (Ubuntu's AppArmor default, `kernel.apparmor_restrict_unprivileged_userns=1`) an `auto` use is declined with that reason. On macOS the sandbox cannot read your home folder (git's and gh's configuration), so committing with your identity, pushing and `gh` may fail: use `full` there for work that opens pull requests or posts reviews. |
 | `full` | `--dangerously-skip-permissions`: nothing is refused, and agy is not confined. |
 | `plan` | Declined. |
 
@@ -817,10 +817,14 @@ as agy's usage limit, with no reset time. Its live transcript is streamed from `
 token usage is sent for agy. agy runs on its default model.
 
 **Code reviews** start at the pull request's head or not at all, as Grok's, and the verdict is checked against the whole
-review shape before it goes to collie. agy reads `AGENTS.md` and `GEMINI.md` (and the `.agents` folders) by itself, so
-the ones the pull request changes are set back to the default branch's in the worktree before agy starts (marked
-skip-worktree, so git shows no change), and agy is told the pull request's versions are in its diff. A review without
-the default branch's commit is not started.
+review shape before it goes to collie. agy reads `AGENTS.md`, `AGENT.md` and `GEMINI.md` (and the `.agents` folders)
+by itself, so before agy starts, and again on a resume, every one of them in the worktree, at any depth and in any letter
+case, is replaced with the default branch's, whatever the pull request changed: a link is removed without being
+followed, a link in the default branch is not written back (its target may be the pull request's), one the pull request
+deleted comes back (as an untracked file), and the tracked ones are marked skip-worktree, so git shows no change. agy is
+told the pull request's versions are in its diff. A review is not started without the default branch's commit, or when
+the pull request puts a link or a file where one of those paths needs a folder: nothing is written outside the
+worktree. A run whose MCP server check fails sends no verdict, is not suspended and fails.
 
 ### Agent usage limits
 
