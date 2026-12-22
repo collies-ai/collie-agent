@@ -1866,6 +1866,8 @@ type busyWatch struct {
 	busy   bool      // a background command ran at the last poll
 	ended  time.Time // when the last one was seen gone: the idle timeout runs from then
 	capped bool      // the session is ended at the busy cap
+	// unknown are the pids already logged as git fsmonitor daemons that are not the helper withoutHelper knows.
+	unknown map[int]bool
 }
 
 // hooksRan reports whether the agent's hooks ever touched its idle files.
@@ -1908,9 +1910,10 @@ func (w *busyWatch) working(m *Manager, id int64) {
 
 // since is the idle check of an agent whose turn stopped at stopped: kept alive while a background command of its own
 // runs (up to BusyCap after stopped), idle once the idle timeout passed since stopped or since that command was seen
-// gone, whichever is later.
+// gone, whichever is later. Claude Code's own git helper is not such a command (withoutHelper).
 func (w *busyWatch) since(ctx context.Context, m *Manager, id int64, stopped time.Time, agent int) bool {
-	if bg := backgroundOf(processTable(ctx), agent); len(bg) > 0 {
+	if bg := withoutHelper(withCommandLines(ctx, backgroundOf(processTable(ctx), agent)), agent); len(bg) > 0 {
+		w.logUnknownHelper(m, id, bg)
 		if time.Since(stopped) >= m.busyCap() {
 			w.capped = true
 			return true
@@ -1934,6 +1937,26 @@ func (w *busyWatch) since(ctx context.Context, m *Manager, id int64, stopped tim
 		from = w.ended
 	}
 	return time.Since(from) >= m.idleTimeout()
+}
+
+// logUnknownHelper says, once per process, that a counted process mentions git's fsmonitor daemon without being the
+// helper withoutHelper knows: a Claude Code update may have changed it, and stopped sessions then stay open up to
+// BusyCap. Only pids: a command line may hold secrets.
+func (w *busyWatch) logUnknownHelper(m *Manager, id int64, bg []proc) {
+	var pids []int
+	for _, p := range bg {
+		if strings.Contains(p.command, fsmonitorDaemon) && !w.unknown[p.pid] {
+			if w.unknown == nil {
+				w.unknown = map[int]bool{}
+			}
+			w.unknown[p.pid] = true
+			pids = append(pids, p.pid)
+		}
+	}
+	if len(pids) > 0 {
+		m.logf("session %d: a process mentions git's %s but is not the helper poimo-agent knows from Claude Code (pid %v); it counts as the agent's command. If the agent did not start it, a Claude Code update may have changed its helper",
+			id, fsmonitorDaemon, pids)
+	}
 }
 
 func latest(a, b time.Time) time.Time {

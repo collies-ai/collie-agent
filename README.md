@@ -356,8 +356,14 @@ instead.
     A session whose agent stopped its turn while a background command it started still runs (a Bash
     `run_in_background`: a test run, a model check, a `sleep` it waits on) is busy, not idle: poimo-agent sees the
     agent's descendant processes that left its process group (Claude Code runs a background command in a session of
-    its own; its foreground tools and stdio MCP servers stay in its group), logs that it keeps the session alive,
-    and lists it in the heartbeat's `busy_sessions` so collie keeps the lease of the task it holds. Once the command
+    its own; its stdio MCP servers stay in its group), logs that it keeps the session alive,
+    and lists it in the heartbeat's `busy_sessions` so collie keeps the lease of the task it holds. Claude Code's own
+    git helper does not count: on macOS it keeps `git … fsmonitor--daemon run` going, under a shell in a process group
+    of its own, to watch the repo's files. poimo-agent leaves it out only when the shell's script is exactly the one it
+    knows (Claude Code 2.1.352 to 2.1.355) and Claude Code itself started it; anything else counts as the agent's
+    command. If a Claude Code update changes the helper, stopped sessions stay open for up to the busy cap again, and
+    the log says that a process mentions git's `fsmonitor--daemon` but is not the helper poimo-agent knows (with its
+    pid, never its command line). The helper ends with its session like any other process. Once the command
     exits, the 15 minutes start again from then. A command that never ends (`bin/dev`, `tail -f`) does not hold the
     session forever: once the agent's turn has been stopped for 2 hours (the busy cap, counted from its last turn
     activity, not from when the command started), the session is ended anyway, its whole process tree is killed and
@@ -570,6 +576,17 @@ POIMO_TEST_REAL_CODEX=1 go test ./internal/session -run TestRealCodex -v
 which starts a coordinator session as poimo-agent builds it against a local stand-in for poimo's MCP server and
 passes only when its destructive `propose_plan` call reaches that server (`POIMO_TEST_CODEX_OUT` keeps codex's
 output in a folder).
+
+`POIMO_TEST_REAL_CLAUDE=1` runs an interactive Claude Code session as poimo-agent does, in a temporary repo, to check
+that its own git helper does not keep a stopped session open and that a background command does:
+
+```sh
+POIMO_TEST_REAL_CLAUDE=1 go test ./internal/session -run TestRealClaude -v
+```
+
+Run it on a Mac, and again when the log says the helper is not the one poimo-agent knows. It takes about 90 seconds. A
+test is skipped, never passed, when Claude Code starts no helper (Linux). Claude Code keeps the transcripts and the
+trust of the temporary folders in your own config folder.
 
 Layout: `cmd/poimo-agent` (entry point) and `internal/`: `cli` (commands), `pairing` (device flow), `config`
 (profiles, credentials, settings, state), `machine` (the `/machine/v1` API client), `discovery` (agent CLIs, repo
@@ -962,7 +979,7 @@ poimo-agent talks to collie over HTTPS:
   errors). `supported_agents` (always sent, `["claude","codex","grok","agy"]`) lists the agents this version can run: one in it
   and not in `agents` is not installed here. `agent_purposes` (always sent, `{"agy": ["code", "research", "reviewer"], "grok": ["code", "research", "reviewer"]}`)
   lists the purposes of each agent this version does not run for all of them, by the same rule that declines an offer. `busy_sessions` (`[{session_id, since}]`, always sent, `[]` for none) lists the running sessions whose agent
-  stopped its turn while a background command it started still runs, since when poimo-agent first saw it; a session
+  stopped its turn while a background command it started still runs (Claude Code's own git helper is not one), since when poimo-agent first saw it; a session
   leaves it when the command ends, when it reaches the 2-hour busy cap or when it ends. `agent_auth`
   (`[{agent, status: "ok"|"failed", message, at}]`, left out until an agent's login is known) is each agent CLI's
   login as poimo-agent last saw it (see **Agent logins**); `at` is when, for failed the latest sign of the failure.

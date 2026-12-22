@@ -214,9 +214,11 @@ func descendantsOf(table []proc, root int) []proc {
 	return out
 }
 
-// backgroundOf returns the agent's descendants that left its process group: the background commands it started.
-// Claude Code runs a run_in_background Bash in a session of its own (setsid), while what it runs in the foreground and
-// its stdio MCP servers stay in its group. A command that daemonizes (double fork, reparented to init) is not seen.
+// backgroundOf returns the agent's descendants that left its process group: the background commands it started, and
+// Claude Code's own helper (withoutHelper). Claude Code runs a run_in_background Bash in a session of its own (setsid),
+// while its stdio MCP servers stay in its group. A foreground Bash may have a group of its own too (Claude Code 2.1.355
+// on Linux), so the list only tells background commands once the agent's turn has stopped. A command that daemonizes
+// (double fork, reparented to init) is not seen.
 func backgroundOf(table []proc, agent int) []proc {
 	var out []proc
 	for _, p := range descendantsOf(table, agent) {
@@ -225,6 +227,56 @@ func backgroundOf(table []proc, agent int) []proc {
 		}
 	}
 	return out
+}
+
+// claudeWatcher is how the command line of Claude Code's git helper starts, byte for byte (2.1.352 to 2.1.355): the
+// shell it runs `git ... fsmonitor--daemon run` under on macOS, to watch the repo's files, up to the shell's $0. The
+// shell forks a second one, with the same command line, that ends the group once Claude Code closes its pipe.
+const claudeWatcher = `/bin/sh -c exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) & stopper=$!; wait $watcher; kill $stopper sh `
+
+// fsmonitorDaemon is git's command for that daemon.
+const fsmonitorDaemon = "fsmonitor--daemon"
+
+// withoutHelper leaves Claude Code's git helper out of bg, the agent's background processes with their command lines:
+// Claude Code runs it by itself, so it is no work the agent waits for. The match is exact on purpose, since a command
+// taken for the helper would have its session ended while it works: the known shell, a direct child of the agent that
+// leads its group, and its childless children in that group that are the same shell or the git it was given. Anything
+// else stays, a command line that is empty or cut short included.
+func withoutHelper(bg []proc, agent int) []proc {
+	children := map[int][]proc{}
+	for _, p := range bg {
+		children[p.ppid] = append(children[p.ppid], p)
+	}
+	helper := map[int]bool{}
+	for _, sh := range children[agent] {
+		given, ok := strings.CutPrefix(sh.command, claudeWatcher)
+		args, isDaemon := daemonArgs(given)
+		if !ok || !isDaemon || sh.pgid != sh.pid {
+			continue
+		}
+		helper[sh.pid] = true
+		for _, c := range children[sh.pid] {
+			// git may show another path than it was given: macOS's /usr/bin/git starts the one of the developer tools.
+			cArgs, isGit := daemonArgs(c.command)
+			if c.pgid == sh.pid && len(children[c.pid]) == 0 && (c.command == sh.command || isGit && cArgs == args) {
+				helper[c.pid] = true
+			}
+		}
+	}
+	var out []proc
+	for _, p := range bg {
+		if !helper[p.pid] {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// daemonArgs returns the arguments of a command line that is git (at a path without spaces) running its fsmonitor
+// daemon in the foreground, and whether it is one.
+func daemonArgs(command string) (string, bool) {
+	bin, args, _ := strings.Cut(command, " ")
+	return args, filepath.Base(bin) == "git" && strings.HasSuffix(" "+args, " "+fsmonitorDaemon+" run")
 }
 
 // stopTree ends the processes of a tree collected before the agent was stopped (they reparent once it dies): SIGTERM
