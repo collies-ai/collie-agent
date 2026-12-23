@@ -149,7 +149,7 @@ func gitOutput(ctx context.Context, repo string, args ...string) ([]byte, error)
 }
 
 // repoSetupOn says whether this machine's owner turned the setup on for the clone, by the GitHub repo its own origin
-// names: never by the name poimo sends.
+// is fetched from: never by the name poimo sends.
 func (m *Manager) repoSetupOn(ctx context.Context, repo string) bool {
 	if m.RepoSetup.All {
 		return true
@@ -157,8 +157,9 @@ func (m *Manager) repoSetupOn(ctx context.Context, repo string) bool {
 	if len(m.RepoSetup.Repos) == 0 {
 		return false
 	}
-	url, err := git(ctx, repo, "config", "--get", "remote.origin.url")
-	return err == nil && m.RepoSetup.For(discovery.GitHubRepo(url))
+	// The URL git fetches from: the first one when origin has several, with any insteadOf applied.
+	url, err := gitOutput(ctx, repo, "remote", "get-url", "origin")
+	return err == nil && m.RepoSetup.For(discovery.GitHubRepo(strings.TrimSpace(string(url))))
 }
 
 // repoSetup runs the setup command the repo has in RepoSetupFile at commit, where the session's worktree was created,

@@ -211,29 +211,47 @@ func TestTheRepoSetupRunsForThePurposesItLists(t *testing.T) {
 	}
 }
 
-// A list turns it on by the GitHub repo the clone's own origin names, never by what poimo sends.
+// A list turns it on by the GitHub repo git fetches the clone's origin from, never by what poimo sends, nor by another
+// URL the clone's config has.
 func TestTheRepoSetupIsTurnedOnByTheClonesOrigin(t *testing.T) {
+	const listed, fork = "git@github.com:Collies-AI/collie-agent.git", "git@github.com:someone/collie-agent.git"
 	for name, c := range map[string]struct {
-		url  string
-		list []string
-		want bool
+		urls    []string    // remote.origin.url, in order
+		instead [][2]string // url.<0>.insteadOf <1>
+		want    bool
 	}{
-		"listed":       {"https://github.com/Collies-AI/collie-agent.git", []string{"x/y", prRepo}, true},
-		"not listed":   {"https://github.com/someone/else.git", []string{prRepo}, false},
-		"another host": {"https://git.example.com/" + prRepo + ".git", []string{prRepo}, false},
+		"listed":                           {[]string{listed}, nil, true},
+		"not listed":                       {[]string{fork}, nil, false},
+		"another host":                     {[]string{"git@git.example.com:" + prRepo + ".git"}, nil, false},
+		"only the second URL is listed":    {[]string{fork, listed}, nil, false},
+		"only the first URL is listed":     {[]string{listed, fork}, nil, true},
+		"listed, over ssh by insteadOf":    {[]string{"https://github.com/" + prRepo}, [][2]string{{"git@github.com:", "https://github.com/"}}, true},
+		"listed, but fetched from another": {[]string{listed}, [][2]string{{fork, listed}}, false},
 	} {
-		m, _, repo, _ := env(t)
-		m.RepoSetup = config.RepoSetup{Repos: c.list}
-		ran := setupRepo(t, repo, "")
-		local := gitRun(t, repo, "remote", "get-url", "origin")
-		gitRun(t, repo, "remote", "set-url", "origin", c.url)
-		gitRun(t, repo, "config", "url."+local+".insteadOf", c.url)
-		s := session(75, "codex", repo, "auto")
-		s.Binding.RepoFullName = prRepo // what poimo says
-		run(t, m, s)
-		if exists(ran) != c.want {
-			t.Errorf("%s: ran = %v, want %v", name, exists(ran), c.want)
-		}
+		t.Run(name, func(t *testing.T) {
+			m, _, repo, _ := env(t)
+			m.RepoSetup = config.RepoSetup{Repos: []string{"x/y", prRepo}}
+			ran := setupRepo(t, repo, "")
+			// Whatever the host, git gets the test's own origin: nothing leaves the machine.
+			ssh := filepath.Join(t.TempDir(), "ssh")
+			if err := os.WriteFile(ssh, []byte("#!/bin/sh\nexec git upload-pack '"+gitRun(t, repo, "remote", "get-url", "origin")+"'\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("GIT_SSH_COMMAND", ssh)
+			gitRun(t, repo, "config", "--unset-all", "remote.origin.url")
+			for _, u := range c.urls {
+				gitRun(t, repo, "config", "--add", "remote.origin.url", u)
+			}
+			for _, r := range c.instead {
+				gitRun(t, repo, "config", "url."+r[0]+".insteadOf", r[1])
+			}
+			s := session(75, "codex", repo, "auto")
+			s.Binding.RepoFullName = prRepo // what poimo says
+			run(t, m, s)
+			if exists(ran) != c.want {
+				t.Errorf("ran = %v, want %v", exists(ran), c.want)
+			}
+		})
 	}
 }
 

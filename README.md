@@ -551,7 +551,7 @@ repo says how in `.poimo/agent.json`, on its default branch:
 - any other key is ignored: the file cannot change what an agent may do.
 
 The command is the repo's code and runs as your user, outside the agent's sandbox: it can read what you can. So it is off
-until you turn it on in this machine's `config.json`, for the GitHub repos you name (as each clone's `origin` does) or,
+until you turn it on in this machine's `config.json`, for the GitHub repos you name (the one git fetches each clone's `origin` from) or,
 with `true`, for all of them. While it is off, a session of a repo that has the file starts without it, and the log says so:
 
 ```json
