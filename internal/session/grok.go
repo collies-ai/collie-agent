@@ -40,6 +40,35 @@ type Grok struct {
 	Sessions string
 }
 
+// grokRefusals are the errors Grok gives a command it refused to run because nobody could approve it, whole; one that
+// ends in … is the start of an error whose end varies. Grok has no field for a refusal: a command that could not start
+// has its error in the same one (spawnError). A session goes on only after an error that is here; any other ends it, and
+// poimo-agent's log has the text, to be added here.
+var grokRefusals = []string{
+	"No one can approve this action in a non-interactive session, so it was not run. Do not retry it.", // session 6839 and T4925's probe, Grok 2.0.25
+	"No user is available to approve this command in this non-interactive session, and it could not be checked against the permission rules, so it was not run. Continue with your best judgment: name the files explicitly and avoid command substitution, `eval`, and inline scripts.", // program, Grok 2.0.25
+	"The user rejected this action; stop and ask before continuing.", // program, Grok 2.0.25
+	"User rejected the execution",                                    // program, Grok 2.0.25
+	"The approval prompt failed before the user answered; do not retry this action without asking the user first.", // program, Grok 2.0.25
+	"The user dismissed the approval prompt; do not retry this action without asking the user first.",              // program, Grok 2.0.25
+	"denied by permission policy",                     // program, Grok 2.0.25
+	"denied by prompt policy (tool not pre-approved)", // program, Grok 2.0.25
+	"Denied by permission policy: …",                  // program, Grok 2.0.25: then the rule or the reason
+	"Auto mode blocked this action…",                  // program and its user guide (22-permissions-and-safety.md), Grok 2.0.25: then the reviewer's reason
+	"Auto mode could not review this action:…",        // program, Grok 2.0.25: then why
+}
+
+// grokRefused reports whether a command's spawnError is a refusal (grokRefusals).
+func grokRefused(text string) bool {
+	text = strings.TrimSpace(text)
+	return slices.ContainsFunc(grokRefusals, func(known string) bool {
+		if start, ok := strings.CutSuffix(known, "…"); ok {
+			return strings.HasPrefix(text, start)
+		}
+		return text == known
+	})
+}
+
 const (
 	// grokHomeDir and grokPromptFile are the session's GROK_HOME and its prompt, in the session dir.
 	grokHomeDir    = "grok"
@@ -494,7 +523,7 @@ type grokEvent struct {
 var grokNotSignedIn = regexp.MustCompile(`^(Error: )?Not signed in\b`)
 
 // Observe reads Grok's stream-json events: that a turn started, a call to poimo's server that worked, and the final
-// result; and what it prints instead when it cannot start. Its usage is not read: collie takes none for Grok.
+// result; a command it did not run (NotRun); and what it prints instead when it cannot start. Its usage is not read: collie takes none for Grok.
 func (Grok) Observe(line string, o *Observed) {
 	line = strings.TrimSpace(line)
 	if !strings.HasPrefix(line, "{") {
@@ -509,7 +538,7 @@ func (Grok) Observe(line string, o *Observed) {
 		return
 	}
 	if strings.Contains(line, `"type":"thinking"`) { // one per token
-		o.Working = true
+		o.Working, o.NotRun = true, nil
 		return
 	}
 	var e grokEvent
@@ -519,12 +548,24 @@ func (Grok) Observe(line string, o *Observed) {
 	switch e.Type {
 	case "system":
 		o.Initialized = o.Initialized || e.Subtype == "init"
-	case "assistant":
-		o.Working = true
+	case "thinking", "assistant":
+		o.Working, o.NotRun = true, nil
 	case "tool_call":
-		o.Working = true
+		o.Working, o.NotRun = true, nil
 		if e.Subtype != "completed" {
 			return
+		}
+		var shell struct {
+			Result struct {
+				SpawnError *struct {
+					Command string `json:"command"`
+					Error   string `json:"error"`
+				} `json:"spawnError"`
+			} `json:"result"`
+		}
+		if json.Unmarshal(e.ToolCall["shellToolCall"], &shell) == nil && shell.Result.SpawnError != nil {
+			se := shell.Result.SpawnError
+			o.NotRun = &notRun{command: se.Command, refused: grokRefused(se.Error), err: se.Error}
 		}
 		for _, raw := range e.ToolCall {
 			var call struct {
@@ -557,13 +598,23 @@ func firstWords(s string) string {
 	return s
 }
 
+// EndedRefused: Grok ends its turn at a command nobody could approve, with exit code 0 and no result.
+func (Grok) EndedRefused(o Observed, exitCode int) bool {
+	return exitCode == 0 && !o.Result && o.ErrorLine == "" && o.NotRun != nil && o.NotRun.refused
+}
+
 // EndProblem says why a session that ended by itself did not do its job, or "": Grok exits 0, with a successful
 // result, also when it never reached poimo's MCP server.
 func (Grok) EndProblem(o Observed, exitCode int) string {
 	why := ""
 	switch {
+	case (Grok{}).EndedRefused(o, exitCode):
+		why = "Grok stopped at a command it refused to run, since nobody can approve it in this session: " + o.NotRun.name()
 	case !o.Result:
 		why = fmt.Sprintf("Grok ended without a result (exit code %d)", exitCode)
+		if o.NotRun != nil {
+			why += ", right after a command that did not run: " + o.NotRun.name()
+		}
 	case o.ResultError != "":
 		why = "Grok ended with an error: " + o.ResultError
 	case exitCode != 0:

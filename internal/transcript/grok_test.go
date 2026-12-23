@@ -65,6 +65,7 @@ func TestGrokAdapterReadsResults(t *testing.T) {
 	}{
 		{"a read", call("1", "readToolCall", `{"success":{"content":"hello\n","totalLines":1}}`), "hello\n", false},
 		{"a command that worked", call("2", "shellToolCall", `{"success":{"command":"ls","exitCode":0,"stdout":"a\n","stderr":""}}`), "a\n", false},
+		{"a refused command", call("9", "shellToolCall", `{"spawnError":{"command":"git push","error":"No one can approve this action."}}`), "The command did not run: No one can approve this action.", true},
 		{"a command that failed", call("3", "shellToolCall", `{"failure":{"command":"cat x","exitCode":1,"stdout":"cat: x: No such file\n"}}`), "cat: x: No such file\n", true},
 		{"a success with another exit code", call("4", "shellToolCall", `{"success":{"exitCode":2,"stdout":"","stderr":"boom"}}`), "boom", true},
 		{"an MCP tool", call("5", "function", `{"success":{"type":"MCP","tool_name":"get_task","server_name":"poimo_agent","output":{"OkayOutput":"x"}}}`), "x", false},

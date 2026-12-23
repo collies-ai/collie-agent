@@ -1,0 +1,5 @@
+continue
+
+The last command you tried was refused and did not run: nobody can approve commands in this session. Do not retry it, and do not work around the refusal: not with another command, another tool or a script that does the same. Go on with the task another way that does not need it. If the task cannot be done without it, report the task as blocked to poimo, saying what was refused, and end your turn.
+
+If poimo says you no longer hold the task's lease, call claim_task again for it. If poimo says the task is no longer yours (another session holds it, it was released, finished or cancelled, or the goal was closed), stop: do not push or report anything for it, and end your turn. If you are reviewing a pull request, write your verdict file again before you end: the earlier one was removed.

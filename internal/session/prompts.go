@@ -42,6 +42,9 @@ var (
 	prHeadPrompt string
 	//go:embed prompts/resume.txt
 	resumePrompt string
+	// refusedPrompt is what a session is told when it goes on after a run that ended on a refused command.
+	//go:embed prompts/refused.txt
+	refusedPrompt string
 	// reviewSchema is the shape of a review agent's final answer, for agents that take one (codex --output-schema).
 	//go:embed prompts/review.schema.json
 	reviewSchema []byte

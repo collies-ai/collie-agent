@@ -17,8 +17,9 @@ import (
 // fakeAgy stands in for agy 1.6.1 as measured (T4437 and this task): login --status (signed in only with a login in
 // its HOME's .gemini), and headless runs that print stream-json. It records each run in $FAKE_OUT/agy/session.*, with
 // the mcp_config.json it saw. FAKE_AGY is how the run goes: nomcp (exit 0, a successful result, poimo never called),
-// denied (a refused tool), limit, signedout (a result with an auth error), noresult, crash. FAKE_SERVERS are the MCP
-// servers it says it loaded (poimo_agent by default).
+// denied (a refused tool), limit, signedout (a result with an auth error), noresult, crash, refused (the first run
+// ends on a command nobody could approve, as 1.6.3 does) and refusedalways (every run does; see refused_test.go for
+// FAKE_AFTER and FAKE_HANG_RUN). FAKE_SERVERS are the MCP servers it says it loaded (poimo_agent by default).
 const fakeAgy = `#!/bin/sh
 out="$FAKE_OUT/agy"; mkdir -p "$out"
 if [ "$1 $2" = "login --status" ]; then
@@ -54,6 +55,34 @@ if [ -n "$FAKE_REVIEW" ]; then printf '%s' "$FAKE_REVIEW" > "$POIMO_REVIEW_FILE"
 touch "$out/turn"
 if [ -n "$FAKE_SLEEP" ]; then sleep "$FAKE_SLEEP"; fi
 u='"usage":{"input_tokens":12396,"output_tokens":494}'
+runs=$(wc -l < "$out/ids" | tr -d ' ')
+if [ "$FAKE_AGY" = refusedalways ] || { [ "$FAKE_AGY" = refused ] && [ "$runs" = 1 ]; }; then
+  cmd="bin/setup --api_key=REDACTME-made-up-value"
+  t='"step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"'$cmd'"}'
+  slow='"step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"sleep 1"}'
+  err='"error":{"type":"TOOL_ERROR","message":"permission check failed for command \"bin/setup\": user denied permission to run command"}'
+  [ "$FAKE_AFTER" = late ] && echo '{"event":"step_update","step_update":{'$cv',"step_index":3,"state":"ACTIVE",'"$slow"'}}}'
+  echo '{"event":"step_update","step_update":{'$cv',"step_index":4,"state":"ACTIVE",'"$t"'}}}'
+  printf '%s\n' '{"event":"step_update","step_update":{'$cv',"step_index":4,"state":"ERROR",'"$t"','"$err"'}}}'
+  touch "$out/refused"
+  if [ "$FAKE_HANG_RUN" = "$runs" ]; then sleep 30; fi
+  status='"status":"SUCCESS"'; response=""; code=0
+  case "$FAKE_AFTER" in
+  late) echo '{"event":"step_update","step_update":{'$cv',"step_index":3,"state":"DONE",'"$slow"',"output":"x"}}}';;
+  tool)
+    echo '{"event":"step_update","step_update":{'$cv',"step_index":5,"state":"ACTIVE",'"$slow"'}}}'
+    echo '{"event":"step_update","step_update":{'$cv',"step_index":5,"state":"DONE",'"$slow"',"output":"x"}}}';;
+  text)
+    echo '{"event":"step_update","step_update":{'$cv',"step_index":5,"state":"DONE","step_type":"agent_response","text_delta":"went on"}}'
+    response="went on";;
+  crash) code=3;;
+  limit) status='"status":"ERROR","error":"RESOURCE_EXHAUSTED: You have exhausted your capacity on this model."';;
+  login) status='"status":"ERROR","error":"authentication failed or timed out"';;
+  esac
+  echo 'jetski: no output produced: a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.' >&2
+  echo '{"event":"result","result":{'$cv','"$status"',"response":"'"$response"'","num_turns":1,'$u',"denied_actions":[{"action":"command","display_name":"Bash"}]}}'
+  exit $code
+fi
 case "$FAKE_AGY" in
 noresult) ;;
 denied) echo '{"event":"result","result":{'$cv',"status":"SUCCESS","response":"","num_turns":1,'$u',"denied_actions":[{"action":"command","display_name":"Bash"}]}}';;

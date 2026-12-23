@@ -51,6 +51,8 @@ type worktreeMeta struct {
 	Usage *machine.Usage `json:"usage,omitempty"`
 	// Resumes counts the times poimo-agent resumed it.
 	Resumes int `json:"resumes,omitempty"`
+	// RefusalResumes counts the times it went on after a run that ended on a refused step (maxRefusalResumes).
+	RefusalResumes int `json:"refusal_resumes,omitempty"`
 }
 
 // resumable reports whether the record has all a resume needs. A loop session is never resumed, even one that runs
