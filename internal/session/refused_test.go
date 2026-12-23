@@ -17,8 +17,8 @@ import (
 
 // refusedCLIs are the CLIs whose run ends on a command nobody could approve, with the flags that resume a conversation
 // and set the permission mode. Their stand-ins refuse `bin/setup --api_key=REDACTME-made-up-value` (FAKE_GROK or
-// FAKE_AGY, refused or refusedalways). FAKE_REFUSAL is the error Grok gives, FAKE_AFTER what comes after the refusal,
-// and FAKE_HANG_RUN the run that stays there instead of ending.
+// FAKE_AGY, refused or refusedalways). FAKE_REFUSAL is the error Grok gives, FAKE_REFUSAL_FD where the
+// refusal is written (stdout, or 2 for stderr), FAKE_AFTER what comes after it, and FAKE_HANG_RUN the run that stays there instead of ending.
 var refusedCLIs = []struct{ agent, env, flag, mode string }{
 	{"grok", "FAKE_GROK", "-r", "--permission-mode"},
 	{"agy", "FAKE_AGY", "--conversation", "--mode"},
@@ -391,6 +391,75 @@ func TestARefusedSessionThatReachedPoimoOnceIsFine(t *testing.T) {
 			run(t, m, session(7, c.agent, repo, "auto"))
 			if ids := runsOf(t, out); len(ids) != 2 || api.finished[0] != 0 || api.reasons[0] != "" {
 				t.Errorf("runs %v, finished %v, reasons %q", ids, api.finished, api.reasons)
+			}
+		})
+	}
+}
+
+// poimo-agent stops between a refused run and the next one, before it dropped the refused run's verdict: after the
+// restart that verdict is still not sent, and the agent still hears that its command was refused.
+func TestARestartAfterARefusalDropsTheOldVerdict(t *testing.T) {
+	for _, c := range refusedCLIs {
+		t.Run(c.agent, func(t *testing.T) {
+			m, api, repo, out, log := refusedEnv(t, c.agent)
+			var s dispatch.Session
+			if c.agent == "grok" {
+				s = grokReview(t, repo, "auto")
+			} else {
+				s = agyReview(t, repo, "auto")
+			}
+			t.Setenv(c.env, "refused")
+			t.Setenv("FAKE_REVIEW", validReview)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			log.on = func(line string) {
+				if strings.Contains(line, "resuming its conversation") {
+					cancel()
+				}
+			}
+			done := make(chan struct{})
+			if err := m.Start(ctx, s, func() { close(done) }); err != nil {
+				t.Fatal(err)
+			}
+			if !finishesWithin(done, 20*time.Second) {
+				t.Fatal("the session did not end")
+			}
+			if len(api.suspended) != 1 {
+				t.Fatalf("not suspended: finished %v, reasons %q", api.finished, api.reasons)
+			}
+			// Killed before it got to remove it, not only shut down.
+			if err := os.WriteFile(filepath.Join(m.Dir, "7", ReviewFile), []byte(validReview), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("FAKE_REVIEW", "") // the next run writes none
+			restart(t, m, api)
+			if ids := runsOf(t, out); len(ids) != 2 {
+				t.Fatalf("runs %v", ids)
+			}
+			if len(api.finished) != 1 || api.reviews[0] != nil || !strings.Contains(api.reasons[0], "without a verdict") {
+				t.Errorf("finished %v, reviews %s, reasons %q", api.finished, api.reviews, api.reasons)
+			}
+			prompt := filepath.Join(out, "session.args")
+			if c.agent == "grok" {
+				prompt = filepath.Join(out, "session.prompt")
+			}
+			if got := read(t, prompt); !strings.Contains(got, "poimo-agent restarted") || !strings.Contains(got, "was refused and did not run") {
+				t.Errorf("resumed with %q", got)
+			}
+		})
+	}
+}
+
+// The CLI's events come on stdout: a line that looks like one on stderr, where anything may write, is not a refusal.
+func TestARefusalOnStderrIsNotOne(t *testing.T) {
+	for agent, want := range map[string]string{"grok": "Grok ended without a result (exit code 0)", "agy": "Antigravity ended without a result (exit code 0)"} {
+		t.Run(agent, func(t *testing.T) {
+			m, api, repo, out, _ := refusedEnv(t, agent)
+			t.Setenv("FAKE_"+strings.ToUpper(agent), "refusedalways")
+			t.Setenv("FAKE_REFUSAL_FD", "2")
+			run(t, m, session(7, agent, repo, "auto"))
+			if ids := runsOf(t, out); len(ids) != 1 || api.reasons[0] != want {
+				t.Errorf("runs %v, reasons %q", ids, api.reasons)
 			}
 		})
 	}

@@ -22,8 +22,8 @@ import (
 // FAKE_HOSTED makes every background process serve the connectors whatever the variable says, or only the session's
 // (session); FAKE_NO_HOST starts none, the same way. FAKE_GROK is how the run goes: noresult, nomcp (as with an unreachable
 // server: exit 0 and a successful result), signedout, crash, refused (the first run ends on a command nobody could
-// approve, as 2.0.25 does) and refusedalways (every run does). See refused_test.go for FAKE_REFUSAL, FAKE_AFTER and
-// FAKE_HANG_RUN.
+// approve, as 2.0.25 does) and refusedalways (every run does). See refused_test.go for FAKE_REFUSAL, FAKE_REFUSAL_FD,
+// FAKE_AFTER and FAKE_HANG_RUN.
 const fakeGrok = `#!/bin/sh
 out="$FAKE_OUT/grok"; mkdir -p "$out"
 case "$1" in
@@ -93,7 +93,7 @@ else
     refusal="${FAKE_REFUSAL:-No one can approve this action in a non-interactive session, so it was not run. Do not retry it.}"
     echo '{"type":"tool_call","subtype":"started","call_id":"c1","tool_call":{"shellToolCall":{"args":{"command":"'"$cmd"'","description":"d"}},"startedAtMs":"1"},"timestamp_ms":1}'
     printf 'permission required: Execute \140%s\140 was not run, as a headless run cannot ask for approval\n' "$cmd" >&2
-    printf '%s\n' '{"type":"tool_call","subtype":"completed","call_id":"c1","tool_call":{"shellToolCall":{"args":{"command":"'"$cmd"'","description":"d"},"result":{"spawnError":{"command":"'"$cmd"'","error":"'"$refusal"'"}}},"startedAtMs":"1","completedAtMs":"2"},"timestamp_ms":2}'
+    printf '%s\n' '{"type":"tool_call","subtype":"completed","call_id":"c1","tool_call":{"shellToolCall":{"args":{"command":"'"$cmd"'","description":"d"},"result":{"spawnError":{"command":"'"$cmd"'","error":"'"$refusal"'"}}},"startedAtMs":"1","completedAtMs":"2"},"timestamp_ms":2}' >&${FAKE_REFUSAL_FD:-1}
     touch "$out/refused"
     if [ "$FAKE_HANG_RUN" = "$runs" ]; then sleep 30; fi
     code=0

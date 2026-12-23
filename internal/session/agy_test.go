@@ -19,7 +19,7 @@ import (
 // the mcp_config.json it saw. FAKE_AGY is how the run goes: nomcp (exit 0, a successful result, poimo never called),
 // denied (a refused tool), limit, signedout (a result with an auth error), noresult, crash, refused (the first run
 // ends on a command nobody could approve, as 1.6.3 does) and refusedalways (every run does; see refused_test.go for
-// FAKE_AFTER and FAKE_HANG_RUN). FAKE_SERVERS are the MCP servers it says it loaded (poimo_agent by default).
+// FAKE_REFUSAL_FD, FAKE_AFTER and FAKE_HANG_RUN). FAKE_SERVERS are the MCP servers it says it loaded (poimo_agent by default).
 const fakeAgy = `#!/bin/sh
 out="$FAKE_OUT/agy"; mkdir -p "$out"
 if [ "$1 $2" = "login --status" ]; then
@@ -63,7 +63,7 @@ if [ "$FAKE_AGY" = refusedalways ] || { [ "$FAKE_AGY" = refused ] && [ "$runs" =
   err='"error":{"type":"TOOL_ERROR","message":"permission check failed for command \"bin/setup\": user denied permission to run command"}'
   [ "$FAKE_AFTER" = late ] && echo '{"event":"step_update","step_update":{'$cv',"step_index":3,"state":"ACTIVE",'"$slow"'}}}'
   echo '{"event":"step_update","step_update":{'$cv',"step_index":4,"state":"ACTIVE",'"$t"'}}}'
-  printf '%s\n' '{"event":"step_update","step_update":{'$cv',"step_index":4,"state":"ERROR",'"$t"','"$err"'}}}'
+  printf '%s\n' '{"event":"step_update","step_update":{'$cv',"step_index":4,"state":"ERROR",'"$t"','"$err"'}}}' >&${FAKE_REFUSAL_FD:-1}
   touch "$out/refused"
   if [ "$FAKE_HANG_RUN" = "$runs" ]; then sleep 30; fi
   status='"status":"SUCCESS"'; response=""; code=0
@@ -80,7 +80,7 @@ if [ "$FAKE_AGY" = refusedalways ] || { [ "$FAKE_AGY" = refused ] && [ "$runs" =
   login) status='"status":"ERROR","error":"authentication failed or timed out"';;
   esac
   echo 'jetski: no output produced: a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.' >&2
-  echo '{"event":"result","result":{'$cv','"$status"',"response":"'"$response"'","num_turns":1,'$u',"denied_actions":[{"action":"command","display_name":"Bash"}]}}'
+  echo '{"event":"result","result":{'$cv','"$status"',"response":"'"$response"'","num_turns":1,'$u',"denied_actions":[{"action":"command","display_name":"Bash"}]}}' >&${FAKE_REFUSAL_FD:-1}
   exit $code
 fi
 case "$FAKE_AGY" in

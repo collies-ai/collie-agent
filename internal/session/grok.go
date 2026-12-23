@@ -524,17 +524,10 @@ var grokNotSignedIn = regexp.MustCompile(`^(Error: )?Not signed in\b`)
 
 // Observe reads Grok's stream-json events: that a turn started, a call to poimo's server that worked, and the final
 // result; a command it did not run (NotRun); and what it prints instead when it cannot start. Its usage is not read: collie takes none for Grok.
-func (Grok) Observe(line string, o *Observed) {
+func (g Grok) Observe(line string, o *Observed) {
 	line = strings.TrimSpace(line)
 	if !strings.HasPrefix(line, "{") {
-		switch {
-		case grokNotSignedIn.MatchString(line):
-			if o.AuthFailure == "" {
-				o.AuthFailure = strings.TrimPrefix(line, "Error: ")
-			}
-		case strings.HasPrefix(line, "Error: "):
-			o.ErrorLine = strings.TrimPrefix(line, "Error: ")
-		}
+		g.ObserveStderr(line, o)
 		return
 	}
 	if strings.Contains(line, `"type":"thinking"`) { // one per token
@@ -586,6 +579,19 @@ func (Grok) Observe(line string, o *Observed) {
 		if e.IsError || (e.Subtype != "" && e.Subtype != "success") {
 			o.ResultError = strings.TrimSpace(e.Subtype + ": " + firstWords(e.Result))
 		}
+	}
+}
+
+// ObserveStderr reads what Grok prints that is no event: that it is not signed in, and its last error.
+func (Grok) ObserveStderr(line string, o *Observed) {
+	line = strings.TrimSpace(line)
+	switch {
+	case grokNotSignedIn.MatchString(line):
+		if o.AuthFailure == "" {
+			o.AuthFailure = strings.TrimPrefix(line, "Error: ")
+		}
+	case strings.HasPrefix(line, "Error: "):
+		o.ErrorLine = strings.TrimPrefix(line, "Error: ")
 	}
 }
 

@@ -78,7 +78,11 @@ func (m *Manager) goOnAfterRefusal(ctx context.Context, s dispatch.Session, a Ad
 	}
 	var rec worktreeMeta
 	// Counted before the run, so that no restart of poimo-agent gives one back.
-	if err := updateMeta(dir, func(r *worktreeMeta) { r.RefusalResumes++; rec = *r }); err != nil {
+	if err := updateMeta(dir, func(r *worktreeMeta) {
+		r.RefusalResumes++
+		r.RefusalPending = true
+		rec = *r
+	}); err != nil {
 		m.logf("session %d: not resumed after a refusal: writing the session record: %v", s.ID, err)
 		return over(code, last, ending{}, nil)
 	}
@@ -86,14 +90,14 @@ func (m *Manager) goOnAfterRefusal(ctx context.Context, s dispatch.Session, a Ad
 	if n := stopProcessesIn(ctx, worktree); n > 0 {
 		m.logf("session %d: stopped %d process(es) the refused run left in its worktree", s.ID, n)
 	}
-	if e, ok := interrupted(); ok {
-		return over(-1, last, e, nil)
-	}
 	if m.isDone(s.ID) {
 		return over(code, last, ending{}, nil)
 	}
-	if err := os.Remove(filepath.Join(dir, ReviewFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return over(code, last, ending{reason: "removing the review of a refused run: " + err.Error(), dropReview: true}, nil)
+	if err := dropReview(dir); err != nil {
+		return over(code, last, ending{reason: err.Error(), dropReview: true}, nil)
+	}
+	if e, ok := interrupted(); ok {
+		return over(-1, last, e, nil)
 	}
 	code, obs, end, err := m.execute(ctx, s, a, binary, dir, worktree, &rec, emit, nil, &refusalResume{ship: ship})
 	obs.MCPReached = obs.MCPReached || last.MCPReached
@@ -111,6 +115,14 @@ func (m *Manager) goOnAfterRefusal(ctx context.Context, s dispatch.Session, a Ad
 
 // refusalResume is a run that goes on after a refused step, with the session's open transcript shipper.
 type refusalResume struct{ ship *transcript.Shipper }
+
+// dropReview removes the review a refused run left: only the run that ends the session gives its verdict.
+func dropReview(dir string) error {
+	if err := os.Remove(filepath.Join(dir, ReviewFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("removing the review of a refused run: %w", err)
+	}
+	return nil
+}
 
 // closeTranscript ends the session's transcript, suspended or finished.
 func (m *Manager) closeTranscript(ctx context.Context, id int64, ship *transcript.Shipper, suspended bool) {
@@ -152,31 +164,31 @@ func programOf(word, worktree, path string) string {
 	if slices.Contains(shellBuiltins, word) {
 		return word
 	}
-	if !programName.MatchString(word) {
-		return ""
-	}
+	name := ""
 	dirs := filepath.SplitList(path)
 	if !strings.Contains(word, "/") {
-		if slices.ContainsFunc(dirs, func(d string) bool { return filepath.IsAbs(d) && executable(filepath.Join(d, word)) }) {
-			return word
+		if word != "" && slices.ContainsFunc(dirs, func(d string) bool { return filepath.IsAbs(d) && executable(filepath.Join(d, word)) }) {
+			name = word
 		}
+	} else {
+		full := word
+		if !filepath.IsAbs(full) {
+			full = filepath.Join(worktree, word)
+		}
+		full = filepath.Clean(full)
+		rel, err := filepath.Rel(worktree, full)
+		switch {
+		case !executable(full):
+		case err == nil && filepath.IsLocal(rel):
+			name = rel
+		case slices.Contains(dirs, filepath.Dir(full)):
+			name = filepath.Base(full)
+		}
+	}
+	if !programName.MatchString(name) { // the name as it would be told, however long the path to it
 		return ""
 	}
-	full := word
-	if !filepath.IsAbs(full) {
-		full = filepath.Join(worktree, word)
-	}
-	full = filepath.Clean(full)
-	if !executable(full) {
-		return ""
-	}
-	if rel, err := filepath.Rel(worktree, full); err == nil && filepath.IsLocal(rel) {
-		return rel
-	}
-	if slices.Contains(dirs, filepath.Dir(full)) {
-		return filepath.Base(full)
-	}
-	return ""
+	return name
 }
 
 func executable(path string) bool {

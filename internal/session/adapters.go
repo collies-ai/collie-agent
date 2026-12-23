@@ -155,6 +155,11 @@ type (
 	processChecker interface {
 		CheckProcesses(ctx context.Context, pid int) ([]proc, error)
 	}
+	// stderrObserver is an agent whose events come on stdout only: what it prints on stderr goes to ObserveStderr
+	// instead of Observe, so nothing written there is taken for an event.
+	stderrObserver interface {
+		ObserveStderr(line string, o *Observed)
+	}
 	// endChecker says why a session that ended by itself failed though its exit code may say otherwise, or "".
 	endChecker interface {
 		EndProblem(o Observed, exitCode int) string

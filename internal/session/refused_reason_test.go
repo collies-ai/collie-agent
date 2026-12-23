@@ -49,7 +49,8 @@ func TestAnUnknownGrokSpawnErrorIsNotResumed(t *testing.T) {
 }
 
 func TestCommandPrograms(t *testing.T) {
-	dir := t.TempDir()
+	// A path longer than any name told to poimo: only the name counts.
+	dir := filepath.Join(t.TempDir(), strings.Repeat("long", 40))
 	bin, worktree := filepath.Join(dir, "path"), filepath.Join(dir, "worktree")
 	for path, mode := range map[string]os.FileMode{
 		"path/git": 0o755, "path/npm": 0o755, "path/make": 0o755, "path/curl": 0o755, "path/data": 0o644,

@@ -629,17 +629,10 @@ type agyEvent struct {
 // Observe reads agy's stream-json events: the conversation's id, that a step ran, a call to poimo's server that worked,
 // and the final result (an error, a usage limit, a failed sign-in, the tools it refused); and what it prints instead
 // when it cannot sign in. Its usage is not read: collie takes none for agy yet.
-func (Agy) Observe(line string, o *Observed) {
+func (a Agy) Observe(line string, o *Observed) {
 	line = strings.TrimSpace(line)
 	if !strings.HasPrefix(line, "{") {
-		switch {
-		case strings.HasPrefix(line, "Authentication required"), strings.HasPrefix(line, "Error: not signed in"):
-			if o.AuthFailure == "" {
-				o.AuthFailure = "agy is not signed in"
-			}
-		case strings.HasPrefix(line, "Error: "):
-			o.ErrorLine = strings.TrimPrefix(line, "Error: ")
-		}
+		a.ObserveStderr(line, o)
 		return
 	}
 	var e agyEvent
@@ -712,6 +705,19 @@ func (Agy) Observe(line string, o *Observed) {
 		default:
 			o.ResultError = why
 		}
+	}
+}
+
+// ObserveStderr reads what agy prints that is no event: that it is not signed in, and its last error.
+func (Agy) ObserveStderr(line string, o *Observed) {
+	line = strings.TrimSpace(line)
+	switch {
+	case strings.HasPrefix(line, "Authentication required"), strings.HasPrefix(line, "Error: not signed in"):
+		if o.AuthFailure == "" {
+			o.AuthFailure = "agy is not signed in"
+		}
+	case strings.HasPrefix(line, "Error: "):
+		o.ErrorLine = strings.TrimPrefix(line, "Error: ")
 	}
 }
 

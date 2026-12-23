@@ -1154,8 +1154,16 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		agentSession, prompt, prCheckout = resume.AgentSession, resumePrompt, resume.PRHead != ""
 		if again != nil {
 			prompt = refusedPrompt
-		} else if err := updateMeta(dir, func(r *worktreeMeta) { r.Resumes++ }); err != nil {
-			return fail(fmt.Errorf("writing the session record: %w", err))
+		} else {
+			if err := updateMeta(dir, func(r *worktreeMeta) { r.Resumes++ }); err != nil {
+				return fail(fmt.Errorf("writing the session record: %w", err))
+			}
+			if resume.RefusalPending { // poimo-agent stopped before the run that goes on after a refusal
+				if err := dropReview(dir); err != nil {
+					return fail(err)
+				}
+				prompt += "\n" + strings.TrimPrefix(refusedPrompt, "continue\n\n")
+			}
 		}
 		// What the agent reads by itself is set back again: the previous run may have changed it.
 		if pp, ok := a.(prCheckoutPreparer); ok && prCheckout {
@@ -1226,6 +1234,8 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 	}
 	var (
 		out   io.Reader
+		errs  io.Reader      // a stderrObserver's stderr, apart from out
+		errsW *io.PipeWriter // its pipe
 		tty   *os.File       // the terminal of an interactive agent
 		pipeW *io.PipeWriter // the output pipe of a headless one
 	)
@@ -1258,13 +1268,25 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		var r *io.PipeReader
 		r, pipeW = io.Pipe()
 		cmd.Stdout, cmd.Stderr = pipeW, pipeW
+		if _, ok := a.(stderrObserver); ok {
+			errs, errsW = io.Pipe()
+			cmd.Stderr = errsW
+		}
 		if err := cmd.Start(); err != nil {
 			pipeW.Close()
+			if errsW != nil {
+				errsW.Close()
+			}
 			return fail(fmt.Errorf("starting %s: %w", a.Binary(), err))
 		}
 		out = r
 	}
 	started := time.Now()
+	if resume != nil && resume.RefusalPending { // the agent is being told: a later restart is one like any other
+		if err := updateMeta(dir, func(r *worktreeMeta) { r.RefusalPending = false }); err != nil {
+			m.logf("session %d: writing the session record: %v", s.ID, err)
+		}
+	}
 	var ship *transcript.Shipper
 	if again != nil {
 		ship = again.ship // the same agent.log goes on
@@ -1326,6 +1348,9 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		if pipeW != nil {
 			pipeW.Close()
 		}
+		if errsW != nil {
+			errsW.Close()
+		}
 		waited <- err
 	}()
 
@@ -1368,8 +1393,32 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 	}
 	lastOutput.Store(time.Now().UnixNano())
 	scanned := make(chan struct{})
+	var printed sync.Mutex // logFile's and obs's, while stderr is read apart
+	errsRead := make(chan struct{})
+	go func() {
+		defer close(errsRead)
+		if errs == nil {
+			return
+		}
+		so := a.(stderrObserver)
+		sc := bufio.NewScanner(errs)
+		sc.Buffer(make([]byte, 64*1024), maxLine+1)
+		sc.Split(lineSplitter(maxLine))
+		for sc.Scan() {
+			lastOutput.Store(time.Now().UnixNano())
+			text := stripEscapes(sc.Text())
+			printed.Lock()
+			if strings.TrimSpace(text) != "" {
+				fmt.Fprintln(logFile, text)
+			}
+			so.ObserveStderr(text, &obs)
+			printed.Unlock()
+		}
+		_, _ = io.Copy(io.Discard, errs)
+	}()
 	go func() {
 		defer close(scanned)
+		defer func() { <-errsRead }()
 		answered := make([]bool, len(spec.Answers))
 		dialogs := make([][]string, len(spec.Answers)) // the lines of each dialog since its question showed
 		sc := bufio.NewScanner(out)
@@ -1379,12 +1428,14 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 			lastOutput.Store(time.Now().UnixNano())
 			raw := sc.Text()
 			text := stripEscapes(raw)
+			printed.Lock()
 			if strings.TrimSpace(text) != "" {
 				fmt.Fprintln(logFile, text)
 			}
 			hadURL, hadThread, hadMCP, hadInit := obs.URL != "", obs.Thread != "", obs.MCPUnavailable != "", obs.Initialized
 			hadWork := obs.Working
 			a.Observe(raw, &obs)
+			printed.Unlock()
 			if !hadWork && obs.Working {
 				close(working)
 			}
