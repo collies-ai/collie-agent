@@ -521,7 +521,8 @@ the `finished` event, so collie shows the right one.
 and `POIMO_ENVIRONMENT` (the environment an ops session acts on; empty for the other purposes) (each also as its `COLLIE_*` name)
 set: for example, a script of yours that gives the reviewer its own git and GitHub identity in that worktree, or one
 that gives an ops session the access it needs to the environment in `POIMO_ENVIRONMENT`. Its output
-goes to the session's log; if it fails (or runs past two minutes) the session stops before the agent starts. poimo-agent
+goes to the session's log; if it fails (or runs past two minutes) the session stops before the agent starts, and poimo
+gets the reason with the end of that output, credentials redacted. poimo-agent
 knows nothing about what the command does. The agent gets the same variables, so a tool it runs (a `gh` wrapper
 that picks the GitHub identity by purpose) knows its session even outside the worktree.
 
@@ -534,6 +535,37 @@ the session never waits on it.
 ```json
 { "session_setup": { "reviewer": "~/bin/use-review-identity", "ops": "~/bin/ops-access-for \"$POIMO_ENVIRONMENT\"" } }
 ```
+
+`repo_setup` lets a repo prepare its own worktrees (install dependencies, say) before any agent CLI starts in them. The
+repo says how in `.poimo/agent.json`, on its default branch:
+
+```json
+{ "setup": { "command": "bin/worktree-init", "timeout_seconds": 300, "purposes": ["code", "research"] } }
+```
+
+- `command` runs with `/bin/sh -c` in the new worktree, with the same variables as `session_setup` and never the session
+  token;
+- `timeout_seconds` is how long it may take, from 1 to 900 (300 when missing);
+- `purposes` are the sessions it runs for: any of `code`, `research`, `qa-browser` and `ops`, or only `code` when missing.
+  It never runs for a review, a coordinator or a loop, whatever the file says;
+- any other key is ignored: the file cannot change what an agent may do.
+
+The command is the repo's code and runs as your user, outside the agent's sandbox: it can read what you can. So it is off
+until you turn it on in this machine's `config.json`, for the GitHub repos you name (as each clone's `origin` does) or,
+with `true`, for all of them. While it is off, a session of a repo that has the file starts without it, and the log says so:
+
+```json
+{ "repo_setup": ["collies-ai/collie"] }
+```
+
+It runs after `session_setup` and does not replace it: `session_setup` is yours, for this machine's identity and
+credentials. The file is read from the commit the worktree was created from, the default branch's, so one that is only in
+a pull request never runs. It runs once per session, not again when a session is resumed. When the command fails or runs
+out of time, or the file cannot be used (a link, more than 64 KB, not valid JSON, an empty command, a timeout out of
+range), the session stops before the agent starts, and poimo gets the reason with the end of the output, credentials
+redacted. A stop from poimo ends it at once. What a command that succeeds leaves running in the background is not killed
+then; what still runs in the worktree when the session ends is. A broken file on the default branch stops every such session of that
+repo here: push a fix, or turn `repo_setup` off and restart.
 
 Claude Code sessions don't push to your phone: poimo-agent points `CLAUDE_CLIENT_PRESENCE_FILE` at a file in the
 session's folder, so Claude Code acts as if you were at the terminal. Set `"phone_notifications": true` to get them.
@@ -552,7 +584,7 @@ folders or be a discovered repo. `discover` lists the discovery sources (`claude
 
 The running agent rereads `config.json` at every heartbeat (30 seconds): new root folders or discovery sources make it
 look for repos again right away, and pins and `permission_mode` apply to the bindings. `max_concurrency`,
-`session_setup`, `phone_notifications` and `remote_control` apply after `poimo-agent service restart`. A `config.json` that does not
+`session_setup`, `repo_setup`, `phone_notifications` and `remote_control` apply after `poimo-agent service restart`. A `config.json` that does not
 load is logged and the settings in use are kept.
 
 ## Develop

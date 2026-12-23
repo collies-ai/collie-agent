@@ -107,6 +107,10 @@ func (h *hostResolver) GitHubRepo(remote string) string {
 	return ""
 }
 
+// GitHubRepo is the "owner/name" (lowercase) of a remote URL that is a github.com repo, and "" for any other, with the
+// person's ssh config applied to an ssh one.
+func GitHubRepo(remote string) string { return newHostResolver().GitHubRepo(remote) }
+
 // hostName is the host ssh connects to for host: the HostName of the first Host block that matches it and sets one
 // (%h standing for host), or host itself.
 func (h *hostResolver) hostName(host string) string {

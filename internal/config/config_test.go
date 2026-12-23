@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -194,5 +195,48 @@ func TestAgentsPinIsAStringOrAList(t *testing.T) {
 	var bad AgentPin
 	if err := json.Unmarshal([]byte(`{"code": 1}`), &bad); err == nil {
 		t.Error("an object was accepted as an agents pin")
+	}
+}
+
+// repo_setup is true for every repo or a list of GitHub repos, off without it; a value it cannot read is an error, and
+// saving the file keeps it.
+func TestRepoSetupIsABooleanOrAListOfRepos(t *testing.T) {
+	t.Setenv("COLLIE_AGENT_CONFIG_DIR", t.TempDir())
+	p, _ := Resolve("")
+	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for body, want := range map[string]struct{ collie, other, noOrigin bool }{
+		`{}`:                                    {},
+		`{"repo_setup": null}`:                  {},
+		`{"repo_setup": false}`:                 {},
+		`{"repo_setup": []}`:                    {},
+		`{"repo_setup": true}`:                  {true, true, true},
+		`{"repo_setup": ["Collies-AI/collie"]}`: {collie: true},
+	} {
+		if err := os.WriteFile(p.SettingsPath(), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, when := range []string{"read", "saved and read"} {
+			s, err := p.LoadSettings()
+			if err != nil {
+				t.Fatalf("%s: %v", body, err)
+			}
+			r := s.RepoSetup
+			if r.For("collies-ai/collie") != want.collie || r.For("someone/else") != want.other || r.For("") != want.noOrigin {
+				t.Errorf("%s, %s: %+v", body, when, r)
+			}
+			if err := p.SaveSettings(s); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, bad := range []string{`"collies-ai/collie"`, `["collie"]`, `["https://github.com/collies-ai/collie"]`, `[""]`, `[1]`, `{"all": true}`, `1`} {
+		if err := os.WriteFile(p.SettingsPath(), []byte(`{"repo_setup": `+bad+`}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.LoadSettings(); err == nil || !strings.Contains(err.Error(), "repo_setup") {
+			t.Errorf("repo_setup %s: err = %v, want one that names it", bad, err)
+		}
 	}
 }
