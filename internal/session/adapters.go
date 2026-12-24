@@ -155,6 +155,11 @@ type (
 	processChecker interface {
 		CheckProcesses(ctx context.Context, pid int) ([]proc, error)
 	}
+	// stderrObserver is an agent whose events come on stdout only: what it prints on stderr goes to ObserveStderr
+	// instead of Observe, so nothing written there is taken for an event.
+	stderrObserver interface {
+		ObserveStderr(line string, o *Observed)
+	}
 	// endChecker says why a session that ended by itself failed though its exit code may say otherwise, or "".
 	endChecker interface {
 		EndProblem(o Observed, exitCode int) string
@@ -233,9 +238,15 @@ type Observed struct {
 	Result      bool
 	ResultError string
 	ErrorLine   string
-	// Refused are the tools the agent refused to run because nobody could approve them (agy's denied_actions): its run
-	// then stops with a successful result that did not do the job.
+	// Refused are the tools the agent refused to run because nobody could approve them (agy's denied_actions). Its run
+	// may have stopped there, with a successful result that did not do the job, or gone on (EndedRefused).
 	Refused []string
+	// NotRun is the last step the agent's CLI did not run, while nothing the agent did follows it. RefusedStep says a
+	// refused step showed at all, Answered that the final result has text, and steps are the steps that started (agy).
+	NotRun      *notRun
+	RefusedStep bool
+	Answered    bool
+	steps       map[int]bool
 }
 
 // UsageLimit is an agent hitting its plan's usage limit: what it said, and when the limit lifts (zero when its output

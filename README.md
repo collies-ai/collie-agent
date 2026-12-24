@@ -599,7 +599,8 @@ shellcheck install.sh scripts/*.sh
 ```
 
 Some tests run the machine's own agent CLI, signed in, so they spend a little of its plan and run only when asked:
-`POIMO_TEST_REAL_GROK=1` for Grok Build, and for codex
+`POIMO_TEST_REAL_GROK=1` for Grok Build, `POIMO_TEST_REAL_AGY=1` for Antigravity (`-run GoesOnAfterARefusedCommand` is
+the session that goes on after a refusal), and for codex
 
 ```sh
 POIMO_TEST_REAL_CODEX=1 go test ./internal/session -run TestRealCodex -v
@@ -779,7 +780,7 @@ Permission modes: `auto` is Grok's auto mode, `plan` its plan mode, both with po
 
 Grok exits 0 with a successful result even when it never reached poimo, so a run counts as finished only with a final
 `result` event, no error in it and at least one call to poimo's MCP server that worked. Otherwise it is reported failed,
-with the reason. Its live transcript is streamed from `agent.log` (see **Transcripts**); no token usage is sent for
+with the reason. A command it refuses ends its turn: see **After a refused command** below. Its live transcript is streamed from `agent.log` (see **Transcripts**); no token usage is sent for
 Grok. Offers for any other purpose (the
 coordinator, loops, ops, qa-browser) are declined with the reason.
 
@@ -799,7 +800,7 @@ Set the permission mode of a use with Grok Build reviews to **`full`** (recommen
 | Mode | A Grok Build review |
 |---|---|
 | `full` | Nothing is refused, so the review can finish. Grok is not confined: it can run any command as you. |
-| `auto` | Usually finishes. Grok may refuse a command, such as posting the review with `gh`, and stop there: that review is lost and runs again. It is not a sandbox either. |
+| `auto` | Usually finishes. Grok may refuse a command, such as posting the review with `gh`. It goes on up to twice (see **After a refused command**); if it still stops there, that review is lost and runs again. It is not a sandbox either. |
 | `plan` | Declined: Grok could not read the pull request with `gh` or write its verdict. |
 
 The mode belongs to the use, so it applies to Claude Code and Codex too when they share it.
@@ -809,6 +810,28 @@ a resume checks the folder again. Grok Build 2.0.21 did not load a `poimo_agent`
 
 Grok's shell loads your shell profile. The `gh` it finds there must act as the same GitHub login as the one in
 poimo-agent's `PATH`, which the session reports to collie: collie takes a verdict only from that login.
+
+### After a refused command
+
+Nobody can approve a command in a headless session, so in `auto` Grok Build and Antigravity refuse what they would ask
+about, and may end their run there as if all went well. When that is how a run ended (exit code 0, and nothing the agent
+did after the refusal), poimo-agent goes on in the same conversation, **at most twice per session**:
+
+- the agent is told the command was refused and did not run, not to retry it or work around it, and to go on another way
+  or report the task blocked. poimo-agent never runs or approves the command, and **the permission mode never changes**;
+- it is the same session for poimo: same token, slot, worktree and transcript, and no new `started` or `resumed` event.
+  Every check of a start runs again; `session_setup` and the repo's own setup do not. What the refused run left running
+  in the worktree is stopped, and a review it wrote is dropped;
+- any other ending wins: a stop, a shutdown, a dead token, another MCP server, a failed login, a usage limit, a crash, or
+  poimo saying the session has nothing left to do. A shutdown between two runs suspends the session, and the count
+  (`refusal_resumes` in its `session.json`) outlives a restart.
+
+If it is refused a third time, the session ends as failed. The reason names the command's programs, only those found in
+`PATH` or the worktree and shell builtins, and says its arguments were left out, since they can hold a secret.
+
+A refusal the agent went on after changes nothing. Grok has no field for a refusal, so poimo-agent knows it by its text:
+the list is `grokRefusals`, at the top of `internal/session/grok.go`. A command that did not run with any other text ends
+the session, and poimo-agent's log has that text (secrets redacted): when it is a refusal, add it to the list.
 
 ### Antigravity sessions
 
@@ -855,13 +878,13 @@ Permission modes:
 
 | Mode | An agy session |
 |---|---|
-| `auto` | agy's own `--mode auto`, which runs shell commands in its sandbox, plus a `--settings` allow list with only poimo's tools, reading their descriptions in the session's `HOME`, reading the worktree's `.git` file and, in a review, writing the review file; whatever else agy's auto mode would ask about is refused, another server's tools included, and a refused tool ends the run as failed. On Linux it needs unprivileged user namespaces: where they are restricted (Ubuntu's AppArmor default, `kernel.apparmor_restrict_unprivileged_userns=1`) an `auto` use is declined with that reason. On macOS the sandbox cannot read your home folder (git's and gh's configuration), so committing with your identity, pushing and `gh` may fail: use `full` there for work that opens pull requests or posts reviews. |
+| `auto` | agy's own `--mode auto`, which runs shell commands in its sandbox, plus a `--settings` allow list with only poimo's tools, reading their descriptions in the session's `HOME`, reading the worktree's `.git` file and, in a review, writing the review file; whatever else agy's auto mode would ask about is refused, another server's tools included (see **After a refused command**). On Linux it needs unprivileged user namespaces: where they are restricted (Ubuntu's AppArmor default, `kernel.apparmor_restrict_unprivileged_userns=1`) an `auto` use is declined with that reason. On macOS the sandbox cannot read your home folder (git's and gh's configuration), so committing with your identity, pushing and `gh` may fail: use `full` there for work that opens pull requests or posts reviews. |
 | `full` | `--dangerously-skip-permissions`: nothing is refused, and agy is not confined. |
 | `plan` | Declined. |
 
 agy exits 0 with a successful result even when it refused a tool it needed or never reached poimo, so a run counts as
-finished only with a final `result` event that succeeded, refused nothing, and at least one call to poimo's MCP server
-that worked. A result error that reads as a quota (`RESOURCE_EXHAUSTED`, `429`, "exhausted your capacity"…) is reported
+finished only with a final `result` event that succeeded, did not stop at a refused tool, and at least one call to
+poimo's MCP server that worked. A result error that reads as a quota (`RESOURCE_EXHAUSTED`, `429`, "exhausted your capacity"…) is reported
 as agy's usage limit, with no reset time. Its live transcript is streamed from `agent.log` (see **Transcripts**); no
 token usage is sent for agy. agy runs on its default model.
 

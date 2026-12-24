@@ -203,7 +203,7 @@ func grokInput(c grokCall) any {
 }
 
 // grokResult is a result as text, and whether it failed: {success: ...} worked (but for a command that exited with
-// another code than 0), {failure: ...} or {error: ...} did not.
+// another code than 0), {failure: ...} or {error: ...} did not, and {spawnError: ...} is a command that did not run.
 func grokResult(raw json.RawMessage) (string, bool) {
 	var r map[string]json.RawMessage
 	if json.Unmarshal(raw, &r) != nil || len(r) == 0 {
@@ -218,6 +218,13 @@ func grokResult(raw json.RawMessage) (string, bool) {
 		}
 		_ = json.Unmarshal(v, &code)
 		return grokText(v), code.ExitCode != nil && *code.ExitCode != 0
+	}
+	if v, ok := r["spawnError"]; ok { // refused, or it could not start
+		var e struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(v, &e)
+		return strings.TrimSuffix("The command did not run: "+e.Error, ": "), true
 	}
 	for _, k := range []string{"failure", "error"} {
 		if v, ok := r[k]; ok {

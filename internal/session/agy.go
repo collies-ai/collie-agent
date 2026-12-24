@@ -600,13 +600,15 @@ type agyEvent struct {
 	Event          string `json:"event"`
 	ConversationID string `json:"conversation_id"`
 	StepUpdate     *struct {
+		Index    *int   `json:"step_index"`
 		State    string `json:"state"`
 		StepType string `json:"step_type"`
 		ToolName string `json:"tool_name"`
 		ToolInfo *struct {
 			Name       string `json:"name"`
 			Parameters struct {
-				ServerName string `json:"ServerName"`
+				ServerName  string `json:"ServerName"`
+				CommandLine string `json:"CommandLine"`
 			} `json:"parameters"`
 			Error json.RawMessage `json:"error"`
 		} `json:"tool_info"`
@@ -616,6 +618,7 @@ type agyEvent struct {
 		Status         string `json:"status"`
 		Error          string `json:"error"`
 		FinishedReason string `json:"finished_reason"`
+		Response       string `json:"response"`
 		DeniedActions  []struct {
 			Action      string `json:"action"`
 			DisplayName string `json:"display_name"`
@@ -626,17 +629,10 @@ type agyEvent struct {
 // Observe reads agy's stream-json events: the conversation's id, that a step ran, a call to poimo's server that worked,
 // and the final result (an error, a usage limit, a failed sign-in, the tools it refused); and what it prints instead
 // when it cannot sign in. Its usage is not read: collie takes none for agy yet.
-func (Agy) Observe(line string, o *Observed) {
+func (a Agy) Observe(line string, o *Observed) {
 	line = strings.TrimSpace(line)
 	if !strings.HasPrefix(line, "{") {
-		switch {
-		case strings.HasPrefix(line, "Authentication required"), strings.HasPrefix(line, "Error: not signed in"):
-			if o.AuthFailure == "" {
-				o.AuthFailure = "agy is not signed in"
-			}
-		case strings.HasPrefix(line, "Error: "):
-			o.ErrorLine = strings.TrimPrefix(line, "Error: ")
-		}
+		a.ObserveStderr(line, o)
 		return
 	}
 	var e agyEvent
@@ -663,12 +659,34 @@ func (Agy) Observe(line string, o *Observed) {
 			s.ToolInfo != nil && len(s.ToolInfo.Error) == 0 && s.ToolInfo.Parameters.ServerName == MCPServerName {
 			o.MCPReached = true
 		}
+		// A step that starts after a refusal is the agent going on; a later update of an earlier one is not.
+		if s.Index == nil || !o.steps[*s.Index] {
+			o.NotRun = nil
+			if s.Index != nil {
+				if o.steps == nil {
+					o.steps = map[int]bool{}
+				}
+				o.steps[*s.Index] = true
+			}
+		}
+		if s.StepType == "tool" && s.State == "ERROR" {
+			text := agyErrorText(s.Error)
+			if text == "" && s.ToolInfo != nil {
+				text = agyErrorText(s.ToolInfo.Error)
+			}
+			if strings.HasPrefix(text, agyRefusal) {
+				o.RefusedStep, o.NotRun = true, &notRun{refused: true, err: text}
+				if name == "run_command" && s.ToolInfo != nil {
+					o.NotRun.command = s.ToolInfo.Parameters.CommandLine
+				}
+			}
+		}
 	case "result":
 		r := e.Result
 		if r == nil {
 			return
 		}
-		o.Result = true
+		o.Result, o.Answered = true, strings.TrimSpace(r.Response) != ""
 		for _, d := range r.DeniedActions {
 			o.Refused = append(o.Refused, strings.TrimSpace(d.DisplayName+" ("+d.Action+")"))
 		}
@@ -690,8 +708,39 @@ func (Agy) Observe(line string, o *Observed) {
 	}
 }
 
+// ObserveStderr reads what agy prints that is no event: that it is not signed in, and its last error.
+func (Agy) ObserveStderr(line string, o *Observed) {
+	line = strings.TrimSpace(line)
+	switch {
+	case strings.HasPrefix(line, "Authentication required"), strings.HasPrefix(line, "Error: not signed in"):
+		if o.AuthFailure == "" {
+			o.AuthFailure = "agy is not signed in"
+		}
+	case strings.HasPrefix(line, "Error: "):
+		o.ErrorLine = strings.TrimPrefix(line, "Error: ")
+	}
+}
+
+// agyRefusal starts the error of a tool step agy refused; a command that ran and failed has another.
+const agyRefusal = "permission check failed"
+
+func agyErrorText(raw json.RawMessage) string {
+	var e struct {
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(raw, &e)
+	return strings.TrimSpace(e.Message)
+}
+
+// EndedRefused: agy ends its run at a tool nobody could approve with exit code 0 and a successful result, which lists it
+// in denied_actions and has no text. denied_actions alone does not tell: agy may have gone on after the refusal.
+func (Agy) EndedRefused(o Observed, exitCode int) bool {
+	return exitCode == 0 && o.Result && o.ResultError == "" && o.AuthFailure == "" && o.UsageLimit == "" &&
+		len(o.Refused) > 0 && !o.Answered && (o.NotRun != nil || !o.RefusedStep)
+}
+
 // EndProblem says why a session that ended by itself did not do its job, or "": agy exits 0, with a successful result,
-// also when it refused a tool it needed or never reached poimo's MCP server.
+// also when it stopped at a tool it refused (EndedRefused) or never reached poimo's MCP server.
 func (Agy) EndProblem(o Observed, exitCode int) string {
 	why := ""
 	switch {
@@ -701,7 +750,9 @@ func (Agy) EndProblem(o Observed, exitCode int) string {
 		why = "Antigravity ended with an error: " + o.ResultError
 	case exitCode != 0:
 		why = fmt.Sprintf("Antigravity exited with code %d", exitCode)
-	case len(o.Refused) > 0:
+	case (Agy{}).EndedRefused(o, exitCode) && o.NotRun != nil && o.NotRun.command != "":
+		why = "Antigravity stopped at a command it may not run in this permission mode: " + o.NotRun.name()
+	case (Agy{}).EndedRefused(o, exitCode):
 		why = "Antigravity stopped on a tool it may not use in this permission mode: " + strings.Join(o.Refused, ", ")
 	case !o.MCPReached:
 		why = "Antigravity could not reach poimo's MCP server: no call to " + MCPServerName + " worked in the session"
