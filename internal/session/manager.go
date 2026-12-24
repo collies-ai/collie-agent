@@ -24,6 +24,7 @@ import (
 	"github.com/creack/pty"
 
 	"github.com/collies-ai/collie-agent/internal/bindings"
+	"github.com/collies-ai/collie-agent/internal/config"
 	"github.com/collies-ai/collie-agent/internal/discovery"
 	"github.com/collies-ai/collie-agent/internal/dispatch"
 	"github.com/collies-ai/collie-agent/internal/machine"
@@ -107,6 +108,9 @@ type Manager struct {
 	DoneQuiet time.Duration
 	// Setup is the local config's session_setup: a command per purpose run in the worktree before the agent starts.
 	Setup map[string]string
+	// RepoSetup is the local config's repo_setup: the repos whose own setup command (RepoSetupFile) runs in a new
+	// worktree, after Setup and before the agent starts. None by default.
+	RepoSetup config.RepoSetup
 	// GitHubLoginTimeout is how long the started event waits for gh to tell the session's GitHub login (githubLogin)
 	// before it goes out without one. Default 5 seconds.
 	GitHubLoginTimeout time.Duration
@@ -1026,6 +1030,7 @@ func (m *Manager) defaultCommit(ctx context.Context, s dispatch.Session) string 
 func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, binary, dir, worktree string, resume *worktreeMeta, emit func(string, func(context.Context) error), co *coordinatorLaunch) (int, Observed, ending, error) {
 	fail := func(err error) (int, Observed, ending, error) { return -1, Observed{}, ending{}, notStarted{err} }
 	var agentSession, prompt, note string
+	setupCommit := ""    // where the worktree was created, for the repo's own setup (repoSetup)
 	prCheckout := false  // the worktree is an unvetted PR head: the agent starts without the repo's own configuration
 	agentResume := false // a new collie session that resumes an earlier agent session (a coordinator's)
 	// The GitHub login the started event names: a resumed session sends no started event, and asks gh nothing.
@@ -1080,6 +1085,12 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 				return fail(fmt.Errorf("creating the worktree: %w", err))
 			}
 			dropFetchRef(ctx, s.Binding.Folder, dir)
+			// Taken before session_setup, which could move the branch.
+			if repoSetupPurpose(s) != "" {
+				if setupCommit, err = git(ctx, s.Binding.Folder, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch+"^{commit}"); err != nil {
+					return fail(fmt.Errorf("reading the worktree's commit: %w", err))
+				}
+			}
 			if commit != "" {
 				if err := updateMeta(dir, func(r *worktreeMeta) { r.PRHead = commit }); err != nil {
 					return fail(fmt.Errorf("writing the session record: %w", err))
@@ -1088,8 +1099,16 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 			}
 		}
 		if co == nil || !co.Retry { // a retry's setup already ran
-			if err := m.setup(ctx, s, worktree); err != nil {
-				return fail(err)
+			err := m.setup(ctx, s, worktree)
+			if err == nil && m.stopRequested(s.ID) == "" {
+				err = m.repoSetup(ctx, s, dir, worktree, setupCommit)
+			}
+			// Stopped meanwhile: the agent never starts.
+			if stopped := m.stopRequested(s.ID); stopped != "" {
+				return -1, Observed{}, ending{stopped: stopped, dropReview: true}, notStarted{errors.New("stopped before the agent started")}
+			}
+			if err != nil {
+				return -1, Observed{}, ending{reason: err.Error()}, notStarted{err}
 			}
 		}
 		var prBase string // the default branch's commit, for a review at a PR's head
@@ -2172,11 +2191,7 @@ func (m *Manager) setup(ctx context.Context, s dispatch.Session, worktree string
 	out, err := cmd.CombinedOutput()
 	m.logf("session %d: session_setup (%s): %s", s.ID, s.Dispatch.Purpose, strings.TrimSpace(string(out)))
 	if err != nil {
-		tail := strings.TrimSpace(string(out))
-		if len(tail) > 300 {
-			tail = tail[len(tail)-300:]
-		}
-		return fmt.Errorf("session_setup for %s failed: %v: %s", s.Dispatch.Purpose, err, tail)
+		return fmt.Errorf("session_setup for %s failed: %v: %s", s.Dispatch.Purpose, err, m.tail(s, out))
 	}
 	return nil
 }

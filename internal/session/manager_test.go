@@ -1632,13 +1632,42 @@ func TestTheStartedEventHasNoGitHubLoginWhenGhCannotTell(t *testing.T) {
 
 func TestAFailingSessionSetupStopsTheSession(t *testing.T) {
 	m, api, repo, out := env(t)
-	m.Setup = map[string]string{"code": "echo no identity >&2; exit 3"}
+	m.Secrets = []string{"machine-token-1"}
+	m.Setup = map[string]string{"code": "echo no identity for machine-token-1 >&2; exit 3"}
 	run(t, m, session(91, "claude", repo, "auto"))
 	if _, err := os.Stat(filepath.Join(out, "claude")); !os.IsNotExist(err) {
 		t.Error("the agent ran although its setup failed")
 	}
-	if _, finished := api.snapshot(); len(finished) != 1 || finished[0] != -1 {
-		t.Errorf("finished = %v, want -1", finished)
+	finished, reasons, _, _ := finishedEvents(api)
+	if len(finished) != 1 || finished[0] != -1 {
+		t.Fatalf("finished = %v, want -1", finished)
+	}
+	// poimo hears why, without this machine's secrets.
+	if !strings.Contains(reasons[0], "session_setup for code failed: exit status 3: no identity for ") || strings.Contains(reasons[0], "machine-token-1") {
+		t.Errorf("reason = %q, want why session_setup failed, without the machine token", reasons[0])
+	}
+}
+
+// A stop that comes while session_setup runs ends the session when it returns: no agent is started to be killed.
+func TestAStopDuringSessionSetupStartsNoAgent(t *testing.T) {
+	m, api, repo, out := env(t)
+	marker := filepath.Join(out, "setup")
+	m.Setup = map[string]string{"code": "touch " + shellQuote(marker) + "; sleep 0.5"}
+	done := make(chan struct{})
+	if err := m.Start(context.Background(), session(96, "codex", repo, "auto"), func() { close(done) }); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "session_setup to run", func() bool { return exists(marker) })
+	m.Stop(96, "the build was sent back")
+	if !finishesWithin(done, 10*time.Second) {
+		t.Fatal("the stopped session still runs")
+	}
+	if started, _ := api.snapshot(); len(started) != 0 {
+		t.Errorf("started = %q: the agent was started for a session poimo had stopped", started)
+	}
+	finished, reasons, _, _ := finishedEvents(api)
+	if len(finished) != 1 || finished[0] != -1 || reasons[0] != "stopped by poimo: the build was sent back" {
+		t.Errorf("finished = %v, reasons = %q", finished, reasons)
 	}
 }
 

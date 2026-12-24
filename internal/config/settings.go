@@ -30,6 +30,10 @@ type Settings struct {
 	// research, reviewer, qa-browser): e.g. give the reviewer its own git and GitHub identity. A command that fails
 	// stops the session before the agent runs.
 	SessionSetup map[string]string `json:"session_setup,omitempty"`
+	// RepoSetup turns on, for every repo or for some, the setup command a repo has in its own .poimo/agent.json: it runs
+	// in a session's worktree after SessionSetup and before the agent starts. It is the repo's code, run as this user
+	// outside the agent's sandbox, so it is off until the machine's owner turns it on here.
+	RepoSetup RepoSetup `json:"repo_setup,omitzero"`
 	// PhoneNotifications lets Claude Code sessions push to the person's phone (Remote Control). Off by default: every
 	// session collie starts would otherwise notify, and the person follows them in collie.
 	PhoneNotifications bool `json:"phone_notifications,omitempty"`
@@ -108,6 +112,58 @@ func (p AgentPin) Primary() string {
 		return ""
 	}
 	return p[0]
+}
+
+// RepoSetup is the repos whose own setup command may run on this machine. In config.json it is true (all of them) or a
+// list of GitHub repos ("owner/name"); absent, false or an empty list is none.
+type RepoSetup struct {
+	All   bool
+	Repos []string // lowercase
+}
+
+// UnmarshalJSON reads a boolean or an array of "owner/name". Anything else is an error rather than a silent off.
+func (r *RepoSetup) UnmarshalJSON(data []byte) error {
+	var all bool
+	if err := json.Unmarshal(data, &all); err == nil {
+		*r = RepoSetup{All: all}
+		return nil
+	}
+	var repos []string
+	if err := json.Unmarshal(data, &repos); err != nil {
+		return errors.New(`repo_setup is true, false or a list of repos ("owner/name")`)
+	}
+	var out RepoSetup
+	for _, repo := range repos {
+		name := strings.ToLower(strings.TrimSpace(repo))
+		owner, rest, ok := strings.Cut(name, "/")
+		if !ok || owner == "" || rest == "" || strings.ContainsAny(rest, "/:") || strings.Contains(owner, ":") {
+			return fmt.Errorf("repo_setup: %q is not a GitHub repo as \"owner/name\"", repo)
+		}
+		if !slices.Contains(out.Repos, name) {
+			out.Repos = append(out.Repos, name)
+		}
+	}
+	*r = out
+	return nil
+}
+
+// MarshalJSON writes what UnmarshalJSON reads.
+func (r RepoSetup) MarshalJSON() ([]byte, error) {
+	if r.All || len(r.Repos) == 0 {
+		return json.Marshal(r.All)
+	}
+	return json.Marshal(r.Repos)
+}
+
+// IsZero says whether it is off for every repo.
+func (r RepoSetup) IsZero() bool { return !r.All && len(r.Repos) == 0 }
+
+// Equal says whether both turn on the same repos.
+func (r RepoSetup) Equal(o RepoSetup) bool { return r.All == o.All && slices.Equal(r.Repos, o.Repos) }
+
+// For says whether it is on for a repo ("owner/name"; "" is a clone whose origin is no GitHub repo, on only with All).
+func (r RepoSetup) For(repo string) bool {
+	return r.All || (repo != "" && slices.Contains(r.Repos, strings.ToLower(repo)))
 }
 
 // DiscoverSources are the sources Discover accepts.
