@@ -687,12 +687,16 @@ func (m *Manager) resume(ctx context.Context, id int64, dir string, rec worktree
 		m.cleanup(id, dir)
 		return
 	}
+	mode := bindings.SavedMode(rec.PermissionMode, rec.PermissionFrom)
+	if rec.PermissionMode == "full" && mode != "full" {
+		m.logf("session %d: it was in permission mode full, and its record does not say that this machine's config.json set it: resuming it in %s", id, mode)
+	}
 	s := dispatch.Session{
 		ID:       id,
 		Dispatch: *rec.Dispatch,
 		Agent:    rec.Agent,
 		Binding: bindings.Binding{Binding: machine.Binding{RunnerID: rec.Dispatch.RunnerID, Project: rec.Dispatch.Project,
-			Codebase: rec.Dispatch.Codebase, Folder: rec.Repo, PermissionMode: rec.PermissionMode}},
+			Codebase: rec.Dispatch.Codebase, Folder: rec.Repo, PermissionMode: mode}, PermissionFrom: rec.PermissionFrom},
 		Accepted: machine.Accepted{SessionID: id, DispatchID: rec.Dispatch.DispatchID, MCPURL: tok.MCPURL, SessionToken: tok.Token, ExpiresAt: tok.ExpiresAt},
 	}
 	m.run(ctx, s, a, binary, &rec)
@@ -1060,7 +1064,8 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		}
 		d := s.Dispatch
 		if err := updateMeta(dir, func(r *worktreeMeta) {
-			r.SessionID, r.Dispatch, r.Agent, r.PermissionMode, r.AgentSession = s.ID, &d, s.Agent, s.Binding.PermissionMode, agentSession
+			r.SessionID, r.Dispatch, r.Agent, r.AgentSession = s.ID, &d, s.Agent, agentSession
+			r.PermissionMode, r.PermissionFrom = s.Binding.PermissionMode, s.Binding.PermissionFrom
 			if d.Purpose == "reviewer" {
 				r.ReviewSchema, r.ReviewFile = filepath.Join(dir, "review.schema.json"), filepath.Join(dir, ReviewFile)
 			}

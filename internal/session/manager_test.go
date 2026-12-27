@@ -1811,7 +1811,7 @@ func suspend(t *testing.T, m *Manager, s dispatch.Session, ready func() bool) {
 // restart is a new poimo-agent run on the same sessions directory: it resumes what the last one left and waits for it.
 func restart(t *testing.T, old *Manager, api *fakeAPI) (*Manager, *adopter, map[int64][]string) {
 	t.Helper()
-	m := &Manager{API: old.API, Dir: old.Dir, MaxConcurrency: 2, RemoteControl: old.RemoteControl, KillGrace: 200 * time.Millisecond, RetryWait: time.Millisecond,
+	m := &Manager{API: old.API, Dir: old.Dir, MaxConcurrency: 2, Log: old.Log, RemoteControl: old.RemoteControl, KillGrace: 200 * time.Millisecond, RetryWait: time.Millisecond,
 		AnswerSettle: 10 * time.Millisecond, AnswerKeyGap: 10 * time.Millisecond, ResumeURLWait: 5 * time.Second}
 	ad := &adopter{}
 	var mu sync.Mutex
@@ -1890,7 +1890,9 @@ func TestAGracefulShutdownSuspendsTheSession(t *testing.T) {
 func TestARestartResumesAClaudeSession(t *testing.T) {
 	m, api, repo, out := env(t)
 	m.RemoteControl = true
-	suspend(t, m, session(52, "claude", repo, "full"), func() bool { s, _ := api.snapshot(); return len(s) >= 2 })
+	s := session(52, "claude", repo, "full")
+	s.Binding.PermissionFrom = bindings.FromMachine
+	suspend(t, m, s, func() bool { s, _ := api.snapshot(); return len(s) >= 2 })
 	uuid := func() string { r, _ := readMeta(filepath.Join(m.Dir, "52")); return r.AgentSession }()
 
 	m2, ad, notes := restart(t, m, api)

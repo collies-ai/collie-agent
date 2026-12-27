@@ -304,7 +304,8 @@ instead.
     (fetched from `origin`, whatever the clone's `origin/HEAD` says). Headless, nothing can answer a permission
     prompt: what the mode would ask you about is refused. With `auto` on a Claude Code without auto mode, which falls
     back to `acceptEdits`, that includes shell commands: allow the scripts the loop runs with a permission rule in your
-    Claude Code settings, or bind the codebase with `full`. Its prompt is collie's codebase loop prompt
+    Claude Code settings, or set `full` for that binding in this machine's `config.json` (see
+    [Permission modes](#permission-modes)). Its prompt is collie's codebase loop prompt
     (`LOOP_PROMPT_CODEBASE`): it reads the files and runs the scripts its instructions ask for, never claims tasks,
     and commits, pushes or opens pull requests only when its instructions say so. Its worktree and branch are
     removed when the run ends. A loop binding (no folder) declines it.
@@ -367,7 +368,8 @@ instead.
   - a headless session (coordinator, loops) whose start event (`init`) says collie's server did not come up
     (`needs-auth` or `failed`) is stopped right away, and its `finished` event tells collie why (`collie MCP
     unavailable in the session: needs auth`): collie fails the run with that reason instead of a generic one;
-  - the binding's permission mode (from collie, or from the local config: see below) maps to Claude Code / Codex as:
+  - the binding's permission mode (`auto` or `plan` from collie, any of the three from the local config, the only one that
+    can set `full`: see [Permission modes](#permission-modes)) maps to Claude Code / Codex as:
 
     | Mode | Claude Code `--permission-mode` | Codex `--sandbox` |
     | --- | --- | --- |
@@ -444,7 +446,7 @@ instead.
     reviewed, which collie needs to auto-merge an approved PR at that head), as collie's review steps ask. Codex is also held to that shape (`--output-schema` / `-o`). poimo-agent
     checks the answer (Grok Build's against the whole shape) and sends it to collie with the session's end;
   - output goes to `<profile dir>/sessions/<id>/agent.log`, next to the session's private files (MCP config, hooks)
-    and its record, `session.json` (0600: repo, worktree, branch, the dispatch, agent, permission mode and the agent's
+    and its record, `session.json` (0600: repo, worktree, branch, the dispatch, agent, permission mode and where it came from, and the agent's
     own session id; never the session token). When the agent exits (or the token dies, or it sat idle) poimo-agent
     reports the exit code, stops the processes still running in the worktree (whatever the agent left outside its process group, such as a `nohup … &` or a dev server that daemonizes: SIGTERM, then SIGKILL after 5 seconds) and removes the worktree and the branch it created.
     Lifecycle reports never hold the agent up.
@@ -609,7 +611,7 @@ Since this setting was added it is off by default, so a machine upgraded from an
 session links until you turn it on. It applies after `poimo-agent service restart`.
 
 `permission_mode` (`auto`, `full` or `plan`) is the mode of every binding on this machine: when it is set, the mode
-chosen in collie is ignored. A pin matches a binding from collie by `runner_id`, or by `project` + `codebase`
+chosen in collie is ignored (see [Permission modes](#permission-modes)). A pin matches a binding from collie by `runner_id`, or by `project` + `codebase`
 (+ `purpose`, + `environment` for an ops binding: a pin without them matches any), and replaces the fields it sets, its `permission_mode` included (it wins over the machine's);
 `disabled` turns that binding off on this machine. An unknown permission mode is an error, never a silent default.
 `poimo-agent status` shows each binding's mode and where it comes from, and an ops binding's environment. A pinned folder must still be inside the root
@@ -619,6 +621,36 @@ The running agent rereads `config.json` at every heartbeat (30 seconds): new roo
 look for repos again right away, and pins and `permission_mode` apply to the bindings. `max_concurrency`,
 `session_setup`, `repo_setup`, `phone_notifications` and `remote_control` apply after `poimo-agent service restart`. A `config.json` that does not
 load is logged and the settings in use are kept.
+
+### Permission modes
+
+`full` runs an agent without permission checks, and **only this machine's `config.json` can turn it on**. collie can choose
+`auto` or `plan` for a use; anything else it sends, `full` included, runs in `auto`. The work is still taken, with one
+exception: Antigravity cannot run in `auto` on a Linux that restricts user namespaces, so it declines the work there.
+
+For every use on this machine, the ones added later in collie too:
+
+```json
+{ "permission_mode": "full" }
+```
+
+For one use, by its runner id (the `#12` in `poimo-agent status`):
+
+```json
+{ "bindings": [ { "runner_id": 12, "folder": "~/code/poimo-agent", "permission_mode": "full" } ] }
+```
+
+A pin by `runner_id` follows the use when its project or folder changes in collie. With `folder` in the pin, as above, the
+use always runs in that folder.
+
+- `poimo-agent status` shows each binding's mode, where it comes from, and when collie asked for `full` and did not get it:
+  `permissions auto (poimo asked for full; only this machine's config.json can set it)`. The log says it too.
+- A running session keeps its mode. One resumed after a restart keeps `full` only if `config.json` had set it; a session
+  recorded by a version that did not save where its mode came from resumes in `auto`.
+- **If you had chosen `full` in collie**, set it here. The uses that need it most are Grok Build reviews and Antigravity on
+  macOS when it opens pull requests or posts reviews.
+
+This limits what collie can ask for. It does not protect `config.json` from an agent that already runs as your user.
 
 ## Develop
 
@@ -828,7 +860,8 @@ coordinator, loops, ops, qa-browser) are declined with the reason.
   Grok cannot be held to a schema with a Cursor sign-in. An invalid one is not sent. A review that ends without a valid
   verdict says so in its reason, and keeps Grok's exit code.
 
-Set the permission mode of a use with Grok Build reviews to **`full`** (recommended) or `auto`. poimo-agent never changes it:
+Run a use with Grok Build reviews in **`full`** (recommended), which only this machine's `config.json` can set (see
+[Permission modes](#permission-modes)), or in `auto`. A `full` chosen in collie runs in `auto`:
 
 | Mode | A Grok Build review |
 |---|---|
@@ -836,7 +869,7 @@ Set the permission mode of a use with Grok Build reviews to **`full`** (recommen
 | `auto` | Usually finishes. Grok may refuse a command, such as posting the review with `gh`. It goes on up to twice (see **After a refused command**); if it still stops there, that review is lost and runs again. It is not a sandbox either. |
 | `plan` | Declined: Grok could not read the pull request with `gh` or write its verdict. |
 
-The mode belongs to the use, so it applies to Claude Code and Codex too when they share it.
+The mode applies to the whole use, so it applies to Claude Code and Codex too when they share it.
 
 One session may go on to another pull request (a stack, or the next review). It holds the session token by then, and only
 a resume checks the folder again. Grok Build 2.0.21 did not load a `poimo_agent` that showed up mid-session.
@@ -911,7 +944,7 @@ Permission modes:
 
 | Mode | An agy session |
 |---|---|
-| `auto` | agy's own `--mode auto`, which runs shell commands in its sandbox, plus a `--settings` allow list with only poimo's tools, reading their descriptions in the session's `HOME`, reading the worktree's `.git` file and, in a review, writing the review file; whatever else agy's auto mode would ask about is refused, another server's tools included (see **After a refused command**). On Linux it needs unprivileged user namespaces: where they are restricted (Ubuntu's AppArmor default, `kernel.apparmor_restrict_unprivileged_userns=1`) an `auto` use is declined with that reason. On macOS the sandbox cannot read your home folder (git's and gh's configuration), so committing with your identity, pushing and `gh` may fail: use `full` there for work that opens pull requests or posts reviews. |
+| `auto` | agy's own `--mode auto`, which runs shell commands in its sandbox, plus a `--settings` allow list with only poimo's tools, reading their descriptions in the session's `HOME`, reading the worktree's `.git` file and, in a review, writing the review file; whatever else agy's auto mode would ask about is refused, another server's tools included (see **After a refused command**). On Linux it needs unprivileged user namespaces: where they are restricted (Ubuntu's AppArmor default, `kernel.apparmor_restrict_unprivileged_userns=1`) an `auto` use is declined with that reason. On macOS the sandbox cannot read your home folder (git's and gh's configuration), so committing with your identity, pushing and `gh` may fail: set `full` there in `config.json` (see [Permission modes](#permission-modes)) for work that opens pull requests or posts reviews. |
 | `full` | `--dangerously-skip-permissions`: nothing is refused, and agy is not confined. |
 | `plan` | Declined. |
 
@@ -1063,7 +1096,7 @@ poimo-agent talks to collie over HTTPS:
   `POST /oauth/token` with `grant_type=urn:ietf:params:oauth:grant-type:device_code` until collie answers
   `{machine_id, machine_token}`. It waits `interval` seconds between polls and 5 more after every `slow_down`.
 - `POST /machine/v1/heartbeat` with `Authorization: Bearer <machine_token>` and
-  `{version, os, max_concurrency, agents, supported_agents, agent_purposes, running, busy_sessions, agent_auth, agent_limits, roots_count, self_update: {supported, reason}, capabilities: {dispatch_agent}, allowed_agents, agent_usage, agent_accounts}` every 30 seconds (backing off up to 5 minutes on
+  `{version, os, max_concurrency, agents, supported_agents, agent_purposes, running, busy_sessions, agent_auth, agent_limits, roots_count, self_update: {supported, reason}, capabilities: {dispatch_agent}, allowed_agents, permission_modes, agent_usage, agent_accounts}` every 30 seconds (backing off up to 5 minutes on
   errors). `supported_agents` (always sent, `["claude","codex","grok","agy"]`) lists the agents this version can run: one in it
   and not in `agents` is not installed here. `agent_purposes` (always sent, `{"agy": ["code", "research", "reviewer"], "grok": ["code", "research", "reviewer"]}`)
   lists the purposes of each agent this version does not run for all of them, by the same rule that declines an offer. `busy_sessions` (`[{session_id, since}]`, always sent, `[]` for none) lists the running sessions whose agent
@@ -1079,6 +1112,9 @@ poimo-agent talks to collie over HTTPS:
   `allowed_agents` (`[{runner_id, purpose, agents}]`, always sent, `[]` for none) lists each binding × purpose whose
   local `agents` pin leaves out an agent collie configured for it, with the agents this machine will run there; on a
   code binding, research and loops that run on the code agent follow the code pin. collie then names only those.
+  `permission_modes` (`[{runner_id, mode: "auto"|"full"|"plan", from: "collie"|"machine"|"pin"}]`, always sent, `[]` for
+  none) is the mode a new session of each binding this machine serves runs in, after its local config, and where it comes
+  from; `full` never comes from `collie`. Refused, coordinator and loop bindings are left out. A change is sent right after it is applied.
   `agent_usage` (`[{agent, state: "plan"|"near_limit"|"on_credit", billing: "subscription"|"api", windows: [{name,
   used_percent, resets_at}], until, source: "session"|"probe"|"peer", at}]`, always sent, `[]` when nothing is known)
   is each agent's usage state (see **Agent usage and billing**).

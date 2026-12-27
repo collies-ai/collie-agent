@@ -41,6 +41,9 @@ type worktreeMeta struct {
 	Dispatch       *machine.Dispatch `json:"dispatch,omitempty"`
 	Agent          string            `json:"agent,omitempty"`
 	PermissionMode string            `json:"permission_mode,omitempty"`
+	// PermissionFrom is where PermissionMode came from (bindings.Binding.PermissionFrom): a resume keeps full only when
+	// this machine's config set it. Empty in the records of versions that did not save it.
+	PermissionFrom string `json:"permission_from,omitempty"`
 	// AgentSession is the agent's own id for the session: the Claude Code session uuid (--session-id) or the Codex
 	// thread id (thread.started). Without it the session cannot be resumed.
 	AgentSession string `json:"agent_session,omitempty"`

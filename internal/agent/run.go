@@ -169,6 +169,8 @@ type Runner struct {
 	exact   []string
 	// resync says the last bindings sync failed after the exact folders changed: the next heartbeat or scan retries it.
 	resync atomic.Bool
+	// lowered are the bindings whose full from collie was already logged as lowered to auto. Guarded by syncMu.
+	lowered map[int64]bool
 
 	// rescan asks the inventory loop to look for repos now (buffer 1: a burst of signals is one rescan).
 	rescan chan struct{}
@@ -604,6 +606,7 @@ func (r *Runner) heartbeatLoop(ctx context.Context, bound chan struct{}) error {
 		if r.dispatcher != nil {
 			hb.Running = r.dispatcher.Running()
 			hb.AllowedAgents = r.dispatcher.AllowedAgents()
+			hb.PermissionModes = r.dispatcher.PermissionModes()
 		}
 		if br, ok := r.Sessions.(BusyReporter); ok {
 			hb.BusySessions = br.Busy()
@@ -748,18 +751,38 @@ func (r *Runner) syncBindings(ctx context.Context) error {
 	}
 	allowed := r.allowed() // read under syncMu: a discovery that changes it after this point syncs again
 	resolved := bindings.Resolve(server, r.settings(), allowed)
+	before := r.dispatcher.PermissionModes()
 	r.dispatcher.SetBindings(resolved, allowed)
 	r.resync.Store(false)
+	if !slices.Equal(before, r.dispatcher.PermissionModes()) {
+		r.signalBeat() // collie learns the new modes now, not at the next heartbeat interval
+	}
+	r.logLowered(resolved)
 	states := make([]config.BindingState, 0, len(resolved))
 	for _, b := range resolved {
 		if !b.Usable() {
 			r.logger().Printf("refusing binding %d (%s/%s): %s", b.RunnerID, b.Project, b.Codebase, b.Refused)
 		}
 		states = append(states, config.BindingState{RunnerID: b.RunnerID, Project: b.Project, Codebase: b.Codebase, Folder: b.Folder,
-			Purpose: b.Purpose, Environment: b.Environment, Pinned: b.Pinned, Refused: b.Refused, PermissionMode: b.PermissionMode, PermissionFrom: b.PermissionFrom})
+			Purpose: b.Purpose, Environment: b.Environment, Pinned: b.Pinned, Refused: b.Refused, PermissionMode: b.PermissionMode, PermissionFrom: b.PermissionFrom, FullLowered: b.FullLowered})
 	}
 	r.updateState(func(st *config.State) { st.Bindings = states })
 	return nil
+}
+
+// logLowered logs each binding whose full from collie runs in auto, once until that changes. It runs under syncMu.
+func (r *Runner) logLowered(bs []bindings.Binding) {
+	lowered := map[int64]bool{}
+	for _, b := range bs {
+		if !b.FullLowered {
+			continue
+		}
+		lowered[b.RunnerID] = true
+		if !r.lowered[b.RunnerID] {
+			r.logger().Printf("binding %d (%s/%s): poimo asked for permission mode full; it runs in %s, only this machine's config.json can set full", b.RunnerID, b.Project, b.Codebase, b.PermissionMode)
+		}
+	}
+	r.lowered = lowered
 }
 
 // inventoryLoop looks for repos and reports the ones that match a codebase: now, every InventoryInterval, and right

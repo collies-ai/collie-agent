@@ -56,6 +56,9 @@ type Heartbeat struct {
 	// AllowedAgents are the binding × purpose pairs whose local agents pin narrows what collie configured, with the
 	// agents this machine will run: collie dispatches only those there. Always sent, [] when nothing is narrowed.
 	AllowedAgents []AllowedAgents `json:"allowed_agents"`
+	// PermissionModes is the mode each binding this machine serves really runs in, after its local config. Always sent,
+	// [] for none.
+	PermissionModes []PermissionMode `json:"permission_modes"`
 	// AgentUsage is where each agent stands against its plan on this machine (plan, near its limit, on credit) and
 	// how its sessions are billed: collie moves work away from an agent on credit. Always sent, [] when unknown.
 	AgentUsage []AgentUsage `json:"agent_usage"`
@@ -128,6 +131,14 @@ type AllowedAgents struct {
 	RunnerID int64    `json:"runner_id"`
 	Purpose  string   `json:"purpose"`
 	Agents   []string `json:"agents"`
+}
+
+// PermissionMode is the mode (auto, full or plan) a new session of one binding runs in and where it comes from: collie,
+// machine (config.json's permission_mode) or pin (a pinned binding's). full never comes from collie.
+type PermissionMode struct {
+	RunnerID int64  `json:"runner_id"`
+	Mode     string `json:"mode"`
+	From     string `json:"from"`
 }
 
 // Capabilities are the features of this poimo-agent collie must know about. DispatchAgent: it runs the agent a
@@ -256,6 +267,9 @@ func (c *Client) Heartbeat(ctx context.Context, hb Heartbeat) (*HeartbeatRespons
 	}
 	if hb.AllowedAgents == nil {
 		hb.AllowedAgents = []AllowedAgents{}
+	}
+	if hb.PermissionModes == nil {
+		hb.PermissionModes = []PermissionMode{}
 	}
 	hb.AgentUsage = append([]AgentUsage{}, hb.AgentUsage...)
 	for i := range hb.AgentUsage {

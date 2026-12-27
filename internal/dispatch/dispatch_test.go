@@ -183,6 +183,29 @@ func TestTheBindingsPermissionModeIsChecked(t *testing.T) {
 	}
 }
 
+// A full from collie never declines the work: the offer is accepted and its session gets auto.
+func TestAFullFromCollieIsAcceptedInAuto(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sent := range []string{"full", "Full", "bypassPermissions", "danger-full-access", ""} {
+		api, sess := &fakeAPI{}, &fakeSessions{}
+		d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 4}
+		sb := binding(1, root, 2).Binding
+		sb.PermissionMode = sent
+		allowed := bindings.Allowed{Roots: []string{root}}
+		d.SetBindings(bindings.Resolve([]machine.Binding{sb}, nil, allowed), allowed)
+		_ = d.Handle(context.Background(), offer(1, 1))
+		if len(api.acks) != 1 || !api.acks[0].Accept || len(sess.started) != 1 || sess.started[0].Binding.PermissionMode != "auto" {
+			t.Errorf("%q: acks %+v, started %+v", sent, api.acks, sess.started)
+		}
+		if got := fmt.Sprint(d.PermissionModes()); got != "[{1 auto collie}]" {
+			t.Errorf("%q: PermissionModes = %s", sent, got)
+		}
+	}
+}
+
 func TestWithoutASessionRunnerEveryOfferIsDeclined(t *testing.T) {
 	api := &fakeAPI{}
 	d := &Dispatcher{API: api, Sessions: Unsupported{}, MaxConcurrency: 2}

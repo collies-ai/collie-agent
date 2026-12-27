@@ -780,6 +780,9 @@ func (a *App) status(p config.Profile, args []string) int {
 				if b.PermissionFrom != "" && b.PermissionFrom != "collie" {
 					line += " from the " + b.PermissionFrom
 				}
+				if b.FullLowered {
+					line += " (poimo asked for full; only this machine's config.json can set it)"
+				}
 			}
 			if b.Refused != "" {
 				line += " — refused: " + b.Refused

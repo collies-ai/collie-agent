@@ -175,7 +175,7 @@ func TestTheMachinesPermissionModeOverridesCollieAndAPinOverridesIt(t *testing.T
 	}
 
 	got := Resolve(server, &config.Settings{RootFolders: []string{root}}, roots(root))
-	if got[0].PermissionMode != "auto" || got[0].PermissionFrom != "collie" || got[1].PermissionMode != "full" {
+	if got[0].PermissionMode != "auto" || got[0].PermissionFrom != "collie" || got[1].PermissionMode != "auto" {
 		t.Errorf("without local settings: %+v", got)
 	}
 
@@ -187,6 +187,72 @@ func TestTheMachinesPermissionModeOverridesCollieAndAPinOverridesIt(t *testing.T
 	}
 	if got[1].PermissionMode != "auto" || got[1].PermissionFrom != "pin" {
 		t.Errorf("the pin did not override the machine's mode: %+v", got[1])
+	}
+}
+
+// Nothing collie sends gives full, with or without a pin that sets no mode; plan stays plan.
+func TestCollieCannotAskForFull(t *testing.T) {
+	root := realDir(t)
+	pins := map[string][]config.PinnedBinding{
+		"no pin":              nil,
+		"a pin with no mode":  {{RunnerID: 1, MaxConcurrency: 3}},
+		"a pin on another":    {{RunnerID: 2, PermissionMode: "full"}},
+		"a pin on its folder": {{RunnerID: 1, Folder: root}},
+	}
+	for sent, want := range map[string]string{"auto": "auto", "plan": "plan", "full": "auto", "Full": "auto", " full": "auto", "FULL": "auto",
+		"": "auto", "bypassPermissions": "auto", "danger-full-access": "auto", "Plan": "auto"} {
+		for name, pin := range pins {
+			b := Resolve([]machine.Binding{{RunnerID: 1, Project: "p", Codebase: "a", Folder: root, PermissionMode: sent}},
+				&config.Settings{RootFolders: []string{root}, Bindings: pin}, roots(root))[0]
+			if b.PermissionMode != want || b.PermissionFrom != FromCollie || !b.Usable() || b.FullLowered != (sent == "full") {
+				t.Errorf("%q with %s = %+v, want %s from collie, usable", sent, name, b, want)
+			}
+		}
+	}
+}
+
+func TestOnlyTheLocalConfigGivesFull(t *testing.T) {
+	root := realDir(t)
+	var server []machine.Binding
+	for id, sent := range []string{"auto", "full", "plan"} {
+		server = append(server, machine.Binding{RunnerID: int64(id + 1), Project: "p", Codebase: "a", Folder: root, PermissionMode: sent})
+	}
+	for _, b := range Resolve(server, &config.Settings{RootFolders: []string{root}, PermissionMode: "full"}, roots(root)) {
+		if b.PermissionMode != "full" || b.PermissionFrom != FromMachine || b.FullLowered {
+			t.Errorf("machine-wide full: %+v", b)
+		}
+	}
+	got := Resolve(server, &config.Settings{RootFolders: []string{root}, Bindings: []config.PinnedBinding{{RunnerID: 2, PermissionMode: "full"}}}, roots(root))
+	if modes := fmt.Sprint(PermissionModes(got)); modes != "[{1 auto collie} {2 full pin} {3 plan collie}]" || got[1].FullLowered {
+		t.Errorf("full in a pin: %s, %+v", modes, got[1])
+	}
+}
+
+func TestPermissionModesLeavesOutWhatHasNoMode(t *testing.T) {
+	root := realDir(t)
+	server := []machine.Binding{
+		{RunnerID: 1, Purpose: "code", Folder: root},
+		{RunnerID: 2, Purpose: CoordinatorPurpose},
+		{RunnerID: 3, Purpose: LoopPurpose},
+		{RunnerID: 4, Purpose: "code", Folder: "/not/allowed"},
+	}
+	s := &config.Settings{RootFolders: []string{root}, PermissionMode: "full"}
+	if got := fmt.Sprint(PermissionModes(Resolve(server, s, roots(root)))); got != "[{1 full machine}]" {
+		t.Errorf("PermissionModes = %s", got)
+	}
+	if got := PermissionModes(nil); got == nil || len(got) != 0 {
+		t.Errorf("no bindings: %#v, want []", got)
+	}
+}
+
+func TestSavedMode(t *testing.T) {
+	for _, c := range []struct{ mode, from, want string }{
+		{"full", FromMachine, "full"}, {"full", FromPin, "full"}, {"full", FromCollie, "auto"}, {"full", "", "auto"}, {"full", "x", "auto"},
+		{"plan", "", "plan"}, {"plan", FromPin, "plan"}, {"auto", "", "auto"}, {"", "", "auto"}, {"Full", FromPin, "auto"},
+	} {
+		if got := SavedMode(c.mode, c.from); got != c.want {
+			t.Errorf("SavedMode(%q, %q) = %q, want %q", c.mode, c.from, got, c.want)
+		}
 	}
 }
 
