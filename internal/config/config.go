@@ -360,6 +360,8 @@ type BindingState struct {
 	// PermissionMode is the mode the binding runs in, and PermissionFrom where it comes from (collie, machine, pin).
 	PermissionMode string `json:"permission_mode,omitempty"`
 	PermissionFrom string `json:"permission_from,omitempty"`
+	// FullLowered says poimo asked for full and the binding runs in auto: only config.json can set full.
+	FullLowered bool `json:"full_lowered,omitempty"`
 }
 
 // LoadState reads the state; a missing file is an empty state.

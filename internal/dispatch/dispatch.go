@@ -96,6 +96,16 @@ func (d *Dispatcher) SetAllowed(allowed bindings.Allowed) {
 
 // AllowedAgents is what the local agents pins allow per binding and purpose, for the heartbeat (never nil).
 func (d *Dispatcher) AllowedAgents() []machine.AllowedAgents {
+	return bindings.AllowedAgents(d.sortedBindings())
+}
+
+// PermissionModes is the mode each served binding runs in, by runner id, for the heartbeat (never nil).
+func (d *Dispatcher) PermissionModes() []machine.PermissionMode {
+	return bindings.PermissionModes(d.sortedBindings())
+}
+
+// sortedBindings is a copy of the bindings, by runner id.
+func (d *Dispatcher) sortedBindings() []bindings.Binding {
 	d.mu.Lock()
 	bs := make([]bindings.Binding, 0, len(d.bindings))
 	for _, b := range d.bindings {
@@ -103,7 +113,7 @@ func (d *Dispatcher) AllowedAgents() []machine.AllowedAgents {
 	}
 	d.mu.Unlock()
 	sort.Slice(bs, func(i, j int) bool { return bs[i].RunnerID < bs[j].RunnerID })
-	return bindings.AllowedAgents(bs)
+	return bs
 }
 
 // UsesAgent says whether a usable binding may run the agent: one of its purposes names it, or collie lists it.

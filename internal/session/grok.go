@@ -129,7 +129,7 @@ func (Grok) RunsPurpose(purpose, permissionMode string) error {
 		return fmt.Errorf("poimo-agent runs Grok Build for %s only, not for %s", strings.Join(grokPurposes, ", "), purpose)
 	}
 	if purpose == reviewerPurpose && permissionMode == "plan" {
-		return errors.New("Grok Build cannot review in plan mode: it may not run gh or write its verdict there. Set this use's permission mode to full (recommended) or auto")
+		return errors.New("Grok Build cannot review in plan mode: it may not run gh or write its verdict there. Set permission_mode to full in this machine's config.json (recommended), or this use's permission mode to auto")
 	}
 	return nil
 }

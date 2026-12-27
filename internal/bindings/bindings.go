@@ -25,11 +25,45 @@ type Binding struct {
 	AgentPins map[string][]string
 	// collieAgents is Agents as collie sent it, before pins.
 	collieAgents map[string]string
-	// PermissionFrom says where PermissionMode comes from: "collie", "machine" (the config's permission_mode, which
-	// overrides collie) or "pin" (the binding's pin, which overrides both).
+	// PermissionFrom says where PermissionMode comes from: FromCollie, FromMachine (the config's permission_mode, which
+	// overrides collie) or FromPin (the binding's pin, which overrides both).
 	PermissionFrom string
+	// FullLowered says collie asked for full and nothing in the local config sets the mode, so it runs in auto.
+	FullLowered bool
 	// Refused is why the machine refuses it (folder outside the root folders, missing, disabled locally...).
 	Refused string
+}
+
+// Where a binding's permission mode comes from (PermissionFrom, also in the heartbeat's permission_modes).
+const (
+	FromCollie  = "collie"
+	FromMachine = "machine"
+	FromPin     = "pin"
+)
+
+// The permission modes (config.PermissionModes).
+const (
+	modeAuto = "auto"
+	modeFull = "full"
+	modePlan = "plan"
+)
+
+// collieMode is the mode a value sent by collie gives: plan, or auto for anything else. collie may ask for work but
+// never lift the machine's permission checks: only config.json turns full on.
+func collieMode(sent string) string {
+	if sent == modePlan {
+		return modePlan
+	}
+	return modeAuto
+}
+
+// SavedMode is the mode a session resumes in, from the mode and origin in its record: full only when this machine's
+// config set it. A record with no origin (an older poimo-agent's) counts as collie's.
+func SavedMode(mode, from string) string {
+	if mode == modeFull && (from == FromMachine || from == FromPin) {
+		return modeFull
+	}
+	return collieMode(mode)
 }
 
 // Usable reports whether dispatches for this binding may be accepted.
@@ -81,8 +115,8 @@ func CodebaseLoop(purpose, loopWorkspace string) bool {
 // binding.
 func IsRepoless(b machine.Binding) bool { return RepolessPurpose(b.Purpose) }
 
-// Resolve applies the local settings to collie's bindings: the machine's permission mode overrides collie's, pinned
-// fields override both, and every folder is checked against the allowed folders. Pins that match no binding from
+// Resolve applies the local settings to collie's bindings: collie's permission mode can only be auto or plan
+// (collieMode), the machine's overrides it, pinned fields override both, and every folder is checked against the allowed folders. Pins that match no binding from
 // collie are ignored: without a runner_id from collie there is nothing to dispatch.
 func Resolve(server []machine.Binding, s *config.Settings, allowed Allowed) []Binding {
 	if s == nil {
@@ -90,13 +124,13 @@ func Resolve(server []machine.Binding, s *config.Settings, allowed Allowed) []Bi
 	}
 	out := make([]Binding, 0, len(server))
 	for _, sb := range server {
-		b := Binding{Binding: sb, PermissionFrom: "collie"}
+		b := Binding{Binding: sb, PermissionFrom: FromCollie, FullLowered: sb.PermissionMode == modeFull}
+		b.PermissionMode = collieMode(sb.PermissionMode)
 		b.Agents = copyMap(sb.Agents)
 		b.collieAgents = copyMap(sb.Agents)
 		b.AgentOrder = copyLists(sb.AgentOrder)
 		if s.PermissionMode != "" {
-			b.PermissionMode = s.PermissionMode
-			b.PermissionFrom = "machine"
+			b.setLocalMode(s.PermissionMode, FromMachine)
 		}
 		if pin := findPin(s.Bindings, sb); pin != nil {
 			b.Pinned = true
@@ -124,6 +158,11 @@ func Resolve(server []machine.Binding, s *config.Settings, allowed Allowed) []Bi
 		out = append(out, b)
 	}
 	return out
+}
+
+// setLocalMode sets the mode the local config gives the binding, whatever collie asked for.
+func (b *Binding) setLocalMode(mode, from string) {
+	b.PermissionMode, b.PermissionFrom, b.FullLowered = mode, from, false
 }
 
 func findPin(pins []config.PinnedBinding, sb machine.Binding) *config.PinnedBinding {
@@ -170,8 +209,7 @@ func apply(b *Binding, p *config.PinnedBinding) {
 		b.AgentPins[purpose] = slices.Clone([]string(pin))
 	}
 	if p.PermissionMode != "" {
-		b.PermissionMode = p.PermissionMode
-		b.PermissionFrom = "pin"
+		b.setLocalMode(p.PermissionMode, FromPin)
 	}
 	if p.MaxConcurrency > 0 {
 		b.MaxConcurrency = p.MaxConcurrency
@@ -322,6 +360,19 @@ func AllowedAgents(bs []Binding) []machine.AllowedAgents {
 			if narrows(pin, b.configured(p)) {
 				out = append(out, machine.AllowedAgents{RunnerID: b.RunnerID, Purpose: p, Agents: slices.Clone(pin)})
 			}
+		}
+	}
+	return out
+}
+
+// PermissionModes is what the heartbeat tells collie about the modes: one entry per binding this machine serves, with
+// the mode a new session of it runs in and where that comes from. Coordinator and loop bindings have none: their
+// sessions do not use the binding's mode. Never nil.
+func PermissionModes(bs []Binding) []machine.PermissionMode {
+	out := []machine.PermissionMode{}
+	for _, b := range bs {
+		if b.Usable() && !IsRepoless(b.Binding) {
+			out = append(out, machine.PermissionMode{RunnerID: b.RunnerID, Mode: b.PermissionMode, From: b.PermissionFrom})
 		}
 	}
 	return out

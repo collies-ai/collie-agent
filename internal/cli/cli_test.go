@@ -575,6 +575,10 @@ func TestStatusShowsTheRestoredSessions(t *testing.T) {
 	_ = p.SaveState(&config.State{Connection: "cable", Running: []string{"42"}, Resumed: []config.ResumedSession{
 		{SessionID: 42, Status: "resumed"},
 		{SessionID: 43, Status: "failed", Reason: "could not resume: its worktree is gone"},
+	}, Bindings: []config.BindingState{
+		{RunnerID: 1, Project: "p", Codebase: "a", PermissionMode: "auto", PermissionFrom: "collie", FullLowered: true},
+		{RunnerID: 2, Project: "p", Codebase: "b", PermissionMode: "auto", PermissionFrom: "collie"},
+		{RunnerID: 3, Project: "p", Codebase: "c", PermissionMode: "full", PermissionFrom: "pin", Pinned: true},
 	}})
 	unlock, err := agent.Lock(p) // a run holds the profile
 	if err != nil {
@@ -582,7 +586,9 @@ func TestStatusShowsTheRestoredSessions(t *testing.T) {
 	}
 	defer unlock()
 	h.run("status")
-	for _, want := range []string{"Restored:    session #42 resumed", "Restored:    session #43 failed: could not resume: its worktree is gone"} {
+	for _, want := range []string{"Restored:    session #42 resumed", "Restored:    session #43 failed: could not resume: its worktree is gone",
+		"#1 p/a, permissions auto (poimo asked for full; only this machine's config.json can set it)\n",
+		"#2 p/b, permissions auto\n", "#3 p/c (pinned), permissions full from the pin\n"} {
 		if !strings.Contains(h.out.String(), want) {
 			t.Errorf("status lacks %q:\n%s", want, h.out)
 		}

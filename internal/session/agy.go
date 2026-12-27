@@ -102,11 +102,11 @@ func (Agy) RunsPurpose(purpose, permissionMode string) error {
 		return fmt.Errorf("poimo-agent runs Antigravity for %s only, not for %s", strings.Join(agyPurposes, ", "), purpose)
 	}
 	if permissionMode == "plan" {
-		return errors.New("Antigravity runs no tool in plan mode, not even poimo's, so it cannot work a task there. Set this use's permission mode to auto or full")
+		return errors.New("Antigravity runs no tool in plan mode, not even poimo's, so it cannot work a task there. Set this use's permission mode to auto, or permission_mode to full in this machine's config.json")
 	}
 	if permissionMode != "full" {
 		if why := agyUsernsRestricted(); why != "" {
-			return fmt.Errorf("Antigravity's auto mode needs unprivileged user namespaces for its sandbox, which this machine restricts (%s). Allow them, or set this use's permission mode to full", why)
+			return fmt.Errorf("Antigravity's auto mode needs unprivileged user namespaces for its sandbox, which this machine restricts (%s). Allow them, or set permission_mode to full in this machine's config.json", why)
 		}
 	}
 	return nil

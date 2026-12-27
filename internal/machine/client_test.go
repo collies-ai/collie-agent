@@ -529,6 +529,27 @@ func TestDispatchAgentContract(t *testing.T) {
 	}
 }
 
+// permission_modes is always sent: [] when no binding is served.
+func TestHeartbeatSendsPermissionModes(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]json.RawMessage
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		got = append(got, string(body["permission_modes"]))
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "tok", "test")
+	for _, modes := range [][]PermissionMode{nil, {{RunnerID: 12, Mode: "full", From: "pin"}}} {
+		if _, err := c.Heartbeat(context.Background(), Heartbeat{PermissionModes: modes}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []string{`[]`, `[{"runner_id":12,"mode":"full","from":"pin"}]`}; !slices.Equal(got, want) {
+		t.Errorf("permission_modes = %q, want %q", got, want)
+	}
+}
+
 // allowed_agents is always sent: [] when no pin narrows anything, else one entry per binding × purpose.
 func TestHeartbeatSendsAllowedAgents(t *testing.T) {
 	var bodies []map[string]json.RawMessage
