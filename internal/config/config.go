@@ -42,6 +42,8 @@ func Getenv(key string) string {
 
 const (
 	credentialsFile = "credentials.json"
+	pendingFile     = "pairing.json"
+	pairLockFile    = "pair.lock"
 	stateFile       = "state.json"
 	lockFile        = "run.lock"
 )
@@ -77,6 +79,12 @@ func (p Profile) Suffix() string {
 
 // CredentialsPath is the 0600 file with the machine id and token.
 func (p Profile) CredentialsPath() string { return filepath.Join(p.Dir, credentialsFile) }
+
+// PendingPairingPath is the 0600 file with the pairing request waiting for the person's approval.
+func (p Profile) PendingPairingPath() string { return filepath.Join(p.Dir, pendingFile) }
+
+// PairLockPath is the file `pair` locks so only one of them polls for a profile's request.
+func (p Profile) PairLockPath() string { return filepath.Join(p.Dir, pairLockFile) }
 
 // StatePath is where `run` records its last heartbeat and error.
 func (p Profile) StatePath() string { return filepath.Join(p.Dir, stateFile) }
@@ -204,6 +212,58 @@ func (p Profile) SaveCredentials(c *Credentials) error {
 // DeleteCredentials forgets the pairing. A missing file is not an error.
 func (p Profile) DeleteCredentials() error {
 	err := os.Remove(p.CredentialsPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// PendingPairing is a pairing request the person has not answered yet. `pair` saves it so that running it again, after
+// it was stopped while it waited, goes on with the same link and code. DeviceCode is a secret: whoever has it gets the
+// machine's token once the request is approved.
+type PendingPairing struct {
+	Server string `json:"server"`
+	// Name is the machine name the request was made with.
+	Name                    string `json:"name"`
+	DeviceCode              string `json:"device_code"`
+	UserCode                string `json:"user_code"`
+	VerificationURI         string `json:"verification_uri"`
+	VerificationURIComplete string `json:"verification_uri_complete,omitempty"`
+	// ExpiresAt is when the code stops being valid (zero when the server did not say).
+	ExpiresAt time.Time `json:"expires_at"`
+	// IntervalSeconds and NextPollAt are the polling schedule: a `pair` that goes on with the request keeps to it, since
+	// the server counts the polls of all of them together.
+	IntervalSeconds int       `json:"interval_seconds"`
+	NextPollAt      time.Time `json:"next_poll_at"`
+}
+
+// LoadPendingPairing reads the saved pairing request; nil when there is none.
+func (p Profile) LoadPendingPairing() (*PendingPairing, error) {
+	b, err := os.ReadFile(p.PendingPairingPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var r PendingPairing
+	if err := json.Unmarshal(b, &r); err != nil {
+		return nil, fmt.Errorf("reading %s: %w", p.PendingPairingPath(), err)
+	}
+	return &r, nil
+}
+
+// SavePendingPairing writes the pairing request with 0600, atomically.
+func (p Profile) SavePendingPairing(r *PendingPairing) error {
+	if err := p.EnsureDir(); err != nil {
+		return err
+	}
+	return writePrivate(p.PendingPairingPath(), r)
+}
+
+// DeletePendingPairing forgets the saved pairing request. A missing file is not an error.
+func (p Profile) DeletePendingPairing() error {
+	err := os.Remove(p.PendingPairingPath())
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}

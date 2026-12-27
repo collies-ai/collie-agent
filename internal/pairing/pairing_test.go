@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/collies-ai/collie-agent/internal/config"
 )
 
 // fakeCollie answers /oauth/device_authorization and then plays tokenAnswers in order on /oauth/token.
@@ -198,7 +200,7 @@ func TestPollStopsWhenCancelled(t *testing.T) {
 	c := NewClient("http://127.0.0.1:1")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := c.Poll(ctx, &DeviceAuthorization{DeviceCode: "d", Interval: 1, ExpiresIn: 60})
+	_, err := c.Poll(ctx, &config.PendingPairing{DeviceCode: "d", IntervalSeconds: 1, ExpiresAt: time.Now().Add(time.Minute)})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
@@ -261,7 +263,7 @@ func TestPollBacksOffAfterTimeouts(t *testing.T) {
 	c := NewClient(srv.URL)
 	c.Now = func() time.Time { return now }
 	c.Sleep = func(_ context.Context, d time.Duration) error { waits = append(waits, d); now = now.Add(d); return nil }
-	res, err := c.Poll(context.Background(), &DeviceAuthorization{DeviceCode: "d", Interval: 5, ExpiresIn: 600})
+	res, err := c.Poll(context.Background(), &config.PendingPairing{DeviceCode: "d", IntervalSeconds: 5, NextPollAt: now.Add(5 * time.Second), ExpiresAt: now.Add(10 * time.Minute)})
 	if err != nil || res.MachineID != "3" {
 		t.Fatalf("Poll = %+v, %v", res, err)
 	}
@@ -324,5 +326,66 @@ func TestAuthorizeRejectsUnsafeVerificationURIs(t *testing.T) {
 		if err == nil {
 			t.Errorf("%s: accepted a file URL", field)
 		}
+	}
+}
+
+func TestPollLetsARequestInFlightFinishWhenCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// The approval is being redeemed when the command is stopped: the token is given only this once.
+		cancel()
+		time.Sleep(50 * time.Millisecond)
+		_, _ = w.Write([]byte(`{"machine_id": 3, "machine_token": "t"}`))
+	}))
+	defer srv.Close()
+	res, err := NewClient(srv.URL).Poll(ctx, &config.PendingPairing{DeviceCode: "d", IntervalSeconds: 5})
+	if err != nil || res.MachineID != "3" {
+		t.Fatalf("Poll = %+v, %v", res, err)
+	}
+}
+
+func TestPollKeepsTheScheduleForTheNextOne(t *testing.T) {
+	f := &fakeCollie{t: t, tokenAnswers: []answer{slowDown(), {200, map[string]any{"machine_id": 1, "machine_token": "t"}}}}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	var waits []time.Duration
+	var saved config.PendingPairing
+	c := NewClient(srv.URL)
+	c.Now = func() time.Time { return now }
+	c.Sleep = func(_ context.Context, d time.Duration) error { waits = append(waits, d); now = now.Add(d); return nil }
+	c.OnSchedule = func(r *config.PendingPairing) { saved = *r }
+	c.StopAt = now.Add(8 * time.Second)
+	r := &config.PendingPairing{DeviceCode: "d", IntervalSeconds: 5, NextPollAt: now.Add(5 * time.Second), ExpiresAt: now.Add(10 * time.Minute)}
+	if _, err := c.Poll(context.Background(), r); !errors.Is(err, ErrStillWaiting) {
+		t.Fatalf("err = %v, want ErrStillWaiting", err)
+	}
+	assertWaits(t, waits, 5, 3) // stopped at 8 s; the next poll is due at 15 s
+
+	waits, c.StopAt = nil, time.Time{}
+	if _, err := c.Poll(context.Background(), &saved); err != nil {
+		t.Fatal(err)
+	}
+	assertWaits(t, waits, 7)
+}
+
+func TestOver(t *testing.T) {
+	for _, a := range []struct {
+		answer answer
+		want   bool
+	}{
+		{answer{400, map[string]string{"error": "access_denied"}}, true},
+		{answer{400, map[string]string{"error": "expired_token"}}, true},
+		{answer{400, map[string]string{"error": "invalid_grant"}}, true},
+		{answer{403, "a proxy's page"}, false}, // the request is still good
+	} {
+		f := &fakeCollie{interval: 5, expiresIn: 600, tokenAnswers: []answer{a.answer}}
+		if _, err, _ := run(t, f); err == nil || Over(err) != a.want {
+			t.Errorf("Over(%v) = %v, want %v", err, !a.want, a.want)
+		}
+	}
+	if Over(ErrStillWaiting) || Over(context.Canceled) {
+		t.Error("a request nobody answered is not over")
 	}
 }

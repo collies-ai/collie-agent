@@ -1,0 +1,108 @@
+package cli
+
+import (
+	"encoding/json"
+	"errors"
+	"strconv"
+	"time"
+
+	"github.com/collies-ai/collie-agent/internal/agent"
+	"github.com/collies-ai/collie-agent/internal/config"
+	"github.com/collies-ai/collie-agent/internal/version"
+)
+
+// statusReport is what `status --json` prints. Every field is always there, null when it does not apply. It is built
+// field by field, never from the credentials or the pending pairing as a whole, so neither's secret can end up in it.
+type statusReport struct {
+	Version string         `json:"version"`
+	Paired  bool           `json:"paired"`
+	Server  *string        `json:"server"`
+	Machine *statusMachine `json:"machine"`
+	Running bool           `json:"running"`
+	// Revoked is whether collie rejected this pairing's token: only `pair --force` helps.
+	Revoked       bool       `json:"revoked"`
+	LastHeartbeat *time.Time `json:"last_heartbeat"`
+	Roots         []string   `json:"roots"`
+	// Repos is how many repos matching a codebase the last inventory reported.
+	Repos   int            `json:"repos"`
+	Agents  []statusAgent  `json:"agents"`
+	Service *statusService `json:"service"`
+}
+
+type statusMachine struct {
+	// ID is collie's machine id: a number, as collie sends it.
+	ID   any    `json:"id"`
+	Name string `json:"name"`
+}
+
+type statusAgent struct {
+	Name      string `json:"name"`
+	Installed bool   `json:"installed"`
+	Version   string `json:"version,omitempty"`
+	// Login is ok, failed or unknown.
+	Login   string `json:"login"`
+	Message string `json:"message,omitempty"`
+	Blocked string `json:"blocked,omitempty"`
+}
+
+type statusService struct {
+	Name      string `json:"name"`
+	Installed bool   `json:"installed"`
+	Running   bool   `json:"running"`
+	Detail    string `json:"detail,omitempty"`
+	Warning   string `json:"warning,omitempty"`
+}
+
+// statusJSON prints the profile's state as JSON. It exits 0 whenever the state could be read, paired or not.
+func (a *App) statusJSON(p config.Profile) int {
+	creds, err := p.LoadCredentials()
+	if err != nil && !errors.Is(err, config.ErrNotPaired) {
+		return a.fail(err)
+	}
+	st, err := p.LoadState()
+	if err != nil {
+		return a.fail(err)
+	}
+	settings, err := p.LoadSettings()
+	if err != nil {
+		return a.fail(err)
+	}
+	out := statusReport{Version: version.Version, Running: agent.IsLocked(p), Roots: settings.RootFolders, Agents: []statusAgent{}}
+	if out.Roots == nil {
+		out.Roots = []string{}
+	}
+	if creds != nil {
+		out.Paired, out.Server = true, &creds.Server
+		out.Machine = &statusMachine{ID: creds.MachineID, Name: creds.Name}
+		if id, err := strconv.ParseInt(creds.MachineID, 10, 64); err == nil {
+			out.Machine.ID = id
+		}
+		// The state file outlives a pairing: what it says about an earlier machine is not about this one.
+		if st.MachineID == creds.MachineID {
+			out.Revoked, out.Repos = st.Revoked, st.Repos
+			if !st.LastHeartbeatAt.IsZero() {
+				at := st.LastHeartbeatAt.UTC()
+				out.LastHeartbeat = &at
+			}
+		}
+	}
+	agents, _ := a.agentStates(out.Running, st)
+	for _, ag := range agents {
+		login := ag.Login
+		if login == "" {
+			login = "unknown"
+		}
+		out.Agents = append(out.Agents, statusAgent{Name: ag.Name, Installed: ag.Installed, Version: ag.Version, Login: login, Message: ag.Message, Blocked: ag.Blocked})
+	}
+	if m, err := a.serviceManagerFor(p); err == nil {
+		s, _ := m.Status()
+		out.Service = &statusService{Name: m.Name(), Installed: s.Installed, Running: s.Running, Detail: s.Detail, Warning: s.Warning}
+	}
+	enc := json.NewEncoder(a.Stdout)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(out); err != nil {
+		return a.fail(err)
+	}
+	return exitOK
+}

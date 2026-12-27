@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/collies-ai/collie-agent/internal/config"
 )
 
 // ClientID is the OAuth client collie knows poimo-agent as.
@@ -30,7 +32,15 @@ const maxInterval = 60 * time.Second
 // defaultInterval is used when the server does not send one (RFC 8628 §3.2).
 const defaultInterval = 5 * time.Second
 
+// cancelGrace is how long a token request in flight may still take after Poll is cancelled.
+const cancelGrace = 3 * time.Second
+
+// unexpectedResponse is the code decodeError gives an answer that is not an OAuth error (a proxy's page, say).
+const unexpectedResponse = "unexpected_response"
+
 var (
+	// ErrStillWaiting means Client.StopAt came before the person answered. The request is still valid.
+	ErrStillWaiting = errors.New("still waiting for the approval")
 	// ErrDenied means the person denied the device on collie.
 	ErrDenied = errors.New("the pairing was denied in collie")
 	// ErrExpired means the device code expired before anyone approved it.
@@ -44,8 +54,8 @@ type Machine struct {
 	Hostname string
 }
 
-// DeviceAuthorization is collie's answer to the device authorization request.
-type DeviceAuthorization struct {
+// deviceAuthorization is collie's answer to the device authorization request.
+type deviceAuthorization struct {
 	DeviceCode              string `json:"device_code"`
 	UserCode                string `json:"user_code"`
 	VerificationURI         string `json:"verification_uri"`
@@ -68,8 +78,10 @@ type Client struct {
 	Sleep func(ctx context.Context, d time.Duration) error
 	// Now is the clock; tests replace it together with Sleep.
 	Now func() time.Time
-	// OnPoll, when set, is called before every token request with the interval in force (tests and verbose output).
-	OnPoll func(interval time.Duration)
+	// StopAt, when set, is when Poll stops waiting with ErrStillWaiting. It never cuts off a request in flight.
+	StopAt time.Time
+	// OnSchedule, when set, is called with the request every time Poll sets when the next poll is, to save it.
+	OnSchedule func(r *config.PendingPairing)
 }
 
 // NewClient returns a Client with real time and a 30-second HTTP timeout.
@@ -118,8 +130,8 @@ func (e *oauthError) Error() string {
 	return e.Code
 }
 
-// Authorize asks collie for a device code (RFC 8628 §3.1).
-func (c *Client) Authorize(ctx context.Context, m Machine) (*DeviceAuthorization, error) {
+// Authorize asks collie for a device code (RFC 8628 §3.1) and returns the request to show the person and Poll.
+func (c *Client) Authorize(ctx context.Context, m Machine) (*config.PendingPairing, error) {
 	form := url.Values{"client_id": {ClientID}, "name": {m.Name}, "os": {m.OS}, "hostname": {m.Hostname}}
 	status, body, err := c.postForm(ctx, "/oauth/device_authorization", form)
 	if err != nil {
@@ -128,7 +140,7 @@ func (c *Client) Authorize(ctx context.Context, m Machine) (*DeviceAuthorization
 	if status != http.StatusOK {
 		return nil, fmt.Errorf("collie refused the pairing request (HTTP %d): %w", status, decodeError(body))
 	}
-	var da DeviceAuthorization
+	var da deviceAuthorization
 	if err := json.Unmarshal(body, &da); err != nil {
 		return nil, fmt.Errorf("unexpected answer from collie: %w", err)
 	}
@@ -143,61 +155,99 @@ func (c *Client) Authorize(ctx context.Context, m Machine) (*DeviceAuthorization
 			return nil, err
 		}
 	}
-	return &da, nil
+	r := &config.PendingPairing{
+		Server: c.Server, Name: m.Name, DeviceCode: da.DeviceCode, UserCode: da.UserCode,
+		VerificationURI: da.VerificationURI, VerificationURIComplete: da.VerificationURIComplete, IntervalSeconds: da.Interval,
+	}
+	if r.IntervalSeconds <= 0 {
+		r.IntervalSeconds = int(defaultInterval / time.Second)
+	}
+	now := c.now().UTC()
+	r.NextPollAt = now.Add(time.Duration(r.IntervalSeconds) * time.Second)
+	if da.ExpiresIn > 0 {
+		r.ExpiresAt = now.Add(time.Duration(da.ExpiresIn) * time.Second)
+	}
+	return r, nil
 }
 
-// Poll waits for the person to approve the device (RFC 8628 §3.4–3.5). It waits the interval before every request,
-// adds 5 seconds on every slow_down, and gives up when the code expires. Network errors and 5xx are retried until then.
-func (c *Client) Poll(ctx context.Context, da *DeviceAuthorization) (*Result, error) {
-	interval := time.Duration(da.Interval) * time.Second
+// Poll waits for the person to approve the request (RFC 8628 §3.4–3.5). It polls when the request says the next poll is
+// due, adds 5 seconds to the interval on every slow_down, and gives up when the code expires. Network errors and 5xx
+// are retried until then. It keeps r's schedule up to date, so another Poll can go on with the same request.
+func (c *Client) Poll(ctx context.Context, r *config.PendingPairing) (*Result, error) {
+	interval := time.Duration(r.IntervalSeconds) * time.Second
 	if interval <= 0 {
 		interval = defaultInterval
 	}
-	var deadline time.Time
-	if da.ExpiresIn > 0 {
-		deadline = c.now().Add(time.Duration(da.ExpiresIn) * time.Second)
-	}
-	form := url.Values{"grant_type": {DeviceCodeGrant}, "device_code": {da.DeviceCode}, "client_id": {ClientID}}
+	form := url.Values{"grant_type": {DeviceCodeGrant}, "device_code": {r.DeviceCode}, "client_id": {ClientID}}
 
 	for {
-		if !deadline.IsZero() && !c.now().Add(interval).Before(deadline) {
-			return nil, ErrExpired
-		}
-		if err := c.sleep(ctx, interval); err != nil {
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if c.OnPoll != nil {
-			c.OnPoll(interval)
+		now := c.now()
+		// Never longer than the interval, in case the clock moved since the request was saved.
+		wait := max(0, min(r.NextPollAt.Sub(now), interval))
+		if !r.ExpiresAt.IsZero() && !now.Add(wait).Before(r.ExpiresAt) {
+			return nil, ErrExpired
 		}
-		status, body, err := c.postForm(ctx, "/oauth/token", form)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
+		if wait > 0 {
+			// A poll that is due is always made, so short waits repeated one after another still get the answer.
+			stop := !c.StopAt.IsZero() && now.Add(wait).After(c.StopAt)
+			if stop {
+				wait = max(0, c.StopAt.Sub(now))
 			}
+			if err := c.sleep(ctx, wait); err != nil {
+				return nil, err
+			}
+			if stop {
+				return nil, ErrStillWaiting
+			}
+		}
+		status, body, err := c.poll(ctx, form)
+		switch {
+		case err != nil && ctx.Err() != nil:
+			return nil, ctx.Err()
+		case err != nil || status >= 500:
 			// A timeout or a network error: RFC 8628 §3.5 says to poll less often before retrying.
 			interval = backOff(interval)
-			continue
-		}
-		if status == http.StatusOK {
+		case status == http.StatusOK:
 			return parseToken(body)
-		}
-		if status >= 500 {
-			interval = backOff(interval)
-			continue
-		}
-		oe := decodeError(body)
-		switch oe.Code {
-		case "authorization_pending":
-		case "slow_down":
-			interval += slowDownStep
-		case "access_denied":
-			return nil, ErrDenied
-		case "expired_token":
-			return nil, ErrExpired
 		default:
-			return nil, fmt.Errorf("pairing failed (HTTP %d): %w", status, oe)
+			oe := decodeError(body)
+			switch oe.Code {
+			case "authorization_pending":
+			case "slow_down":
+				interval += slowDownStep
+			case "access_denied":
+				return nil, ErrDenied
+			case "expired_token":
+				return nil, ErrExpired
+			default:
+				return nil, fmt.Errorf("pairing failed (HTTP %d): %w", status, oe)
+			}
+		}
+		r.IntervalSeconds = int(interval / time.Second)
+		r.NextPollAt = c.now().Add(interval).UTC()
+		if c.OnSchedule != nil {
+			c.OnSchedule(r)
 		}
 	}
+}
+
+// poll makes one token request. The answer to the first one after the approval carries the machine's token and is given
+// only once, so a request in flight when ctx is cancelled gets a moment to finish.
+func (c *Client) poll(ctx context.Context, form url.Values) (int, []byte, error) {
+	reqCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	defer context.AfterFunc(ctx, func() { time.AfterFunc(cancelGrace, cancel) })()
+	return c.postForm(reqCtx, "/oauth/token", form)
+}
+
+// Over reports whether err, from Poll, ends the request: it was denied, it expired or collie does not know it (any
+// more). After any other error the same request can still be approved and polled.
+func Over(err error) bool {
+	var oe *oauthError
+	return errors.Is(err, ErrDenied) || errors.Is(err, ErrExpired) || (errors.As(err, &oe) && oe.Code != unexpectedResponse)
 }
 
 // backOff doubles the interval after a failed request, up to maxInterval. It never lowers the interval in force:
@@ -274,7 +324,7 @@ func decodeError(body []byte) *oauthError {
 		if len(snippet) > 200 {
 			snippet = snippet[:200]
 		}
-		return &oauthError{Code: "unexpected_response", Description: snippet}
+		return &oauthError{Code: unexpectedResponse, Description: snippet}
 	}
 	return &oe
 }
