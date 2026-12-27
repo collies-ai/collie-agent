@@ -55,8 +55,15 @@ poimo-agent status             # pairing, connection, roots, repos, git, binding
 ```
 
 `pair` uses the OAuth device flow (RFC 8628): it prints a code and a link, opens the browser when there is one
-(`--no-browser` only prints them, e.g. over SSH), and waits while you approve the machine in collie. Use
-`--server https://your-collie` for another collie and `--name` to name the machine (default: the hostname).
+(`--no-browser` only prints them, e.g. over SSH), and waits while you approve the machine in collie. The complete link,
+with the code in it, is always printed (`Or open https://...`). Use `--server https://your-collie` for another collie
+and `--name` to name the machine (default: the hostname).
+
+A `pair` that is stopped while it waits can be run again: while the code is valid (10 minutes) it goes on with the same
+link and code, so a link you already have, or already approved, still pairs the machine. The waiting request is kept in
+`pairing.json` in the profile's folder (`0600`: it holds the device code, which is a secret) and deleted once it is
+used, denied or found expired; it is never sent to another server. `--name` does not change a request already made. Only
+one `pair` per profile polls at a time: a second one shows the same link and waits for the first.
 
 Once paired, `pair` asks **"Use the repos you already opened with Claude Code or Codex? [Y/n]"** (Enter means yes).
 The answer goes to `config.json` as `"discover": ["claude", "codex"]` (or `[]` for no) and can be edited there later.
@@ -66,6 +73,32 @@ exact repo folders may be bound (see Discovery below). It asks only on a termina
 answer (end of input) leaves it unset. `--discover claude,codex` (or `claude`, `codex`, `none`) answers
 it from a script.
 
+#### From a script or a coding agent
+
+```sh
+poimo-agent status --json
+poimo-agent pair --no-browser --discover none --timeout 60s
+```
+
+`pair --timeout <duration>` (`90s`, `5m`) stops waiting after that long. It exits 0 when paired, **3 when still waiting**
+(run it again to go on with the same link), 1 when it failed (denied, expired, already paired) and 2 on a wrong flag. A
+request to collie already on its way is let finish, so it can take a little longer.
+
+`status --json` prints one JSON object and exits 0 whenever the state could be read, paired or not; otherwise it exits 1
+with the reason on stderr. It never prints a token or a pairing code. Every field is always there:
+
+| Field | What it is |
+| --- | --- |
+| `version` | This binary's version. |
+| `paired`, `server`, `machine` | Whether it is paired, with which server and as which machine: `{"id": 42, "name": "..."}`, the id being collie's and the name the one given at pairing. `null` when not paired. |
+| `running` | Whether an agent runs this profile now, as a service or in a terminal. |
+| `revoked` | collie rejected this pairing's token: pair again with `--force`. |
+| `last_heartbeat` | When it last reached collie (ISO 8601, UTC), or `null`. |
+| `roots` | The root folders. |
+| `repos` | How many repos matching a codebase the last scan found. |
+| `agents` | Each agent CLI: `name`, `installed`, `version`, `login` (`ok`, `failed` or `unknown`), and `message` or `blocked` when there is something to say. |
+| `service` | `name`, `installed`, `running`, the OS's own `detail` and a `warning`; `null` on an OS without one. |
+
 The machine id and token are stored in `~/.config/poimo-agent/credentials.json` (or under `$XDG_CONFIG_HOME`)
 with `0600` permissions. The token belongs to you, not to a project: in collie you choose which projects the
 machine serves. Revoke the machine in collie to cut it off; the agent logs that collie rejected its token and stops
@@ -73,14 +106,14 @@ without retrying. To pair again, run `poimo-agent pair --force`.
 
 | Command | What it does |
 | --- | --- |
-| `pair [--server URL] [--name NAME] [--no-browser] [--force] [--discover claude,codex\|none]` | Pairs this machine with collie and asks about discovery. |
-| `unpair` | Forgets the local pairing (revoke the machine in collie too). |
+| `pair [--server URL] [--name NAME] [--no-browser] [--force] [--discover claude,codex\|none] [--timeout DURATION]` | Pairs this machine with collie and asks about discovery. Run again after it was stopped, it goes on with the same link. |
+| `unpair` | Forgets the local pairing and a waiting request (revoke the machine in collie too). |
 | `service install` | Installs and starts the background service (re-run it after an upgrade or a new pairing). On Linux it also turns on lingering (`--no-linger` to skip). |
 | `service uninstall` | Stops and removes it. |
 | `service status` | What launchd or systemd says about it (exit 0 when running). |
 | `service start\|stop\|restart` (or `start`, `stop`, `restart`) | Starts, stops or restarts the installed service. A stopped service starts again at the next login. |
 | `roots add\|remove <folder>`, `roots list` | Manages the root folders. A running agent picks the change up within a minute. |
-| `status` | Pairing, last heartbeat, how dispatches arrive, the sessions restored at startup, roots, discovery, repos, the folders the last scan skipped and why, each agent CLI as ready, not installed or not signed in (with the command that fixes it), whether git works for the sessions, bindings, last error and the service, with a `fix:` line where there is one. |
+| `status [--json]` | Pairing, last heartbeat, how dispatches arrive, the sessions restored at startup, roots, discovery, repos, the folders the last scan skipped and why, each agent CLI as ready, not installed or not signed in (with the command that fixes it), whether git works for the sessions, bindings, last error and the service, with a `fix:` line where there is one. |
 | `run` | Runs in the foreground: what the service runs. |
 | `update [--version vX.Y.Z]` | Installs the latest release (or that one) over this binary. A running service keeps the old version until `restart`. |
 | `version` | Prints the version. |

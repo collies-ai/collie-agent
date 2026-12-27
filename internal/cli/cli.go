@@ -38,6 +38,8 @@ const (
 	exitOK    = 0
 	exitError = 1
 	exitUsage = 2
+	// exitWaiting is used by `pair --timeout` when the time is up and the person has not answered yet.
+	exitWaiting = 3
 	// exitStopped is used by `run` outside a service when it stops on purpose: the machine was revoked or is not
 	// paired. Inside a service (--service) it exits 0 instead, so launchd and systemd do not restart it.
 	exitStopped = 78
@@ -47,11 +49,12 @@ const usage = `poimo-agent connects this machine to collie, so collie can wake c
 
 Usage:
   poimo-agent pair [--server URL] [--name NAME] [--no-browser] [--force] [--discover claude,codex|none]
+                   [--timeout DURATION]
   poimo-agent unpair
   poimo-agent service install [--no-linger]|uninstall|status|start|stop|restart
   poimo-agent start|stop|restart       (same as service start|stop|restart)
   poimo-agent roots add|remove <folder> | roots list
-  poimo-agent status
+  poimo-agent status [--json]
   poimo-agent run
   poimo-agent update [--version vX.Y.Z]
   poimo-agent version
@@ -234,7 +237,14 @@ func (a *App) pair(p config.Profile, args []string) int {
 	noBrowser := fs.Bool("no-browser", false, "do not open the browser, only print the URL")
 	force := fs.Bool("force", false, "pair again even if this profile is already paired")
 	discoverFlag := fs.String("discover", "", "where else to find repos: claude,codex (the folders they trust) or none; asked when not given")
+	timeout := fs.Duration("timeout", 0, "stop waiting for the approval after this long, e.g. 90s, with exit code 3; run pair again to go on with the same link (default: wait until the code expires)")
 	if err := fs.Parse(args); err != nil {
+		return exitUsage
+	}
+	timeoutGiven := false
+	fs.Visit(func(f *flag.Flag) { timeoutGiven = timeoutGiven || f.Name == "timeout" })
+	if timeoutGiven && *timeout <= 0 {
+		fmt.Fprintln(a.Stderr, "poimo-agent: --timeout must be longer than 0, e.g. 90s")
 		return exitUsage
 	}
 	var discover []string
@@ -262,7 +272,8 @@ func (a *App) pair(p config.Profile, args []string) int {
 		return a.fail(err)
 	}
 	host, _ := a.Hostname()
-	if *name == "" {
+	nameGiven := *name != ""
+	if !nameGiven {
 		*name = host
 		if !p.IsDefault() {
 			*name = host + " (" + p.Name + ")"
@@ -272,43 +283,33 @@ func (a *App) pair(p config.Profile, args []string) int {
 		return a.fail(errors.New("cannot tell this machine's hostname: pass --name"))
 	}
 
-	client := pairing.NewClient(srv)
-	if a.PairingClient != nil {
-		client = a.PairingClient(srv)
-	}
 	ctx := a.ctx()
-	da, err := client.Authorize(ctx, pairing.Machine{Name: *name, OS: a.GOOS, Hostname: host})
+	var stopAt time.Time
+	if *timeout > 0 {
+		stopAt = time.Now().Add(*timeout)
+	}
+	unlock, err := a.lockPairing(ctx, p, srv, stopAt)
 	if err != nil {
+		return a.pairingStopped(err)
+	}
+	defer unlock()
+	// Another `pair` may have finished while this one waited for the lock.
+	creds, err := p.LoadCredentials()
+	if err != nil && !errors.Is(err, config.ErrNotPaired) {
 		return a.fail(err)
 	}
-	link := da.VerificationURIComplete
-	if link == "" {
-		link = da.VerificationURI
-	}
-	fmt.Fprintf(a.Stdout, "To pair %q with collie, open\n\n    %s\n\nand confirm this code:\n\n    %s\n\n", *name, da.VerificationURI, da.UserCode)
-	opened := false
-	if !*noBrowser && a.OpenBrowser != nil {
-		opened = a.OpenBrowser(link) == nil
-	}
-	if opened {
-		fmt.Fprintln(a.Stdout, "Opened your browser. Waiting for approval...")
-	} else {
-		fmt.Fprintf(a.Stdout, "Or open %s\nWaiting for approval...\n", link)
-	}
-
-	res, err := client.Poll(ctx, da)
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			fmt.Fprintln(a.Stderr, "poimo-agent: pairing cancelled")
-			return exitError
+	if creds == nil || (existing != nil && creds.MachineToken == existing.MachineToken) {
+		client := pairing.NewClient(srv)
+		if a.PairingClient != nil {
+			client = a.PairingClient(srv)
 		}
-		return a.fail(err)
+		client.StopAt = stopAt
+		creds, err = a.requestPairing(ctx, p, client, pairing.Machine{Name: *name, OS: a.GOOS, Hostname: host}, nameGiven, !*noBrowser)
+		if err != nil {
+			return a.pairingStopped(err)
+		}
 	}
-	creds := &config.Credentials{Server: srv, MachineID: res.MachineID, MachineToken: res.MachineToken, Name: *name, PairedAt: time.Now().UTC()}
-	if err := p.SaveCredentials(creds); err != nil {
-		return a.fail(fmt.Errorf("paired, but could not save the credentials: %w", err))
-	}
-	fmt.Fprintf(a.Stdout, "Paired as machine #%s. Credentials saved to %s.\n", res.MachineID, p.CredentialsPath())
+	fmt.Fprintf(a.Stdout, "Paired as machine #%s. Credentials saved to %s.\n", creds.MachineID, p.CredentialsPath())
 	if err := a.askDiscover(p, discover); err != nil {
 		return a.fail(fmt.Errorf("paired, but could not save the discovery answer: %w", err))
 	}
@@ -321,6 +322,136 @@ func (a *App) pair(p config.Profile, args []string) int {
 		fmt.Fprintln(a.Stdout, "If the service was already installed, run that command again so it picks up the new pairing.")
 	}
 	return exitOK
+}
+
+// pairingStopped reports why `pair` ended without a pairing and returns its exit code.
+func (a *App) pairingStopped(err error) int {
+	switch {
+	case errors.Is(err, context.Canceled):
+		fmt.Fprintln(a.Stderr, "poimo-agent: pairing cancelled")
+		return exitError
+	case errors.Is(err, pairing.ErrStillWaiting):
+		fmt.Fprintln(a.Stderr, "poimo-agent: still waiting for the approval: run the same command again to go on with the same link")
+		return exitWaiting
+	}
+	return a.fail(err)
+}
+
+// lockPairing makes this the only `pair` of the profile, so two of them never poll with the same code: collie gives the
+// machine's token to one of them only. While another one holds the lock (left running in the background, say) it shows
+// that one's link and waits for it to end.
+func (a *App) lockPairing(ctx context.Context, p config.Profile, srv string, stopAt time.Time) (func(), error) {
+	if err := p.EnsureDir(); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(p.PairLockPath(), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	shown := false
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() { f.Close() }, nil // closing it releases the lock
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			f.Close()
+			return nil, fmt.Errorf("locking %s: %w", p.PairLockPath(), err)
+		}
+		if r, _ := p.LoadPendingPairing(); r != nil && !shown {
+			if r.Server != srv {
+				f.Close()
+				return nil, fmt.Errorf("another `poimo-agent pair` is waiting for an approval in %s: stop it first", r.Server)
+			}
+			a.showPairing(r)
+			fmt.Fprintln(a.Stdout, "Another `poimo-agent pair` is already waiting for this approval. Waiting for it...")
+			shown = true
+		}
+		if !stopAt.IsZero() && !time.Now().Before(stopAt) {
+			f.Close()
+			return nil, pairing.ErrStillWaiting
+		}
+		a.sleep(500 * time.Millisecond)
+		if err := ctx.Err(); err != nil {
+			f.Close()
+			return nil, err
+		}
+	}
+}
+
+// requestPairing gets the machine approved and saves its credentials. It goes on with the request an earlier `pair` was
+// stopped at while its code is valid, so the link the person already has keeps working, and asks for a new one
+// otherwise. The saved request is deleted once it can no longer be approved.
+func (a *App) requestPairing(ctx context.Context, p config.Profile, client *pairing.Client, m pairing.Machine, nameGiven, openBrowser bool) (*config.Credentials, error) {
+	r, err := a.savedPairing(p, client.Server)
+	if err != nil {
+		return nil, err
+	}
+	if r != nil {
+		if nameGiven && r.Name != m.Name {
+			fmt.Fprintf(a.Stderr, "poimo-agent: going on with the request made as %q: rename the machine in collie once it is paired\n", r.Name)
+		}
+	} else {
+		if r, err = client.Authorize(ctx, m); err != nil {
+			return nil, err
+		}
+		if err := p.SavePendingPairing(r); err != nil {
+			return nil, fmt.Errorf("could not save the pairing request: %w", err)
+		}
+	}
+	link := a.showPairing(r)
+	if openBrowser && a.OpenBrowser != nil && a.OpenBrowser(link) == nil {
+		fmt.Fprintln(a.Stdout, "Opened your browser. Waiting for approval...")
+	} else {
+		fmt.Fprintln(a.Stdout, "Waiting for approval...")
+	}
+
+	// Not saving the schedule costs at most a poll that is too early: go on.
+	client.OnSchedule = func(r *config.PendingPairing) { _ = p.SavePendingPairing(r) }
+	res, err := client.Poll(ctx, r)
+	if err != nil {
+		if pairing.Over(err) {
+			_ = p.DeletePendingPairing()
+		}
+		return nil, err
+	}
+	creds := &config.Credentials{Server: r.Server, MachineID: res.MachineID, MachineToken: res.MachineToken, Name: r.Name, PairedAt: time.Now().UTC()}
+	err = p.SaveCredentials(creds)
+	// Redeemed: the code is of no more use, even when the credentials could not be saved.
+	_ = p.DeletePendingPairing()
+	if err != nil {
+		return nil, fmt.Errorf("paired, but could not save the credentials: %w", err)
+	}
+	return creds, nil
+}
+
+// savedPairing is the request an earlier `pair` left, when it is one for srv that can still be approved; nil otherwise.
+// One that is of no use any more is deleted. One for another server is left for the new request to replace.
+func (a *App) savedPairing(p config.Profile, srv string) (*config.PendingPairing, error) {
+	r, err := p.LoadPendingPairing()
+	if err == nil && r == nil {
+		return nil, nil
+	}
+	usable := err == nil && r.DeviceCode != "" && r.UserCode != "" && time.Now().Before(r.ExpiresAt) &&
+		pairing.ValidateVerificationURI(r.VerificationURI) == nil &&
+		(r.VerificationURIComplete == "" || pairing.ValidateVerificationURI(r.VerificationURIComplete) == nil)
+	if !usable {
+		return nil, p.DeletePendingPairing()
+	}
+	if r.Server != srv {
+		return nil, nil
+	}
+	return r, nil
+}
+
+// showPairing prints where to approve the request and returns the complete link, with the code in it.
+func (a *App) showPairing(r *config.PendingPairing) string {
+	link := r.VerificationURIComplete
+	if link == "" {
+		link = r.VerificationURI
+	}
+	fmt.Fprintf(a.Stdout, "To pair %q with collie, open\n\n    %s\n\nand confirm this code:\n\n    %s\n\nOr open %s\n", r.Name, r.VerificationURI, r.UserCode, link)
+	return link
 }
 
 // askDiscover records in config.json whether repos are also found where Claude Code and Codex were trusted. The
@@ -369,6 +500,9 @@ func (a *App) unpair(p config.Profile, args []string) int {
 		return exitUsage
 	}
 	if err := p.DeleteCredentials(); err != nil {
+		return a.fail(err)
+	}
+	if err := p.DeletePendingPairing(); err != nil {
 		return a.fail(err)
 	}
 	fmt.Fprintf(a.Stdout, "Forgot the pairing of profile %q. Revoke the machine in collie (Settings → Runners) too.\n", p.Name)
@@ -551,8 +685,12 @@ func (a *App) serviceManager(p config.Profile) (service.Manager, error) {
 
 func (a *App) status(p config.Profile, args []string) int {
 	fs := a.newFlagSet("status")
+	asJSON := fs.Bool("json", false, "print the state as one JSON object, for scripts and coding agents")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
+	}
+	if *asJSON {
+		return a.statusJSON(p)
 	}
 	w := a.Stdout
 	fmt.Fprintf(w, "Profile:     %s (%s)\n", p.Name, p.Dir)
@@ -751,12 +889,10 @@ func (a *App) statusGh(w io.Writer, running bool, st *config.State) {
 // statusAgents tells, for each agent this version can run, whether it is ready, not installed or not signed in, with
 // the command that fixes it: as the running agent last saw it, like statusGit, or checked from this terminal.
 func (a *App) statusAgents(w io.Writer, running bool, st *config.State) {
-	var agents []config.AgentState
+	agents, seen := a.agentStates(running, st)
 	from := "checked from this terminal; the service runs with its own PATH"
-	if running && st != nil && len(st.Agents) > 0 {
-		agents, from = st.Agents, "as the running agent sees it"
-	} else {
-		agents = a.checkAgents()
+	if seen {
+		from = "as the running agent sees it"
 	}
 	for _, ag := range agents {
 		label := discovery.AgentLabel(ag.Name)
@@ -783,6 +919,14 @@ func (a *App) statusAgents(w io.Writer, running bool, st *config.State) {
 			fmt.Fprintf(w, "             fix: %s\n", fix)
 		}
 	}
+}
+
+// agentStates is each agent this version can run, as the running agent last saw it (seen) or checked from this terminal.
+func (a *App) agentStates(running bool, st *config.State) (agents []config.AgentState, seen bool) {
+	if running && st != nil && len(st.Agents) > 0 {
+		return st.Agents, true
+	}
+	return a.checkAgents(), false
 }
 
 // checkAgents looks for the agent CLIs and checks their logins from this terminal.
