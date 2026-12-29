@@ -204,11 +204,13 @@ instead.
   reports only the repos whose remote matches one. A remote matches when it is a github.com repo with the codebase's `owner/name` (https, `ssh://` or `git@host:`
   remotes; for ssh remotes the host is resolved through `~/.ssh/config` as ssh does, so an alias whose `HostName` is
   github.com counts and a `Host github.com` sent elsewhere does not): a gitlab.com remote with the same `owner/name`
-  does not. Every remote is read from `.git/config` without running git; `origin` wins, and a
+  does not. After a repo is renamed on GitHub, collie also sends the names it had (`former_repo_full_names`), and a
+  remote that still has one matches too, unless another codebase in the answer has that name now: you don't have to
+  change the remote, and poimo-agent never does. Every remote is read from `.git/config` without running git; `origin` wins, and a
   clone matched through another remote (the `upstream` of a fork) is reported as such. A folder inside a repo, or a
   linked worktree, counts as its main checkout, and symlinked paths to one clone count once (a worktree whose main
   checkout lies outside the root folders is left out). When a codebase has several clones, all are reported, the
-  preferred first: a main checkout over a worktree, the most recently used, the one on its default branch, then one
+  preferred first: one whose remote has the repo's current name over one with a former name, a main checkout over a worktree, the most recently used, the one on its default branch, then one
   matched through `origin` over one matched through another remote. Each codebase is reported once: the chosen clone,
   where it was found and the remote that matched, with the other clones as alternatives. It scans again every 10
   minutes, and right away when collie says the codebases changed (a project enabled for this machine, a codebase added
@@ -340,7 +342,10 @@ instead.
     `head_sha`) starts its `poimo/session-<id>` branch at the PR's head instead. poimo-agent fetches
     `pull/<number>/head` itself, outside any agent sandbox (so it works for a branch this machine never had, a stale
     one or a fork's), from the remote whose configured URL is the PR's repo: `origin` when it is, else another one
-    (the `upstream` of a fork's clone); the binding's repo, when collie names it, must be the PR's too. It lands in a
+    (the `upstream` of a fork's clone); the binding's repo, when collie names it, must be the PR's too. After a
+    rename on GitHub the binding and the remote may still have one of the names in `former_repos`; a remote that has
+    one is used only when none has the current name and the dispatch has a `head_sha`, since someone else may have taken
+    the old name. It lands in a
     temporary ref, `refs/collie-agent/session-<id>/pr-head`, deleted as soon as the branch exists (and by cleanup and
     the startup sweep, if a crash came in between): no lasting ref per PR. The fetched commit must be `head_sha` or a
     descendant of it (the PR moved on); with no `head_sha` it is taken as it is. The reviewer's prompt then says its
@@ -593,6 +598,13 @@ with `true`, for all of them. While it is off, a session of a repo that has the 
 ```json
 { "repo_setup": ["collies-ai/collie"] }
 ```
+
+When a repo you listed is renamed on GitHub, update its entry (and the clone's `origin`, if you change it) yourself and
+restart poimo-agent. The list is compared only with the name in the clone's `origin`, never with the former names poimo
+sends, because it lets a repo run code on this machine and nothing poimo sends may widen it: when only one of the two has
+the new name, the setup does not run, and the log says so. While both still have the old name it keeps running, through
+GitHub's redirect. Don't leave it like that: if someone else takes the old name, that entry lets their repo's setup run
+here.
 
 It runs after `session_setup` and does not replace it: `session_setup` is yours, for this machine's identity and
 credentials. The file is read from the commit the worktree was created from, the default branch's, so one that is only in
@@ -1135,7 +1147,7 @@ poimo-agent talks to collie over HTTPS:
   this machine's account keys; both are missing from an older collie.
 - `POST /machine/v1/updates/:id {status, error, from_version, to_version}`: the steps of a self-update (409 means it is
   no longer the machine's current update).
-- `GET /machine/v1/codebases`,
+- `GET /machine/v1/codebases` (each with its `repo_full_name` and, after a rename on GitHub, `former_repo_full_names`),
   `PUT /machine/v1/inventory {repos: [{codebase_id, path, source, remote, alternatives: [{path, source, remote}]}]}`
   (`source` is `root`, `claude`, `codex` or `scan`; the keys after `path` are optional for collie),
   `GET /machine/v1/bindings` (each binding's `agents` is purpose → its primary agent, and `agent_order`, when collie

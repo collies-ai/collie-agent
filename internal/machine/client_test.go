@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -64,13 +65,13 @@ func TestDispatchDecodesCollieMessage(t *testing.T) {
 
 func TestAReviewDispatchCarriesItsPullRequest(t *testing.T) {
 	raw := `{"type":"dispatch","dispatch_id":92,"session_id":8,"kind":"review","purpose":"reviewer","reference":1409,
-	"pull_request":{"repo":"collies-ai/collie-agent","number":29,"head_sha":"0123456789abcdef0123456789abcdef01234567"}}`
+	"pull_request":{"repo":"collies-ai/collie-agent","number":29,"head_sha":"0123456789abcdef0123456789abcdef01234567","former_repos":["old/name"]}}`
 	var d Dispatch
 	if err := json.Unmarshal([]byte(raw), &d); err != nil {
 		t.Fatal(err)
 	}
-	want := PullRequest{Repo: "collies-ai/collie-agent", Number: 29, HeadSHA: "0123456789abcdef0123456789abcdef01234567"}
-	if d.PullRequest == nil || *d.PullRequest != want {
+	want := PullRequest{Repo: "collies-ai/collie-agent", Number: 29, HeadSHA: "0123456789abcdef0123456789abcdef01234567", FormerRepos: []string{"old/name"}}
+	if d.PullRequest == nil || !reflect.DeepEqual(*d.PullRequest, want) {
 		t.Errorf("pull_request = %+v", d.PullRequest)
 	}
 	// Without head_sha, and from an older collie without the field at all.

@@ -17,6 +17,9 @@ type Codebase struct {
 	Codebase     string `json:"codebase"`
 	Project      string `json:"project"`
 	RepoFullName string `json:"repo_full_name"`
+	// FormerRepoFullNames are the names the repo had before it was renamed on GitHub: a clone's remote may still have
+	// one. Missing when it had none, and from an older collie.
+	FormerRepoFullNames []string `json:"former_repo_full_names,omitempty"`
 }
 
 // InventoryRepo is a codebase found on this machine: the clone poimo-agent chose for it and the other clones
@@ -104,6 +107,9 @@ type PullRequest struct {
 	Repo    string `json:"repo"`
 	Number  int    `json:"number"`
 	HeadSHA string `json:"head_sha,omitempty"`
+	// FormerRepos are the names Repo had before it was renamed on GitHub: the clone's remote, or a binding synced
+	// before the rename, may still have one. Missing when it had none, and from an older collie.
+	FormerRepos []string `json:"former_repos,omitempty"`
 }
 
 // Ref is a dispatch's reference: collie sends it as a number (a goal or task id), older or hand-made messages as a

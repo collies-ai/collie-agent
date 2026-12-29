@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -374,7 +375,9 @@ func fetchRef(id int64) string { return fmt.Sprintf("%ssession-%d/pr-head", fetc
 // descendant of it when the PR moved on since. With no head_sha the fetched head is taken as it is. It runs here, in
 // poimo-agent, outside any agent sandbox: it works for a branch this machine never had, a stale one, or a fork's.
 // PR numbers belong to one repo, so it fetches only from a remote whose URL is the PR's repo (prRemote), and the
-// binding's repo (want, "owner/name"), when known, must be the PR's too.
+// binding's repo (want, "owner/name"), when known, must be the PR's too. After a rename on GitHub either may still have
+// one of the PR's former names; someone else may have taken that name since, so a remote that has one is used only
+// when no remote has the current name and there is a head_sha to check the fetched commit against.
 // The caller deletes the temporary ref once the session branch exists (dropFetchRef).
 func prHead(ctx context.Context, repo, sessionDir, want string, id int64, pr machine.PullRequest) (string, error) {
 	if pr.Number <= 0 {
@@ -384,10 +387,14 @@ func prHead(ctx context.Context, repo, sessionDir, want string, id int64, pr mac
 	if head != "" && !isSHA(head) {
 		return "", fmt.Errorf("head_sha %q is not a commit sha", pr.HeadSHA)
 	}
-	if want != "" && !strings.EqualFold(strings.TrimSpace(pr.Repo), want) {
+	if want != "" && !namesRepo(want, append([]string{pr.Repo}, pr.FormerRepos...)) {
 		return "", fmt.Errorf("pull request of %q, but this binding is %q", pr.Repo, want)
 	}
-	remote, err := prRemote(ctx, repo, pr.Repo)
+	var former []string
+	if head != "" {
+		former = pr.FormerRepos
+	}
+	remote, err := prRemote(ctx, repo, pr.Repo, former)
 	if err != nil {
 		return "", err
 	}
@@ -418,8 +425,9 @@ func prHead(ctx context.Context, repo, sessionDir, want string, id int64, pr mac
 }
 
 // prRemote is the remote of repo whose URL (as configured, before any url.*.insteadOf rewrite) is the GitHub repo
-// name ("owner/name"): origin when it is, else another one, such as the upstream of a fork's clone. None is an error.
-func prRemote(ctx context.Context, repo, name string) (string, error) {
+// name ("owner/name"): origin when it is, else another one, such as the upstream of a fork's clone. When
+// none is, the same goes for the repo's former names. None is an error.
+func prRemote(ctx context.Context, repo, name string, former []string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return "", errors.New("the pull request names no repo")
@@ -435,6 +443,7 @@ func prRemote(ctx context.Context, repo, name string) (string, error) {
 		}
 	}
 	var seen []string
+	formerRemote := ""
 	for _, r := range remotes {
 		url, err := git(ctx, repo, "config", "--get", "remote."+r+".url")
 		if err != nil {
@@ -444,9 +453,20 @@ func prRemote(ctx context.Context, repo, name string) (string, error) {
 		if strings.EqualFold(got, name) {
 			return r, nil
 		}
+		if formerRemote == "" && namesRepo(got, former) {
+			formerRemote = r
+		}
 		seen = append(seen, fmt.Sprintf("%s is %q", r, got))
 	}
+	if formerRemote != "" {
+		return formerRemote, nil
+	}
 	return "", fmt.Errorf("no remote of %s is %s (%s)", repo, name, strings.Join(seen, ", "))
+}
+
+// namesRepo reports whether repo ("owner/name", never empty) is one of names, as GitHub compares them.
+func namesRepo(repo string, names []string) bool {
+	return repo != "" && slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(strings.TrimSpace(n), repo) })
 }
 
 // dropFetchRef deletes the session's temporary PR ref and forgets it: the session branch holds the commit now.
