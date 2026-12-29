@@ -14,7 +14,7 @@ It runs as one background service per OS user: it holds the machine's pairing an
 macOS or Linux, amd64 or arm64:
 
 ```sh
-curl -fsSL https://github.com/collies-ai/collie-agent/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/poimo-ai/poimo-agent/releases/latest/download/install.sh | sh
 ```
 
 The script picks the build for your OS and CPU, verifies its SHA-256 against the release's `checksums.txt` and
@@ -166,7 +166,7 @@ binary installed by Nix or Homebrew, and a binary in a folder it cannot write to
 root while the service runs as you). Update those by hand: the install command, or `poimo-agent update` and
 `poimo-agent restart`. To roll back, move `poimo-agent.prev` over `poimo-agent` and restart.
 `POIMO_AGENT_RELEASES_URL` points both at another release server (default
-`https://github.com/collies-ai/collie-agent/releases`).
+`https://github.com/poimo-ai/poimo-agent/releases`).
 
 ### A second instance: profiles
 
@@ -596,7 +596,7 @@ until you turn it on in this machine's `config.json`, for the GitHub repos you n
 with `true`, for all of them. While it is off, a session of a repo that has the file starts without it, and the log says so:
 
 ```json
-{ "repo_setup": ["collies-ai/collie"] }
+{ "repo_setup": ["poimo-ai/poimo"] }
 ```
 
 When a repo you listed is renamed on GitHub, update its entry (and the clone's `origin`, if you change it) yourself and

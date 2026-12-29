@@ -46,7 +46,7 @@ func (d *Systemd) Render(s Spec) (string, error) {
 	}
 	b.WriteString("[Unit]\n")
 	b.WriteString("Description=" + desc + "\n")
-	b.WriteString("Documentation=https://github.com/collies-ai/collie-agent\n")
+	b.WriteString("Documentation=https://github.com/poimo-ai/poimo-agent\n")
 	b.WriteString("Wants=network-online.target\n")
 	b.WriteString("After=network-online.target\n\n")
 	b.WriteString("[Service]\n")
