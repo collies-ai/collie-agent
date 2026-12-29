@@ -390,7 +390,7 @@ func TestClaudeSessionRunsInItsWorktreeAndCleansUp(t *testing.T) {
 	if got := read(t, filepath.Join(out, "claude", "pwd")); got != wt {
 		t.Errorf("ran in %s, want the session worktree %s", got, wt)
 	}
-	if got := read(t, filepath.Join(out, "claude", "branch")); got != "collie/session-42" {
+	if got := read(t, filepath.Join(out, "claude", "branch")); got != "poimo/session-42" {
 		t.Errorf("branch = %s", got)
 	}
 	if got := read(t, filepath.Join(out, "claude", "token")); got != "cms_secret" {
@@ -438,7 +438,7 @@ func TestClaudeSessionRunsInItsWorktreeAndCleansUp(t *testing.T) {
 	if strings.Contains(worktrees(t, repo), "session-42") || strings.Contains(worktrees(t, repo), wt) {
 		t.Errorf("worktree still registered:\n%s", worktrees(t, repo))
 	}
-	if out, _ := exec.Command("git", "-C", repo, "branch", "--list", "collie/session-42").Output(); len(strings.TrimSpace(string(out))) > 0 {
+	if out, _ := exec.Command("git", "-C", repo, "branch", "--list", "poimo/session-42").Output(); len(strings.TrimSpace(string(out))) > 0 {
 		t.Error("the session branch was not deleted")
 	}
 }
@@ -687,7 +687,7 @@ func TestStaleWorktreesAreCleanedAtStartup(t *testing.T) {
 	m, _, repo, _ := env(t)
 	// What a kill -9 leaves: a session directory with a registered worktree and its branch.
 	stale := filepath.Join(m.Dir, "77")
-	if err := addWorktree(context.Background(), repo, stale, WorktreePath(repo, 77), "collie/session-77", ""); err != nil {
+	if err := addWorktree(context.Background(), repo, stale, WorktreePath(repo, 77), "poimo/session-77", ""); err != nil {
 		t.Fatal(err)
 	}
 	// And a directory with no metadata at all.
@@ -705,7 +705,7 @@ func TestStaleWorktreesAreCleanedAtStartup(t *testing.T) {
 	if strings.Contains(worktrees(t, repo), WorktreePath(repo, 77)) {
 		t.Errorf("worktree still registered:\n%s", worktrees(t, repo))
 	}
-	if out, _ := exec.Command("git", "-C", repo, "branch", "--list", "collie/session-77").Output(); len(strings.TrimSpace(string(out))) > 0 {
+	if out, _ := exec.Command("git", "-C", repo, "branch", "--list", "poimo/session-77").Output(); len(strings.TrimSpace(string(out))) > 0 {
 		t.Error("the stale branch was not deleted")
 	}
 }
@@ -812,11 +812,11 @@ func argAfter(args []string, flag string) string {
 // R1-1: a session never deletes a branch it did not create.
 func TestABranchThatAlreadyExistsIsNeverDeleted(t *testing.T) {
 	m, api, repo, out := env(t)
-	gitRun(t, repo, "branch", "collie/session-21")
+	gitRun(t, repo, "branch", "poimo/session-21")
 	gitRun(t, repo, "commit", "-q", "--allow-empty", "-m", "unmerged work") // on main: the branch keeps its own tip
-	tip := gitRun(t, repo, "rev-parse", "collie/session-21")
+	tip := gitRun(t, repo, "rev-parse", "poimo/session-21")
 	run(t, m, session(21, "claude", repo, "auto"))
-	if got := gitRun(t, repo, "rev-parse", "collie/session-21"); got != tip {
+	if got := gitRun(t, repo, "rev-parse", "poimo/session-21"); got != tip {
 		t.Errorf("the existing branch moved or was deleted: %s, want %s", got, tip)
 	}
 	if _, err := os.Stat(filepath.Join(out, "claude")); !os.IsNotExist(err) {
@@ -1189,12 +1189,12 @@ func TestALegacySessionWorktreeIsSwept(t *testing.T) {
 	m, _, repo, _ := env(t)
 	stale := filepath.Join(m.Dir, "79")
 	_ = os.MkdirAll(stale, 0o700)
-	gitRun(t, repo, "worktree", "add", "-q", "-b", "collie/session-79", filepath.Join(stale, "worktree"), "main")
-	if err := os.WriteFile(filepath.Join(stale, metaFile), []byte(`{"repo":"`+repo+`","branch":"collie/session-79"}`), 0o600); err != nil {
+	gitRun(t, repo, "worktree", "add", "-q", "-b", "poimo/session-79", filepath.Join(stale, "worktree"), "main")
+	if err := os.WriteFile(filepath.Join(stale, metaFile), []byte(`{"repo":"`+repo+`","branch":"poimo/session-79"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	m.Sweep(context.Background())
-	if strings.Contains(worktrees(t, repo), "session-79") || gitRun(t, repo, "branch", "--list", "collie/session-79") != "" {
+	if strings.Contains(worktrees(t, repo), "session-79") || gitRun(t, repo, "branch", "--list", "poimo/session-79") != "" {
 		t.Errorf("the legacy worktree was not cleaned up:\n%s", worktrees(t, repo))
 	}
 }
@@ -1258,12 +1258,12 @@ func TestABranchCreatedByAFailedWorktreeAddIsCleanedUp(t *testing.T) {
 	if _, finished := api.snapshot(); len(finished) != 1 || finished[0] != -1 {
 		t.Fatalf("finished = %v, want -1 for a failed worktree", finished)
 	}
-	if b := gitRun(t, repo, "branch", "--list", "collie/session-83"); b != "" {
+	if b := gitRun(t, repo, "branch", "--list", "poimo/session-83"); b != "" {
 		t.Errorf("the branch the failed add created is still there: %q", b)
 	}
 	_ = os.Remove(hook)
 	run(t, m, session(83, "claude", repo, "auto"))
-	if got := read(t, filepath.Join(out, "claude", "branch")); got != "collie/session-83" {
+	if got := read(t, filepath.Join(out, "claude", "branch")); got != "poimo/session-83" {
 		t.Errorf("the retry ran on %q", got)
 	}
 }
@@ -1279,20 +1279,20 @@ func TestABranchIsOwnedFromItsCreation(t *testing.T) {
 	if err := os.WriteFile(wt, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := addWorktree(context.Background(), repo, sessionDir, wt, "collie/session-91", ""); err == nil {
+	if err := addWorktree(context.Background(), repo, sessionDir, wt, "poimo/session-91", ""); err == nil {
 		t.Fatal("addWorktree succeeded on a taken path")
 	}
 	if _, err := removeWorktree(context.Background(), sessionDir); err != nil {
 		t.Logf("removeWorktree: %v", err)
 	}
-	if b := gitRun(t, repo, "branch", "--list", "collie/session-91"); b != "" {
+	if b := gitRun(t, repo, "branch", "--list", "poimo/session-91"); b != "" {
 		t.Errorf("the branch the session created is orphaned: %q", b)
 	}
 	if read(t, wt) != "x" {
 		t.Error("cleanup touched a file that is not a worktree")
 	}
 	_ = os.Remove(wt)
-	if err := addWorktree(context.Background(), repo, sessionDir, wt, "collie/session-91", ""); err != nil {
+	if err := addWorktree(context.Background(), repo, sessionDir, wt, "poimo/session-91", ""); err != nil {
 		t.Errorf("the same session cannot run again: %v", err)
 	}
 }
@@ -1308,7 +1308,7 @@ func TestAStopAfterTheBranchIsCreatedDoesNotOrphanIt(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	sessionDir := filepath.Join(m.Dir, "92")
 	errc := make(chan error, 1)
-	go func() { errc <- addWorktree(ctx, repo, sessionDir, WorktreePath(repo, 92), "collie/session-92", "") }()
+	go func() { errc <- addWorktree(ctx, repo, sessionDir, WorktreePath(repo, 92), "poimo/session-92", "") }()
 	waitUntil(t, "git to run the hook", func() bool { _, err := os.Stat(marker); return err == nil })
 	cancel()
 	if err := <-errc; err == nil {
@@ -1317,7 +1317,7 @@ func TestAStopAfterTheBranchIsCreatedDoesNotOrphanIt(t *testing.T) {
 	if _, err := removeWorktree(context.Background(), sessionDir); err != nil {
 		t.Logf("removeWorktree: %v", err)
 	}
-	if b := gitRun(t, repo, "branch", "--list", "collie/session-92"); b != "" {
+	if b := gitRun(t, repo, "branch", "--list", "poimo/session-92"); b != "" {
 		t.Errorf("the branch created before the stop is orphaned: %q", b)
 	}
 }
@@ -1392,7 +1392,7 @@ func TestRemovingAWorktreeStopsTheProcessesLeftInIt(t *testing.T) {
 	t.Cleanup(func() { ProcessGrace = grace })
 	dir := filepath.Join(m.Dir, "87")
 	wt := WorktreePath(repo, 87)
-	if err := addWorktree(context.Background(), repo, dir, wt, "collie/session-87", ""); err != nil {
+	if err := addWorktree(context.Background(), repo, dir, wt, "poimo/session-87", ""); err != nil {
 		t.Fatal(err)
 	}
 	sub := filepath.Join(wt, "web")
@@ -1871,7 +1871,7 @@ func TestAGracefulShutdownSuspendsTheSession(t *testing.T) {
 	if !strings.Contains(worktrees(t, repo), WorktreePath(repo, 51)) {
 		t.Error("the suspended session's worktree was removed")
 	}
-	if b, _ := exec.Command("git", "-C", repo, "branch", "--list", "collie/session-51").Output(); len(strings.TrimSpace(string(b))) == 0 {
+	if b, _ := exec.Command("git", "-C", repo, "branch", "--list", "poimo/session-51").Output(); len(strings.TrimSpace(string(b))) == 0 {
 		t.Error("the suspended session's branch was deleted")
 	}
 	fi, err := os.Stat(filepath.Join(m.Dir, "51", metaFile))
@@ -2040,7 +2040,7 @@ func TestAResumeWithoutItsWorktreeFails(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(m.Dir, "56")); !os.IsNotExist(err) {
 		t.Error("the session directory is still there")
 	}
-	if b, _ := exec.Command("git", "-C", repo, "branch", "--list", "collie/session-56").Output(); len(strings.TrimSpace(string(b))) > 0 {
+	if b, _ := exec.Command("git", "-C", repo, "branch", "--list", "poimo/session-56").Output(); len(strings.TrimSpace(string(b))) > 0 {
 		t.Error("the branch is still there")
 	}
 }
@@ -2052,7 +2052,7 @@ func TestARestartResumesASessionOnTheAgentsOwnBranch(t *testing.T) {
 	suspend(t, m, session(58, "claude", repo, "auto"), func() bool { s, _ := api.snapshot(); return len(s) >= 2 })
 	wt := WorktreePath(repo, 58)
 	gitRun(t, wt, "checkout", "-q", "-b", "fix/agent-branch")
-	gitRun(t, repo, "branch", "-D", "collie/session-58")
+	gitRun(t, repo, "branch", "-D", "poimo/session-58")
 
 	_, _, notes := restart(t, m, api)
 	if len(api.resumeFailed) != 0 || len(api.resumed) != 1 {
@@ -2479,7 +2479,7 @@ func TestACodebaseLoopRunsHeadlessInAWorktreeWithShellAndFiles(t *testing.T) {
 			if strings.Count(worktrees(t, repo), "\n") != 1 {
 				t.Errorf("the worktree was left:\n%s", worktrees(t, repo))
 			}
-			if b, _ := exec.Command("git", "-C", repo, "branch", "--list", "collie/session-90").Output(); len(strings.TrimSpace(string(b))) != 0 {
+			if b, _ := exec.Command("git", "-C", repo, "branch", "--list", "poimo/session-90").Output(); len(strings.TrimSpace(string(b))) != 0 {
 				t.Error("the session's branch was left")
 			}
 		})
@@ -2532,7 +2532,7 @@ func TestACodebaseLoopLeftByACrashIsNotResumed(t *testing.T) {
 	dir := filepath.Join(m.Dir, "93")
 	s := codebaseLoopSession(93, "claude", repo, "auto")
 	wt := WorktreePath(repo, 93)
-	if err := addWorktree(context.Background(), repo, dir, wt, "collie/session-93", ""); err != nil {
+	if err := addWorktree(context.Background(), repo, dir, wt, "poimo/session-93", ""); err != nil {
 		t.Fatal(err)
 	}
 	_ = updateMeta(dir, func(r *worktreeMeta) {

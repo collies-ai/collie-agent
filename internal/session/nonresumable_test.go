@@ -28,7 +28,7 @@ func TestNonResumableListsTheSessionsARestartWouldDrop(t *testing.T) {
 			t.Fatal(err)
 		}
 		err := updateMeta(d, func(r *worktreeMeta) {
-			*r = worktreeMeta{Repo: "/r", Worktree: "/r/wt", Branch: "collie/session-" + strconv.FormatInt(id, 10), SessionID: id,
+			*r = worktreeMeta{Repo: "/r", Worktree: "/r/wt", Branch: "poimo/session-" + strconv.FormatInt(id, 10), SessionID: id,
 				Dispatch: &machine.Dispatch{Purpose: purpose}, Agent: "claude", AgentSession: agentSession}
 		})
 		if err != nil {

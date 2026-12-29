@@ -74,7 +74,7 @@ func logTo(m *Manager) *syncBuf {
 	return b
 }
 
-// leftovers lists what a session could leave in the repo: worktrees besides the main one, collie/session-* branches
+// leftovers lists what a session could leave in the repo: worktrees besides the main one, poimo/session-* branches
 // and poimo-agent's fetch refs.
 func leftovers(t *testing.T, repo string) string {
 	t.Helper()
@@ -84,7 +84,7 @@ func leftovers(t *testing.T, repo string) string {
 			out = append(out, "worktree "+p)
 		}
 	}
-	if b := gitRun(t, repo, "branch", "--list", "collie/session-*"); b != "" {
+	if b := gitRun(t, repo, "branch", "--list", "poimo/session-*"); b != "" {
 		out = append(out, "branch "+b)
 	}
 	if r := gitRun(t, repo, "for-each-ref", fetchRefPrefix); r != "" {
@@ -108,11 +108,11 @@ func TestAReviewStartsAtThePRHead(t *testing.T) {
 		if got := read(t, filepath.Join(out, "claude", "log")); got != "pr two\npr one\nfirst" {
 			t.Errorf("moved %v: the review's history is %q, want the PR's", moved, got)
 		}
-		if got := read(t, filepath.Join(out, "claude", "branch")); got != "collie/session-60" {
+		if got := read(t, filepath.Join(out, "claude", "branch")); got != "poimo/session-60" {
 			t.Errorf("moved %v: branch = %q", moved, got)
 		}
 		args := read(t, filepath.Join(out, "claude", "args"))
-		if !strings.Contains(args, "already checked out at the head of pull request Collies-AI/collie-agent#7, commit "+two+", on the session branch collie/session-60") ||
+		if !strings.Contains(args, "already checked out at the head of pull request Collies-AI/collie-agent#7, commit "+two+", on the session branch poimo/session-60") ||
 			!strings.Contains(args, "do not fetch, pull or clone") ||
 			!strings.Contains(args, "This checkout covers only that pull request at that commit") {
 			t.Errorf("moved %v: the prompt does not say the worktree is at the PR head:\n%s", moved, args)
@@ -271,7 +271,7 @@ func TestAReviewFallsBackToTheDefaultBranch(t *testing.T) {
 		if got := read(t, filepath.Join(out, "claude", "log")); got != "first" {
 			t.Errorf("%s: the review's history is %q, want main's", name, got)
 		}
-		if got := read(t, filepath.Join(out, "claude", "branch")); got != "collie/session-62" {
+		if got := read(t, filepath.Join(out, "claude", "branch")); got != "poimo/session-62" {
 			t.Errorf("%s: branch = %q", name, got)
 		}
 		args := read(t, filepath.Join(out, "claude", "args"))
@@ -326,7 +326,7 @@ func TestSweepRemovesAReviewStartedAtAPRHead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := addWorktreeAt(ctx, repo, late, WorktreePath(repo, 71), "collie/session-71", "", commit); err != nil {
+	if err := addWorktreeAt(ctx, repo, late, WorktreePath(repo, 71), "poimo/session-71", "", commit); err != nil {
 		t.Fatal(err)
 	}
 	if got := gitRun(t, WorktreePath(repo, 71), "rev-parse", "HEAD"); got != two {
