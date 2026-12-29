@@ -13,6 +13,8 @@ type Candidate struct {
 	// Remote is the name of the remote that matched the codebase: "origin", or another one (e.g. "upstream" of a
 	// fork) when origin points elsewhere.
 	Remote string
+	// FormerName tells that the remote has a name the repo had before a rename on GitHub, not its current one.
+	FormerName bool
 }
 
 // ViaOtherRemote tells whether the clone matched through a remote other than origin (a fork, usually).
@@ -33,7 +35,10 @@ func (m CodebaseMatch) Chosen() Candidate { return m.Candidates[0] }
 // codebases (the same repo in two projects) is a candidate of each. Repos appearing twice (same Path) count once,
 // keeping the latest LastUsed.
 //
-// Several clones of one codebase are ranked: a main checkout before a worktree, the most recently used first, then the
+// A remote that still has a name the repo had before a rename (former_repo_full_names) counts too, unless a codebase
+// given here has that name now: then it is that repo's.
+//
+// Several clones of one codebase are ranked: the current name before a former one, a main checkout before a worktree, the most recently used first, then the
 // one on its default branch, then one matched through origin before one matched through another remote; the path
 // breaks ties. Codebases come out in the order given, those with no clone left out.
 func Match(repos []Repo, codebases []machine.Codebase) []CodebaseMatch {
@@ -58,16 +63,35 @@ func Match(repos []Repo, codebases []machine.Codebase) []CodebaseMatch {
 		}
 	}
 
+	current := map[string]bool{}
+	for _, c := range codebases {
+		current[normalName(c.RepoFullName)] = true
+	}
+
 	var out []CodebaseMatch
 	for _, c := range codebases {
-		name := strings.ToLower(strings.TrimSpace(c.RepoFullName))
-		hits := byName[name]
-		if name == "" || len(hits) == 0 {
+		name := normalName(c.RepoFullName)
+		if name == "" {
 			continue
 		}
-		cands := make([]Candidate, 0, len(hits))
-		for _, h := range hits {
-			cands = append(cands, Candidate{Repo: repos[h.repo], Remote: h.remote})
+		var cands []Candidate
+		seen := map[int]bool{} // a clone counts once, by the current name when one of its remotes has it
+		add := func(name string, former bool) {
+			for _, h := range byName[name] {
+				if !seen[h.repo] {
+					seen[h.repo] = true
+					cands = append(cands, Candidate{Repo: repos[h.repo], Remote: h.remote, FormerName: former})
+				}
+			}
+		}
+		add(name, false)
+		for _, f := range c.FormerRepoFullNames {
+			if f = normalName(f); !current[f] {
+				add(f, true)
+			}
+		}
+		if len(cands) == 0 {
+			continue
 		}
 		sort.SliceStable(cands, func(i, j int) bool { return better(cands[i], cands[j]) })
 		out = append(out, CodebaseMatch{CodebaseID: c.CodebaseID, Candidates: cands})
@@ -75,8 +99,14 @@ func Match(repos []Repo, codebases []machine.Codebase) []CodebaseMatch {
 	return out
 }
 
+// normalName is an owner/name as Match compares it.
+func normalName(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
+
 // better tells whether clone a ranks before clone b.
 func better(a, b Candidate) bool {
+	if a.FormerName != b.FormerName {
+		return !a.FormerName
+	}
 	if a.Repo.Worktree != b.Repo.Worktree {
 		return !a.Repo.Worktree
 	}
