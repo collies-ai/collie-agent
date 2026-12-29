@@ -40,8 +40,9 @@ and moves over by itself the first time its service runs a release from after it
 - **Sessions:** the MCP server sessions get is `poimo_agent` (its tools are `mcp__poimo_agent__*`, before
   `mcp__collie_agent__*`), and every session variable is set as `POIMO_*` and, for scripts written before, as the
   same `COLLIE_*`.
-- **Unchanged:** the server a machine paired with, the OAuth client id `collie-agent` and the `collie/session-<id>`
-  branches.
+- **Branches:** a new session's branch is `poimo/session-<id>`, before `collie/session-<id>`. A session started before
+  keeps its branch, also when it is resumed.
+- **Unchanged:** the server a machine paired with and the OAuth client id `collie-agent`.
 
 `POIMO_AGENT_NO_MIGRATE=1` in the service's environment leaves the binary and the service as they were.
 
@@ -296,7 +297,7 @@ instead.
     loop prompt (`LOOP_PROMPT_REPOLESS`): it can create goals (in planning) and store memories, and never claims tasks,
     changes code or opens pull requests.
   - **A loop targeted at a codebase** (`loop_workspace` `"codebase"`) goes to that codebase's `code` binding and runs
-    there like a build: in its own worktree of the binding's folder on a new `collie/session-<id>` branch from the
+    there like a build: in its own worktree of the binding's folder on a new `poimo/session-<id>` branch from the
     default branch (see **Sessions** below), **with shell, file reads and writes** and collie's MCP, under the
     binding's permission mode, on the binding's `loop` agent (or its `code` agent when it names none). It runs
     headless, with no Remote Control, so it ends when its run is done (Claude Code `-p`, with collie's MCP tools
@@ -331,12 +332,12 @@ instead.
   - a git worktree of the bound repo in `<repo>/.claude/worktrees/collie-session-<id>` (where Claude Code's own
     `--worktree` puts them; poimo-agent adds `/.claude/worktrees/` to the repo's `.git/info/exclude` when it is not
     ignored already, so it never shows in `git status`), on a new branch
-    `collie/session-<id>` from the remote's default branch: `origin/HEAD`, or what `origin` says its HEAD is, and
+    `poimo/session-<id>` from the remote's default branch: `origin/HEAD`, or what `origin` says its HEAD is, and
     never the branch the repo happens to be on. When neither tells, the session fails with that reason (fix it with
-    `git remote set-head origin --auto`). A `collie/session-<id>` branch that already exists is never reused or
+    `git remote set-head origin --auto`). A `poimo/session-<id>` branch that already exists is never reused or
     deleted;
   - a review whose dispatch names its pull request (`pull_request`: `repo`, `number` and, when collie knows it,
-    `head_sha`) starts its `collie/session-<id>` branch at the PR's head instead. poimo-agent fetches
+    `head_sha`) starts its `poimo/session-<id>` branch at the PR's head instead. poimo-agent fetches
     `pull/<number>/head` itself, outside any agent sandbox (so it works for a branch this machine never had, a stale
     one or a fork's), from the remote whose configured URL is the PR's repo: `origin` when it is, else another one
     (the `upstream` of a fork's clone); the binding's repo, when collie names it, must be the PR's too. It lands in a

@@ -1080,7 +1080,7 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 				return fail(fmt.Errorf("creating the scratch dir: %w", err))
 			}
 		} else {
-			branch := fmt.Sprintf("collie/session-%d", s.ID)
+			branch := fmt.Sprintf("poimo/session-%d", s.ID)
 			// A codebase loop starts from the default branch collie names; a build from the one the repo knows.
 			base := ""
 			if bindings.CodebaseLoop(s.Dispatch.Purpose, s.Dispatch.LoopWorkspace) {

@@ -78,7 +78,7 @@ func TestAReviewSendsItsReviewedHeads(t *testing.T) {
 
 // A reviewer whose worktree starts at the PR's head is told to name that head in its answer.
 func TestThePRHeadNoteAsksForTheReviewedHead(t *testing.T) {
-	note := prHeadNote(machine.PullRequest{Repo: "acme/app", Number: 7}, "abc123", "collie/session-1")
+	note := prHeadNote(machine.PullRequest{Repo: "acme/app", Number: 7}, "abc123", "poimo/session-1")
 	if !strings.Contains(note, "reviewed_heads") || !strings.Contains(note, "abc123") {
 		t.Errorf("the PR head note does not ask for the reviewed head:\n%s", note)
 	}
