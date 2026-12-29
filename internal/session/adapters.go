@@ -402,28 +402,69 @@ func claudeMode(permissionMode, binary string) string {
 	return mode
 }
 
-// claudeTrust matches the question of the workspace trust dialog a repo Claude Code was never trusted in shows, and
-// nothing else: an option label such as "Yes, proceed" also appears in other dialogs. Older versions ask "Do you trust
-// the files in this folder?" with "Yes, proceed" selected; earlier 2.1 ones ask "Is this a project you created or one
-// you trust?"; 2.1.355 and later ask "Trust this repository?" in a worktree, with "No, exit" selected. That one is
-// matched whole: "Trust this repository and your home folder?" trusts more than the repo and is left to a person.
-// Claude Code keeps the trust for the repo's main checkout, for good, so poimo-agent accepts it only for a checkout
-// inside the allowed folders (claudeTrustKeys, claudeTrustFolder, Manager.mayTrust). A repo the person already trusted
-// asks nothing in its worktrees.
-var claudeTrust = regexp.MustCompile(`(?i)do\s*you\s*trust\s*the\s*files\s*in\s*this\s*folder\s*\?|is\s*this\s*a\s*project\s*you\s*created\s*or\s*one\s*you\s*trust\s*\?|` + trustRepository)
+// trustDialog is a wording of the dialog Claude Code shows in a repo it was never trusted in.
+type trustDialog struct {
+	question *regexp.Regexp
+	// yes is the label of the option that trusts the folder, whole and compacted (trustLabel): a label that says more
+	// may trust more, and is left to a person.
+	yes string
+	// heading is the line above the question that starts the dialog, when the question is not its first one.
+	heading *regexp.Regexp
+}
 
-// trustRepository is the question of 2.1.355 and later, the whole line.
-const trustRepository = `^\s*trust\s*this\s*repository\s*\?\s*$`
+// claudeTrustRepository is the wording of 2.1.355 and later, in a worktree, with "No, exit" selected. The question is
+// matched whole: "Trust this repository and your home folder?" trusts more than the repo.
+var claudeTrustRepository = trustDialog{question: regexp.MustCompile(`(?i)^\s*trust\s*this\s*repository\s*\?\s*$`), yes: "yes,itrustthisrepository"}
 
-var claudeTrustRepository = regexp.MustCompile(`(?i)` + trustRepository)
+// claudeTrustDialogs are the wordings poimo-agent answers: also the one up to 2.0, with "Yes, proceed" selected, and the
+// one of the earlier 2.1 releases, which names the folder above its question.
+var claudeTrustDialogs = []trustDialog{
+	claudeTrustRepository,
+	{question: regexp.MustCompile(`(?i)do\s*you\s*trust\s*the\s*files\s*in\s*this\s*folder\s*\?`), yes: "yes,proceed"},
+	{question: regexp.MustCompile(`(?i)is\s*this\s*a\s*project\s*you\s*created\s*or\s*one\s*you\s*trust\s*\?`), yes: "yes,itrustthisfolder",
+		heading: regexp.MustCompile(`(?i)^\s*accessing\s*workspace\s*:\s*$`)},
+}
+
+// claudeTrust matches the question of a trust dialog and nothing else: an option label such as "Yes, proceed" also
+// appears in other dialogs. Claude Code keeps the trust for the repo's main checkout, for good, so poimo-agent accepts
+// it only for a checkout inside the allowed folders (claudeTrustKeys, claudeTrustFolder, Manager.mayTrust). A repo the
+// person already trusted asks nothing in its worktrees.
+var claudeTrust = func() *regexp.Regexp {
+	var questions []string
+	for _, d := range claudeTrustDialogs {
+		questions = append(questions, d.question.String())
+	}
+	return regexp.MustCompile(strings.Join(questions, "|"))
+}()
+
+// trustDialogOf is the wording a dialog's first line asks with.
+func trustDialogOf(lines []string) (trustDialog, bool) {
+	if len(lines) > 0 {
+		for _, d := range claudeTrustDialogs {
+			if d.question.MatchString(lines[0]) {
+				return d, true
+			}
+		}
+	}
+	return trustDialog{}, false
+}
 
 var (
-	// trustOption is an option of the trust dialog once compacted (no spaces, lower case, frame and marker removed).
-	trustOption = regexp.MustCompile(`^(\d+\.)?(yes|no),`)
-	trustYes    = regexp.MustCompile(`^(\d+\.)?yes,(itrustthisfolder|proceed|itrustthisrepository$)`)
+	// trustOption is an option of the trust dialog, as trustLabel gives it.
+	trustOption = regexp.MustCompile(`^(yes|no),`)
+	trustNumber = regexp.MustCompile(`^\d+\.`)
 	// trustEnd is the dialog's footer: every option has been drawn by then.
 	trustEnd = regexp.MustCompile(`(?i)enter\s*to\s*confirm`)
 )
+
+// trustLabel is a line of the trust dialog compacted (no spaces, lower case, frame, marker and number removed), and
+// whether the marker of the selected option was on it.
+func trustLabel(line string) (label string, marked bool) {
+	t := strings.ToLower(strings.Join(strings.Fields(strings.ReplaceAll(line, "\u00a0", " ")), ""))
+	t = strings.Trim(t, "│|")
+	marked = strings.HasPrefix(t, "❯") || strings.HasPrefix(t, ">")
+	return trustNumber.ReplaceAllString(strings.TrimLeft(t, "❯>"), ""), marked
+}
 
 // Keys of a terminal.
 const (
@@ -442,19 +483,20 @@ func claudeTrustKeys(lines []string) ([]string, bool) {
 	if !trustEnd.MatchString(lines[len(lines)-1]) {
 		return nil, false
 	}
+	dialog, ok := trustDialogOf(lines)
+	if !ok {
+		return nil, true
+	}
 	selected, yes, n := -1, -1, 0
 	for _, line := range lines {
-		t := strings.ToLower(strings.Join(strings.Fields(strings.ReplaceAll(line, "\u00a0", " ")), ""))
-		t = strings.Trim(t, "│|")
-		marked := strings.HasPrefix(t, "❯") || strings.HasPrefix(t, ">")
-		t = strings.TrimLeft(t, "❯>")
-		if !trustOption.MatchString(t) {
+		label, marked := trustLabel(line)
+		if !trustOption.MatchString(label) {
 			continue
 		}
 		if marked {
 			selected = n
 		}
-		if trustYes.MatchString(t) {
+		if label == dialog.yes {
 			yes = n
 		}
 		n++
@@ -486,14 +528,23 @@ func written(lines []string) []string {
 // maxPathLines is how many lines of the screen a path may take: more than the longest path needs.
 const maxPathLines = 8
 
-// claudeTrustFolder reads the folder the trust dialog names. "Trust this repository?" is followed by the main
-// checkout's path, whole: one too long for the terminal wraps, each of its lines after a vertical bar. The older
-// questions name the folder Claude Code started in, below the question or (2.1.50) above it.
+// claudeTrustFolder reads the folder the trust dialog names, and fails when it names more than one. "Trust this
+// repository?" is followed by the main checkout's path, whole: one too long for the terminal wraps, each of its lines
+// after a vertical bar. The older questions name the folder Claude Code started in, below the question or, in the
+// wording with a heading, between the two.
 func claudeTrustFolder(before, lines []string) (shownFolder, error) {
-	lines = written(lines)
-	if len(lines) > 0 && claudeTrustRepository.MatchString(lines[0]) {
+	before, lines = written(before), written(lines)
+	dialog, ok := trustDialogOf(lines)
+	if !ok {
+		return shownFolder{}, errors.New("the screen shows no question that is known")
+	}
+	body := lines[1:]
+	if i := slices.IndexFunc(body, func(line string) bool { label, _ := trustLabel(line); return trustOption.MatchString(label) }); i >= 0 {
+		body = body[:i]
+	}
+	if dialog.question == claudeTrustRepository.question {
 		var pieces []string
-		for _, line := range lines[1:] {
+		for _, line := range body {
 			piece, wrapped := strings.CutPrefix(strings.TrimLeft(line, " "), "│")
 			if len(pieces) > 0 && !wrapped {
 				break
@@ -509,14 +560,40 @@ func claudeTrustFolder(before, lines []string) (shownFolder, error) {
 		if len(pieces) == 0 || len(pieces) > maxPathLines || !strings.HasPrefix(pieces[0], "/") {
 			return shownFolder{}, errors.New("the screen shows no path that can be read")
 		}
+		if more := pathsIn(body[len(pieces):]); len(more) > 0 {
+			return shownFolder{}, fmt.Errorf("the screen names %q too", more[0])
+		}
 		return shownFolder{paths: joinWrapped(pieces), checkout: true}, nil
 	}
-	for _, line := range slices.Concat(written(before), lines) {
-		if path := strings.Trim(line, " │|"); strings.HasPrefix(path, "/") {
-			return shownFolder{paths: []string{path}}, nil
+	paths := pathsIn(body)
+	if dialog.heading != nil {
+		for i := len(before) - 1; i >= 0; i-- {
+			if dialog.heading.MatchString(before[i]) {
+				paths = append(paths, pathsIn(before[i+1:])...)
+				break
+			}
 		}
 	}
-	return shownFolder{}, nil
+	if len(paths) == 0 {
+		paths = pathsIn(before) // not where it is expected: whatever is there must still be the session's
+	}
+	slices.Sort(paths)
+	paths = slices.Compact(paths)
+	if len(paths) > 1 {
+		return shownFolder{}, fmt.Errorf("the screen names more than one folder: %q", paths)
+	}
+	return shownFolder{paths: paths}, nil
+}
+
+// pathsIn are the lines that are an absolute path, without their frame.
+func pathsIn(lines []string) []string {
+	var paths []string
+	for _, line := range lines {
+		if path := strings.Trim(line, " │|"); strings.HasPrefix(path, "/") {
+			paths = append(paths, path)
+		}
+	}
+	return paths
 }
 
 // joinWrapped are the paths that wrapped lines may stand for: with and without a space at each break.

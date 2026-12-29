@@ -213,6 +213,69 @@ func TestNoKeyIsTypedForAnotherFolder(t *testing.T) {
 	}
 }
 
+// Each trust question is answered with its own Yes, whole: a label that says more trusts more.
+func TestAYesThatIsNotTheQuestionsOwnIsNotChosen(t *testing.T) {
+	m, _, repo, out := env(t)
+	const files, project = "Do you trust the files in this folder?", "Is this a project you created or one you trust?"
+	id := int64(260)
+	for _, c := range []struct{ question, yes string }{
+		{newQuestion, "Yes, I trust this folder and your home folder"},
+		{newQuestion, "Yes, I trust this folder"},
+		{newQuestion, "Yes, proceed"},
+		{newQuestion, "Yes, proceed and trust your home folder"},
+		{files, "Yes, proceed and trust your home folder"},
+		{files, "Yes, I trust this repository"},
+		{project, "Yes, I trust this folder and your home folder"},
+		{project, "Yes, proceed"},
+	} {
+		id++
+		screen := strings.Replace(screen358(c.question, repo), drawn(4, "Yes, I trust this repository"), drawn(4, c.yes), 1)
+		if answered(t, m, id, repo, out, screen, brief) {
+			t.Errorf("%s was answered with %q", c.question, c.yes)
+		}
+	}
+}
+
+// The folder is the one the dialog itself names: a path printed near it says nothing about it.
+func TestThePathIsReadFromTheDialogItself(t *testing.T) {
+	m, _, repo, out := env(t)
+	other := filepath.Join(filepath.Dir(repo), "other")
+	if err := os.Mkdir(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := func(above, path string) string {
+		return " " + above + "\r\n Do you trust the files in this folder?\r\n\r\n " + path + "\r\n\r\n" +
+			" ❯ 1. No, exit\r\n   2. Yes, proceed\r\n\r\n Enter to confirm · Esc to exit\r\n"
+	}
+	project := func(above, path, below string) string {
+		return " " + above + "\r\n Accessing workspace:\r\n\r\n " + path + "\r\n\r\n" +
+			" Quick safety check: Is this a project you created or one you trust?\r\n\r\n " + below + "\r\n\r\n" +
+			" ❯ No, exit\r\n   Yes, I trust this folder\r\n\r\n Enter to confirm · Esc to cancel\r\n"
+	}
+	for name, c := range map[string]struct {
+		id     int64
+		screen string
+		want   bool
+	}{
+		"files: the repo above, another folder in it":   {281, files(repo, other), false},
+		"files: another folder above, the repo in it":   {282, files(other, repo), true},
+		"files: two folders in it":                      {283, files("", repo+"\r\n "+other), false},
+		"files: the repo and one that is not there":     {284, files("", repo+"\r\n "+other+"-gone"), false},
+		"project: the repo above, another folder in it": {285, project(repo, other, "Security guide"), false},
+		"project: another folder above, the repo in it": {286, project(other, repo, "Security guide"), true},
+		"project: another folder below the question":    {287, project("", repo, other), false},
+		"new: another folder below the path":            {288, screen358(newQuestion, repo, "", other), false},
+	} {
+		idle := brief
+		if c.want {
+			idle = patient
+		}
+		if got := answered(t, m, c.id, repo, out, c.screen, idle); got != c.want {
+			t.Errorf("%s: answered %v, want %v", name, got, c.want)
+		}
+	}
+}
+
 // Older releases show the folder they started in: the session's worktree.
 func TestTheOlderTrustQuestionsAreAnsweredForTheWorktree(t *testing.T) {
 	m, _, repo, out := env(t)
