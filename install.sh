@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs poimo-agent from its GitHub release:
 #
-#   curl -fsSL https://github.com/collies-ai/collie-agent/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/poimo-ai/poimo-agent/releases/latest/download/install.sh | sh
 #
 # Environment (the COLLIE_AGENT_* names from before the rename work too):
 #   POIMO_AGENT_VERSION      a release tag such as v0.1.0 (default: the latest release)
@@ -13,7 +13,7 @@
 # service over the next time it starts.
 set -eu
 
-REPO="collies-ai/collie-agent"
+REPO="poimo-ai/poimo-agent"
 VERSION="${POIMO_AGENT_VERSION:-${COLLIE_AGENT_VERSION:-latest}}"
 NAME="poimo-agent"
 LEGACY="collie-agent"

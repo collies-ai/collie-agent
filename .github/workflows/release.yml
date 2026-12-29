@@ -85,7 +85,7 @@ jobs:
           TAG: ${{ needs.release.outputs.latest }}
           POIMO_AGENT_INSTALL_DIR: ${{ runner.temp }}/bin
         run: |
-          curl -fsSL "https://github.com/collies-ai/collie-agent/releases/download/$TAG/install.sh" \
+          curl -fsSL "https://github.com/poimo-ai/poimo-agent/releases/download/$TAG/install.sh" \
             | POIMO_AGENT_VERSION="$TAG" sh
           "$POIMO_AGENT_INSTALL_DIR/poimo-agent" version | grep -F "$TAG"
       - name: the macOS binary carries a Developer ID signature

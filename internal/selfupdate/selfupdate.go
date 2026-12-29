@@ -16,16 +16,17 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 )
 
-// DefaultReleasesURL is where poimo-agent's releases are published (the repo kept its collie-agent name).
+// DefaultReleasesURL is where poimo-agent's releases are published.
 // POIMO_AGENT_RELEASES_URL (or COLLIE_AGENT_RELEASES_URL) overrides it (a local
 // test server serving <base>/download/<tag>/<file> and <base>/latest).
-const DefaultReleasesURL = "https://github.com/collies-ai/collie-agent/releases"
+const DefaultReleasesURL = "https://github.com/poimo-ai/poimo-agent/releases"
 
 // BinaryName is the name of the binary inside the release archive.
 const BinaryName = "poimo-agent"
@@ -389,11 +390,25 @@ func backup(exe, dir string) error {
 	return nil
 }
 
+// maxLatestRedirects is how many redirects Latest follows before the one that names the tag.
+const maxLatestRedirects = 5
+
 // Latest asks the releases page which tag is the latest release: GitHub redirects <base>/latest to
-// <base>/tag/<tag>.
+// <base>/tag/<tag>. After the repo is renamed, its old address redirects to the new one's /latest first, so it follows
+// redirects until one names a tag.
 func (u *Updater) Latest(ctx context.Context) (string, error) {
 	c := *u.client()
-	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	tag := ""
+	c.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if dir, last := path.Split(next.URL.Path); strings.HasSuffix(dir, "/tag/") {
+			tag = last
+			return http.ErrUseLastResponse
+		}
+		if len(via) >= maxLatestRedirects {
+			return fmt.Errorf("more than %d redirects", maxLatestRedirects)
+		}
+		return nil
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.releasesURL()+"/latest", nil)
 	if err != nil {
 		return "", err
@@ -403,10 +418,8 @@ func (u *Updater) Latest(ctx context.Context) (string, error) {
 		return "", err
 	}
 	resp.Body.Close()
-	loc := resp.Header.Get("Location")
-	i := strings.LastIndex(loc, "/tag/")
-	if resp.StatusCode/100 != 3 || i < 0 {
+	if tag == "" {
 		return "", fmt.Errorf("cannot tell the latest release from %s (HTTP %d)", u.releasesURL()+"/latest", resp.StatusCode)
 	}
-	return loc[i+len("/tag/"):], nil
+	return tag, nil
 }
