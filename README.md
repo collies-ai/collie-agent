@@ -386,10 +386,16 @@ instead.
   - **Claude Code** runs as an interactive session (`claude <prompt>`) in a pseudo-terminal. With
     `"remote_control": true` in `config.json` (off by default, see [Local config](#local-config)) it runs with Remote
     Control (`claude --remote-control <name> <prompt>`), so it shows in claude.ai/code and the Claude app, where you
-    can watch it, answer its permission prompts or step in. Inside a repo you already trust in Claude Code the worktree asks nothing (trust
-    covers the folders below); otherwise poimo-agent answers the workspace trust dialog "Yes, I trust this folder",
-    moving to that option rather than pressing Enter on the default (in Claude Code 2.1 it is "No, exit"), and leaves
-    a dialog it does not recognize to you. With Remote Control it reports the session's claude.ai link to collie;
+    can watch it, answer its permission prompts or step in. In a repo you already trust in Claude Code the worktree asks nothing. In one you never
+    opened there, Claude Code asks whether to trust the repository, and poimo-agent answers yes for you, moving to that
+    option rather than pressing Enter on the default ("No, exit"). That yes is permanent and covers the repo's main
+    checkout, not only the session's worktree: Claude Code keeps it in its own config, and it also holds for the
+    sessions you start in that repo yourself. A trusted parent folder does not count for a git repo below it, so each
+    repo is asked about once. poimo-agent answers only when the main checkout is inside the folders allowed on this
+    machine (your root folders and the discovered repos) and is the folder the question names; otherwise it logs why and
+    types no answer. It does not answer a dialog it does not recognize either. One of those is Claude Code's
+    Bypass Permissions warning: before you use `full` mode, run `claude --permission-mode bypassPermissions` once
+    yourself and accept it, because poimo-agent does not. With Remote Control it reports the session's claude.ai link to collie;
     without it collie gets no session link. Remote Control needs a claude.ai login (`claude auth login`), not an API
     key; if `claude --remote-control` asks you to enable Remote Control, run it once yourself and accept. An
     interactive session does not exit on its own: hooks mark when it works and when it waits, and once it has waited
@@ -689,14 +695,16 @@ passes only when its destructive `propose_plan` call reaches that server (`POIMO
 output in a folder).
 
 `POIMO_TEST_REAL_CLAUDE=1` runs an interactive Claude Code session as poimo-agent does, in a temporary repo, to check
-that its own git helper does not keep a stopped session open and that a background command does:
+that it starts by itself in a repo Claude Code never opened, that its own git helper does not keep a stopped session
+open and that a background command does:
 
 ```sh
 POIMO_TEST_REAL_CLAUDE=1 go test ./internal/session -run TestRealClaude -v
 ```
 
-Run it on a Mac, and again when the log says the helper is not the one poimo-agent knows. It takes about 90 seconds. A
-test is skipped, never passed, when Claude Code starts no helper (Linux). Claude Code keeps the transcripts and the
+Run it on a Mac, and again when the log says the helper is not the one poimo-agent knows or a Claude Code update rewords
+its trust question. It takes about 90 seconds. `-run TestRealClaudeStartsInARepoItNeverOpened` takes a few seconds and
+needs no sign-in: its config folder, home, API and MCP server are its own. For the others, a test is skipped, never passed, when Claude Code starts no helper (Linux). Claude Code keeps the transcripts and the
 trust of the temporary folders in your own config folder.
 
 Layout: `cmd/poimo-agent` (entry point) and `internal/`: `cli` (commands), `pairing` (device flow), `config`

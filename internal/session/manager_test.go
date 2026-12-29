@@ -129,7 +129,8 @@ func (f *fakeAPI) snapshot() ([]string, []int) {
 
 // fakeCLI is a shell script standing in for an agent CLI. It records what it got into $FAKE_OUT/<name>/. As claude it
 // insists on a terminal, asks the trust question (as Claude Code 2.1 does: "No, exit" selected, spaces drawn as cursor
-// moves, and Enter alone exits; FAKE_TRUST=old asks it as older versions did, "Yes, proceed" selected), touches its hooks' files and shows the Remote Control link as a
+// moves, and Enter alone exits; FAKE_TRUST=old asks it as older versions did, "Yes, proceed" selected,
+// and FAKE_TRUST=screen draws FAKE_TRUST_SCREEN, whose Yes is one below the selected option), touches its hooks' files and shows the Remote Control link as a
 // terminal hyperlink; with FAKE_IDLE it then goes idle (once the file FAKE_BUSY_UNTIL names exists, when set: busy
 // until then) and waits to be told to /exit. As codex it prints --json events
 // with usage.
@@ -191,7 +192,11 @@ if [ "$name" = claude ]; then
     fi
     prev="$a"
   done
-  if [ "$FAKE_TRUST" = old ]; then
+  if [ "$FAKE_TRUST" = screen ]; then
+    printf '%s' "$FAKE_TRUST_SCREEN"
+    read -r answer
+    if [ "$answer" != "$(printf '\033[B')" ]; then echo "refused: $answer" > "$out/trusted"; exit 7; fi
+  elif [ "$FAKE_TRUST" = old ]; then
     printf '│ Do you trust the files in this folder? │\n│ ❯ 1. Yes, proceed │\n│   2. No, exit │\n'
     printf '│ Enter to confirm · Esc to exit │\n'
     read -r answer
@@ -338,7 +343,22 @@ func env(t *testing.T) (*Manager, *fakeAPI, string, string) {
 	m := &Manager{API: api, Dir: filepath.Join(base, "sessions"), MaxConcurrency: 2, KillGrace: 200 * time.Millisecond, RetryWait: time.Millisecond,
 		// The fake reads whole lines: no need to wait for it to draw, and the idle tests' timeouts are short.
 		AnswerSettle: 10 * time.Millisecond, AnswerKeyGap: 10 * time.Millisecond}
+	allowFolders(m, base)
 	return m, api, repo, out
+}
+
+// allowIf sets the check of the folders allowed on this machine. It asks for the method instead of calling it so these
+// tests also build, and fail, on a poimo-agent that has none.
+func allowIf(m *Manager, allows func(folder string) error) {
+	if a, ok := any(m).(interface{ AllowedFrom(func(string) error) }); ok {
+		a.AllowedFrom(allows)
+	}
+}
+
+// allowFolders allows what is inside root, as root folders do.
+func allowFolders(m *Manager, root string) {
+	pinned := bindings.PinRoots(bindings.Allowed{Roots: []string{root}})
+	allowIf(m, func(folder string) error { _, err := bindings.WithinPinned(folder, pinned); return err })
 }
 
 func session(id int64, agent, repo, mode string) dispatch.Session {
@@ -1813,6 +1833,7 @@ func restart(t *testing.T, old *Manager, api *fakeAPI) (*Manager, *adopter, map[
 	t.Helper()
 	m := &Manager{API: old.API, Dir: old.Dir, MaxConcurrency: 2, Log: old.Log, RemoteControl: old.RemoteControl, KillGrace: 200 * time.Millisecond, RetryWait: time.Millisecond,
 		AnswerSettle: 10 * time.Millisecond, AnswerKeyGap: 10 * time.Millisecond, ResumeURLWait: 5 * time.Second}
+	allowFolders(m, filepath.Dir(m.Dir))
 	ad := &adopter{}
 	var mu sync.Mutex
 	notes := map[int64][]string{}
@@ -2107,6 +2128,7 @@ func TestResumedSessionsShowInTheHeartbeatAndHoldASlot(t *testing.T) {
 	d := &dispatch.Dispatcher{API: &ackRecorder{}, MaxConcurrency: 1}
 	m2 := &Manager{API: api, Dir: m.Dir, MaxConcurrency: 1, KillGrace: 200 * time.Millisecond, RetryWait: time.Millisecond,
 		AnswerSettle: 10 * time.Millisecond, AnswerKeyGap: 10 * time.Millisecond}
+	allowFolders(m2, filepath.Dir(m.Dir))
 	d.Sessions = m2
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() { cancel(); m2.Wait() }()

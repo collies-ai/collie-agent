@@ -305,6 +305,21 @@ func TestAFailedDeclineIsRetriedOnRedelivery(t *testing.T) {
 	}
 }
 
+func TestAllowsFollowsTheAllowedFolders(t *testing.T) {
+	d := &Dispatcher{API: &fakeAPI{}, Sessions: &fakeSessions{}}
+	root := t.TempDir()
+	if d.Allows(root) == nil {
+		t.Error("a folder is allowed before the allowed folders are known")
+	}
+	d.SetAllowed(bindings.Allowed{Roots: []string{root}})
+	if err := d.Allows(root); err != nil {
+		t.Errorf("the root folder: %v", err)
+	}
+	if d.Allows(t.TempDir()) == nil {
+		t.Error("a folder outside the root folders is allowed")
+	}
+}
+
 func TestFolderIsCheckedAgainOnEveryOffer(t *testing.T) {
 	api := &fakeAPI{}
 	sess := &fakeSessions{}

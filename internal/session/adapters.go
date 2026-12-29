@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -90,6 +91,18 @@ type Answer struct {
 	Match   *regexp.Regexp
 	Input   string
 	Respond func(lines []string) (keys []string, done bool)
+	// Folder, set on a question whose answer trusts a folder, reads the folder the screen names from the lines right
+	// before the question and the dialog's own: the answer is typed only once the manager checked it (mayTrust). An
+	// error leaves the question to a person.
+	Folder func(before, lines []string) (shownFolder, error)
+}
+
+// shownFolder is the folder a trust question names on the screen.
+type shownFolder struct {
+	// paths are the readings of the path: a wrapped one loses the space it wraps at. None: the screen shows no path.
+	paths []string
+	// checkout says the question names the repo's main checkout, never the worktree the agent started in.
+	checkout bool
 }
 
 func (a Answer) respond(lines []string) ([]string, bool) {
@@ -389,17 +402,25 @@ func claudeMode(permissionMode, binary string) string {
 	return mode
 }
 
-// claudeTrust matches the question of the workspace trust dialog a folder Claude Code was never trusted in shows,
-// and nothing else: an option label such as "Yes, proceed" also appears in other dialogs. Older versions ask "Do you
-// trust the files in this folder?" with "Yes, proceed" selected; 2.1 asks "Is this a project you created or one you
-// trust?" with "No, exit" selected. The worktree is a checkout of a repo the person bound inside their root folders,
-// so poimo-agent accepts it (claudeTrustKeys). A worktree inside a repo the person already trusted asks nothing.
-var claudeTrust = regexp.MustCompile(`(?i)do\s*you\s*trust\s*the\s*files\s*in\s*this\s*folder\s*\?|is\s*this\s*a\s*project\s*you\s*created\s*or\s*one\s*you\s*trust\s*\?`)
+// claudeTrust matches the question of the workspace trust dialog a repo Claude Code was never trusted in shows, and
+// nothing else: an option label such as "Yes, proceed" also appears in other dialogs. Older versions ask "Do you trust
+// the files in this folder?" with "Yes, proceed" selected; earlier 2.1 ones ask "Is this a project you created or one
+// you trust?"; 2.1.355 and later ask "Trust this repository?" in a worktree, with "No, exit" selected. That one is
+// matched whole: "Trust this repository and your home folder?" trusts more than the repo and is left to a person.
+// Claude Code keeps the trust for the repo's main checkout, for good, so poimo-agent accepts it only for a checkout
+// inside the allowed folders (claudeTrustKeys, claudeTrustFolder, Manager.mayTrust). A repo the person already trusted
+// asks nothing in its worktrees.
+var claudeTrust = regexp.MustCompile(`(?i)do\s*you\s*trust\s*the\s*files\s*in\s*this\s*folder\s*\?|is\s*this\s*a\s*project\s*you\s*created\s*or\s*one\s*you\s*trust\s*\?|` + trustRepository)
+
+// trustRepository is the question of 2.1.355 and later, the whole line.
+const trustRepository = `^\s*trust\s*this\s*repository\s*\?\s*$`
+
+var claudeTrustRepository = regexp.MustCompile(`(?i)` + trustRepository)
 
 var (
 	// trustOption is an option of the trust dialog once compacted (no spaces, lower case, frame and marker removed).
 	trustOption = regexp.MustCompile(`^(\d+\.)?(yes|no),`)
-	trustYes    = regexp.MustCompile(`^(\d+\.)?yes,(itrustthisfolder|proceed)`)
+	trustYes    = regexp.MustCompile(`^(\d+\.)?yes,(itrustthisfolder|proceed|itrustthisrepository$)`)
 	// trustEnd is the dialog's footer: every option has been drawn by then.
 	trustEnd = regexp.MustCompile(`(?i)enter\s*to\s*confirm`)
 )
@@ -415,7 +436,7 @@ const (
 // option (❯) to the "Yes" one, then confirms. A dialog whose options it cannot tell apart is left to a person, never
 // answered blind: Enter on a default "No, exit" ends the session.
 func claudeTrustKeys(lines []string) ([]string, bool) {
-	if len(lines) > 40 {
+	if len(written(lines)) > 40 {
 		return nil, true // no footer: not the dialog we know
 	}
 	if !trustEnd.MatchString(lines[len(lines)-1]) {
@@ -449,6 +470,66 @@ func claudeTrustKeys(lines []string) ([]string, bool) {
 		keys = append(keys, keyUp)
 	}
 	return append(keys, keyEnter), true
+}
+
+// written leaves out the blank lines: a terminal ends a line with more than one of \r and \n, and each one splits.
+func written(lines []string) []string {
+	var out []string
+	for _, line := range lines {
+		if strings.TrimSpace(line) != "" {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// maxPathLines is how many lines of the screen a path may take: more than the longest path needs.
+const maxPathLines = 8
+
+// claudeTrustFolder reads the folder the trust dialog names. "Trust this repository?" is followed by the main
+// checkout's path, whole: one too long for the terminal wraps, each of its lines after a vertical bar. The older
+// questions name the folder Claude Code started in, below the question or (2.1.50) above it.
+func claudeTrustFolder(before, lines []string) (shownFolder, error) {
+	lines = written(lines)
+	if len(lines) > 0 && claudeTrustRepository.MatchString(lines[0]) {
+		var pieces []string
+		for _, line := range lines[1:] {
+			piece, wrapped := strings.CutPrefix(strings.TrimLeft(line, " "), "│")
+			if len(pieces) > 0 && !wrapped {
+				break
+			}
+			if wrapped {
+				piece = strings.TrimPrefix(piece, " ")
+			}
+			pieces = append(pieces, strings.TrimRight(piece, " "))
+			if !wrapped {
+				break
+			}
+		}
+		if len(pieces) == 0 || len(pieces) > maxPathLines || !strings.HasPrefix(pieces[0], "/") {
+			return shownFolder{}, errors.New("the screen shows no path that can be read")
+		}
+		return shownFolder{paths: joinWrapped(pieces), checkout: true}, nil
+	}
+	for _, line := range slices.Concat(written(before), lines) {
+		if path := strings.Trim(line, " │|"); strings.HasPrefix(path, "/") {
+			return shownFolder{paths: []string{path}}, nil
+		}
+	}
+	return shownFolder{}, nil
+}
+
+// joinWrapped are the paths that wrapped lines may stand for: with and without a space at each break.
+func joinWrapped(pieces []string) []string {
+	paths := []string{pieces[0]}
+	for _, piece := range pieces[1:] {
+		var next []string
+		for _, p := range paths {
+			next = append(next, p+piece, p+" "+piece)
+		}
+		paths = next
+	}
+	return paths
 }
 
 // Command writes the MCP config and the hooks settings (0600, in the session dir) and builds the claude command line.
@@ -520,7 +601,7 @@ func (Claude) Command(l Launch) (Command, error) {
 			l.Prompt,
 		),
 		TTY:       true,
-		Answers:   []Answer{{Match: claudeTrust, Respond: claudeTrustKeys}},
+		Answers:   []Answer{{Match: claudeTrust, Respond: claudeTrustKeys, Folder: claudeTrustFolder}},
 		IdleFiles: true,
 		ExitInput: "/exit\r",
 		ShowsLink: l.RemoteControl,

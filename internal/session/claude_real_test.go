@@ -2,12 +2,15 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -18,29 +21,28 @@ import (
 // plan, so only when asked to:
 // POIMO_TEST_REAL_CLAUDE=1 go test ./internal/session -run TestRealClaude -v
 //
-// They leave Claude Code's transcripts of the temporary worktrees in the person's own config folder, where the login is.
-// They need Claude Code to start its git helper, which it does on macOS; they skip when it does not.
+// TestRealClaudeStartsInARepoItNeverOpened needs no sign-in and touches nothing of the person's: its config folder, home,
+// API and MCP server are its own. The others leave Claude Code's transcripts of the temporary worktrees in the person's own config folder, where the login is.
+// The others need Claude Code to start its git helper, which it does on macOS; they skip when it does not.
 
 // writeAFile makes Claude Code 2.1.355 start its git helper: a session that ran only commands that read (git status, ls)
 // got none, whatever the repo.
 const writeAFile = "Run `echo hello > note.txt` with the Bash tool."
 
-// trustingClaude is Claude that also answers the trust dialog as Claude Code 2.1.355 words it ("Trust this repository?",
-// "No, exit" selected), which the adapter does not know: this test's repo is new, so it is always asked.
-type trustingClaude struct{ Claude }
-
-func (c trustingClaude) Command(l Launch) (Command, error) {
-	cmd, err := c.Claude.Command(l)
-	cmd.Answers = append(cmd.Answers, Answer{Match: regexp.MustCompile(`(?i)trust\s*this\s*repository\s*\?`), Respond: func(lines []string) ([]string, bool) {
-		if len(lines) <= 40 && !trustEnd.MatchString(lines[len(lines)-1]) {
-			return nil, false
+// cleanClaudeEnv keeps the test's own settings, and what marks a Claude Code session should the test run in one, from
+// reaching Claude Code. They are put back at the end.
+func cleanClaudeEnv(t *testing.T, more ...string) {
+	t.Helper()
+	for _, kv := range os.Environ() {
+		name, value, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(name, "POIMO_") || strings.HasPrefix(name, "COLLIE_") || slices.ContainsFunc(more, func(p string) bool { return strings.HasPrefix(name, p) }) ||
+			slices.Contains([]string{
+				"CLAUDECODE", "CLAUDE_PID", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
+				"CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CLIENT_PRESENCE_FILE"}, name) {
+			t.Setenv(name, value)
+			_ = os.Unsetenv(name)
 		}
-		if !regexp.MustCompile(`(?i)❯\s*No,\s*exit\s+Yes,\s*I\s*trust`).MatchString(strings.Join(lines, "\n")) {
-			return nil, true
-		}
-		return []string{keyDown, keyEnter}, true
-	}})
-	return cmd, err
+	}
 }
 
 // realClaude starts session 7 on a task whose text is todo.
@@ -53,17 +55,7 @@ func realClaude(t *testing.T, todo string, idleTimeout time.Duration) (*Manager,
 		t.Skip("claude is not installed")
 	}
 	config, hasConfig := os.LookupEnv("CLAUDE_CONFIG_DIR")
-	for _, kv := range os.Environ() {
-		// Nothing of the test's own settings reaches Claude Code, nor what marks a Claude Code session, should the test
-		// run in one.
-		name, value, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(name, "POIMO_") || strings.HasPrefix(name, "COLLIE_") || slices.Contains([]string{
-			"CLAUDECODE", "CLAUDE_PID", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
-			"CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CLIENT_PRESENCE_FILE"}, name) {
-			t.Setenv(name, value) // put back at the end
-			_ = os.Unsetenv(name)
-		}
-	}
+	cleanClaudeEnv(t)
 	m, api, repo, _ := env(t)
 	if err := os.Remove(filepath.Join(filepath.Dir(repo), "bin", "claude")); err != nil { // the fake one
 		t.Fatal(err)
@@ -77,7 +69,7 @@ func realClaude(t *testing.T, todo string, idleTimeout time.Duration) (*Manager,
 		commitFile(t, repo, fmt.Sprintf("src/file%d.txt", i), "text\n")
 	}
 	gitRun(t, repo, "push", "-q", "origin", "main")
-	m.Adapters = map[string]Adapter{"claude": trustingClaude{}}
+	m.Adapters = map[string]Adapter{"claude": Claude{}}
 	logs := &syncBuffer{}
 	m.Log = log.New(logs, "", 0)
 	m.KillGrace, m.ExitGrace = 5*time.Second, 20*time.Second
@@ -199,4 +191,139 @@ func TestRealClaudeStaysForItsBackgroundCommand(t *testing.T) {
 	}
 	helperGone(t, append(helper, commands...))
 	t.Logf("helper %v, command %v; log:\n%s", pidsOf(helper), pidsOf(commands), logs.String())
+}
+
+// fakeAnthropic stands in for the API: the model looks for poimo's claim_task (Claude Code
+// defers the MCP tools), calls it, and gives a word for every other answer.
+func fakeAnthropic(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/messages") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, "{}")
+			return
+		}
+		var req struct {
+			Model  string `json:"model"`
+			Stream bool   `json:"stream"`
+		}
+		_ = json.Unmarshal(body, &req)
+		const claim = "mcp__" + MCPServerName + "__claim_task"
+		tool, input := "", map[string]any{}
+		switch b := string(body); {
+		case !strings.Contains(b, `"name":"Bash"`), strings.Contains(b, `"tool_use_id":"use_`+claim+`"`): // not the session's turn, or done
+		case strings.Contains(b, `"name":"ToolSearch"`) && !strings.Contains(b, `"tool_use_id":"use_ToolSearch"`):
+			tool, input = "ToolSearch", map[string]any{"query": "select:" + claim, "max_results": 1}
+		default:
+			tool, input = claim, map[string]any{"task_id": "1"}
+		}
+		block, start, delta, stop := map[string]any{"type": "text", "text": "ok"}, map[string]any{"type": "text", "text": ""}, map[string]any{"type": "text_delta", "text": "ok"}, "end_turn"
+		if tool != "" {
+			args, _ := json.Marshal(input)
+			block = map[string]any{"type": "tool_use", "id": "use_" + tool, "name": tool, "input": input}
+			start = map[string]any{"type": "tool_use", "id": "use_" + tool, "name": tool, "input": map[string]any{}}
+			delta, stop = map[string]any{"type": "input_json_delta", "partial_json": string(args)}, "tool_use"
+		}
+		message := map[string]any{"id": "msg_1", "type": "message", "role": "assistant", "model": req.Model, "content": []any{block},
+			"stop_reason": stop, "stop_sequence": nil, "usage": map[string]int{"input_tokens": 1, "output_tokens": 1}}
+		if !req.Stream {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(message)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		message["content"], message["stop_reason"] = []any{}, nil
+		for _, e := range []map[string]any{
+			{"type": "message_start", "message": message},
+			{"type": "content_block_start", "index": 0, "content_block": start},
+			{"type": "content_block_delta", "index": 0, "delta": delta},
+			{"type": "content_block_stop", "index": 0},
+			{"type": "message_delta", "delta": map[string]any{"stop_reason": stop, "stop_sequence": nil}, "usage": map[string]int{"output_tokens": 1}},
+			{"type": "message_stop"},
+		} {
+			b, _ := json.Marshal(e)
+			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", e["type"], b)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// G526 C1: in a repo Claude Code never opened, the session answers the trust question by itself and claims its task.
+func TestRealClaudeStartsInARepoItNeverOpened(t *testing.T) {
+	if os.Getenv("POIMO_TEST_REAL_CLAUDE") == "" {
+		t.Skip("set POIMO_TEST_REAL_CLAUDE=1 to run the real Claude Code CLI")
+	}
+	claude, err := exec.LookPath("claude")
+	if err != nil {
+		t.Skip("claude is not installed")
+	}
+	if claude, err = filepath.EvalSymlinks(claude); err != nil { // its launcher may look for it in the home folder
+		t.Fatal(err)
+	}
+	cleanClaudeEnv(t, "CLAUDE", "ANTHROPIC_")
+	m, _, repo, _ := env(t)
+	m.LookPath = func(string) (string, error) { return claude, nil }
+	base := filepath.Dir(repo)
+	config, home := filepath.Join(base, "claude-config"), filepath.Join(base, "home")
+	for _, d := range []string{config, home} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const key = "not-a-key-0123456789" // 20 characters: Claude Code remembers a key by its last 20
+	b, _ := json.Marshal(map[string]any{"hasCompletedOnboarding": true, "theme": "dark", "customApiKeyResponses": map[string]any{"approved": []string{key}, "rejected": []string{}}})
+	if err := os.WriteFile(filepath.Join(config, ".claude.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Auto mode has the API check a call that no rule allows, which the stand-in cannot: poimo's own tools are allowed here.
+	allow, _ := json.Marshal(map[string]any{"permissions": map[string]any{"allow": []string{"mcp__" + MCPServerName}}})
+	if err := os.WriteFile(filepath.Join(config, "settings.json"), allow, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	t.Setenv("ANTHROPIC_API_KEY", key)
+	t.Setenv("ANTHROPIC_BASE_URL", fakeAnthropic(t).URL)
+	t.Setenv("DISABLE_AUTOUPDATER", "1")
+	version, _ := exec.Command(claude, "--version").Output()
+
+	logs := &syncBuffer{}
+	m.Log = log.New(logs, "", 0)
+	m.KillGrace = 5 * time.Second
+	m.AnswerSettle, m.AnswerKeyGap = 0, 0 // the real dialog needs the real waits
+	p := newPoimoServer(t)
+	s := session(7, "claude", repo, "auto")
+	s.Accepted.MCPURL = p.URL + "/mcp"
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() { cancel(); m.Wait() })
+	done := make(chan struct{})
+	begun := time.Now()
+	if err := m.Start(ctx, s, func() { close(done) }); err != nil {
+		t.Fatal(err)
+	}
+	var screen []byte
+	for !p.called("claim_task") {
+		if b, err := os.ReadFile(filepath.Join(m.Dir, "7", agentLog)); err == nil {
+			screen = b
+		}
+		if finishesWithin(done, 50*time.Millisecond) || time.Since(begun) > 45*time.Second {
+			t.Fatalf("Claude Code %s claimed no task; log:\n%s\nits screen:\n%s", strings.TrimSpace(string(version)), logs.String(), screen)
+		}
+	}
+	took := time.Since(begun)
+	if !strings.Contains(string(screen), "Trust this repository?") {
+		t.Errorf("Claude Code %s did not ask about trust as this test expects; its screen:\n%s", version, screen)
+	}
+	var saved struct {
+		Projects map[string]struct {
+			Trusted bool `json:"hasTrustDialogAccepted"`
+		} `json:"projects"`
+	}
+	b, _ = os.ReadFile(filepath.Join(config, ".claude.json"))
+	if err := json.Unmarshal(b, &saved); err != nil || !saved.Projects[repo].Trusted {
+		t.Errorf("the main checkout is not the one trusted (%v): %+v", err, saved.Projects)
+	}
+	t.Logf("Claude Code %s claimed the task %v after the start; log:\n%s\nits screen:\n%s", strings.TrimSpace(string(version)), took.Round(time.Millisecond), logs.String(), screen)
 }
