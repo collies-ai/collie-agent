@@ -128,7 +128,7 @@ const (
 )
 
 // answered runs a session of repo whose Claude Code shows screen and says whether it was answered Yes. One that gets
-// no key is ended as idle, and then the first thing it reads is that ending's /exit.
+// no key is ended as idle without reading a line.
 func answered(t *testing.T, m *Manager, id int64, repo, out, screen string, idle time.Duration) bool {
 	t.Helper()
 	logs := &syncBuffer{}
@@ -138,15 +138,11 @@ func answered(t *testing.T, m *Manager, id int64, repo, out, screen string, idle
 	m.IdleTimeout, m.IdlePoll = idle, 20*time.Millisecond
 	_ = os.Remove(filepath.Join(out, "claude", "trusted"))
 	run(t, m, session(id, "claude", repo, "auto"))
-	switch got := read(t, filepath.Join(out, "claude", "trusted")); got {
-	case "trusted":
-		return true
-	case "refused: /exit":
-		return false
-	default:
+	got, err := os.ReadFile(filepath.Join(out, "claude", "trusted"))
+	if err == nil && strings.TrimSpace(string(got)) != "trusted" {
 		t.Fatalf("the trust question got %q; log:\n%s", got, logs.String())
-		return false
 	}
+	return err == nil
 }
 
 func TestTheNewTrustQuestionIsAnsweredForTheBoundRepo(t *testing.T) {

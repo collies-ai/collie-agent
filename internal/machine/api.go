@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+	"unicode/utf8"
 )
 
 // Codebase is a codebase of a project granted to this machine (GET /machine/v1/codebases).
@@ -278,6 +279,18 @@ func (c *Client) SessionStarted(ctx context.Context, sessionID int64, sessionURL
 // FinishedReasonMax is the longest reason collie takes on a finished event.
 const FinishedReasonMax = 1000
 
+// CutReason is a reason cut to FinishedReasonMax bytes, never in the middle of a character.
+func CutReason(reason string) string {
+	if len(reason) <= FinishedReasonMax {
+		return reason
+	}
+	end := FinishedReasonMax
+	for end > 0 && !utf8.RuneStart(reason[end]) {
+		end--
+	}
+	return reason[:end]
+}
+
 // Failure is why a session's agent could not do its job, sent with its finished event. Kind "auth": the agent CLI
 // could not log in (Agent names it), so collie sends that machine none of its work until it can again. Kind
 // "usage_limit": the agent hit its plan's usage limit, which lifts at ResetsAt (nil when its output does not tell), so
@@ -302,15 +315,12 @@ func (c *Client) SessionFinished(ctx context.Context, sessionID int64, agent str
 	if failure != nil {
 		f := *failure
 		if len(f.Message) > FinishedReasonMax {
-			f.Message = f.Message[:FinishedReasonMax]
+			f.Message = CutReason(f.Message)
 		}
 		body["failure"] = f
 	}
 	if reason != "" {
-		if len(reason) > FinishedReasonMax {
-			reason = reason[:FinishedReasonMax]
-		}
-		body["reason"] = reason
+		body["reason"] = CutReason(reason)
 	}
 	if usage != nil {
 		body["usage"] = usage

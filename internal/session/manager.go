@@ -107,6 +107,11 @@ type Manager struct {
 	// DoneQuiet is how long an interactive agent whose hooks never ran must write nothing before a session collie marked
 	// done (MarkDone) is taken for idle. Default 30 seconds.
 	DoneQuiet time.Duration
+	// StuckAfter is how long after its start an interactive agent that never began to work may be ended as stopped at a
+	// startup question (default 2 minutes), and StuckQuiet how long its terminal must have been silent by then (default 30
+	// seconds).
+	StuckAfter time.Duration
+	StuckQuiet time.Duration
 	// Setup is the local config's session_setup: a command per purpose run in the worktree before the agent starts.
 	Setup map[string]string
 	// RepoSetup is the local config's repo_setup: the repos whose own setup command (RepoSetupFile) runs in a new
@@ -929,6 +934,9 @@ func (m *Manager) run(ctx context.Context, s dispatch.Session, a Adapter, binary
 			} else if err == nil {
 				m.logf("session %d: its review is not sent: collie no longer holds this session's task", s.ID)
 			}
+		} else if end.stuck {
+			// No login nor usage limit of this run: a resumed session's transcript may hold an earlier one, and reporting it
+			// would stop the agent's work on this machine. It wrote no review either.
 		} else if msg := authFailureOf(a, dir, obs, exitCode); msg != "" {
 			failure = &machine.Failure{Kind: "auth", Agent: s.Agent, Message: msg}
 			m.logf("session %d: %s cannot log in on this machine: %s (run `%s` as the user poimo-agent runs as; collie sends this machine no %s work until it can)",
@@ -1272,6 +1280,7 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 			shipFrom = fi.Size()
 		}
 	}
+	starts := watchStart(a, dir, agentSession)
 	if co != nil {
 		if err := m.coordinatorSessions().Add(agentSession, s.Dispatch.Project, s.Dispatch.GoalID, time.Now()); err != nil {
 			m.logf("session %d: recording its agent session in the coordinator allow-list: %v", s.ID, err)
@@ -1307,6 +1316,10 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		out = r
 	}
 	started := time.Now()
+	shown := newScreen(started)
+	if tty != nil {
+		out = io.TeeReader(out, shown)
+	}
 	if resume != nil && resume.RefusalPending { // the agent is being told: a later restart is one like any other
 		if err := updateMeta(dir, func(r *worktreeMeta) { r.RefusalPending = false }); err != nil {
 			m.logf("session %d: writing the session record: %v", s.ID, err)
@@ -1510,13 +1523,13 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 					continue
 				}
 				if ans.Folder == nil {
-					go typeKeys(tty, keys, m.answerSettle(), m.answerKeyGap())
+					go typeKeys(tty, keys, m.answerSettle(), m.answerKeyGap(), shown.answered)
 					continue
 				}
-				shown, err := ans.Folder(before[i], dialogs[i])
+				folder, err := ans.Folder(before[i], dialogs[i])
 				go func() {
 					if err == nil {
-						err = m.mayTrust(answerCtx, s.Binding.Folder, worktree, shown, resume != nil, func() bool { return m.startingUp(dir, started) })
+						err = m.mayTrust(answerCtx, s.Binding.Folder, worktree, folder, resume != nil, func() bool { return m.startingUp(dir, started) })
 					}
 					if err != nil {
 						if answerCtx.Err() == nil {
@@ -1524,7 +1537,7 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 						}
 						return
 					}
-					typeKeys(tty, keys, m.answerSettle(), m.answerKeyGap())
+					typeKeys(tty, keys, m.answerSettle(), m.answerKeyGap(), shown.answered)
 				}()
 			}
 			if strings.TrimSpace(text) != "" {
@@ -1567,6 +1580,8 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		goOn            string
 		apiErrors       int
 		apiError        string
+		// stuck: the agent never began to work, stopped at a startup question (ended has its text).
+		stuck bool
 		// ended is why poimo-agent ended the agent, for the finished event's reason, when the agent cannot tell it.
 		ended string
 	)
@@ -1656,12 +1671,30 @@ loop:
 			if goOn != "" && !idle && !time.Now().Before(goOnAt) {
 				if tty != nil && turnStoppedAt(dir).Equal(goOnFor) {
 					m.logf("session %d: telling the agent to go on after the API error", s.ID)
-					go typeKeys(tty, []string{goOn, "\r"}, 0, m.answerSettle())
+					go typeKeys(tty, []string{goOn, "\r"}, 0, m.answerSettle(), nil)
 				}
 				goOnAt, goOn = time.Time{}, ""
 			}
+			// An agent that never began to work may be stopped at a question nobody knows, where any key is an answer:
+			// whatever ends it, nothing is typed.
+			began := starts.began()
+			if !idle && !began {
+				idle = m.stuck(time.Now(), started, began, shown)
+			}
 			if !idle {
 				continue
+			}
+			if !began {
+				if ended = m.stuckReason(s, shown); ended != "" {
+					stuck = true
+					m.logf("session %d: %s; ending it, nothing was typed", s.ID, ended)
+				} else {
+					m.logf("session %d: %s never began to work, ending it", s.ID, a.Binary())
+				}
+				m.setBusy(s.ID, time.Time{})
+				m.withTree(ctx, s.ID, cmd, stop)
+				waitErr = errors.New("stopped")
+				break loop
 			}
 			switch {
 			case noLogin != "":
@@ -1733,6 +1766,9 @@ loop:
 		sendStarted() // it ended before its init event: collie still hears it started, before it finished
 	}
 	code := exitCode(cmd, waitErr)
+	if stuck && code == 0 {
+		code = 1 // it may end well when told to stop; the session did not do its job
+	}
 	if n := obs.NotRun; n != nil {
 		n.programs = commandPrograms(n.command, worktree, os.Getenv("PATH"))
 		if !n.refused {
@@ -1748,7 +1784,7 @@ loop:
 		suspend = err == nil && r.resumable() && a.HasTranscript(r.AgentSession)
 	}
 	m.closeTranscript(ctx, s.ID, ship, suspend)
-	return code, obs, ending{suspend: suspend, stopped: stopped, dropReview: stopped != "" || tokenGone || isolation, isolation: isolation, reason: ended}, nil
+	return code, obs, ending{suspend: suspend, stopped: stopped, dropReview: stopped != "" || tokenGone || isolation, isolation: isolation, stuck: stuck, reason: ended}, nil
 }
 
 // processWait is how long a processChecker's processes get to show.
@@ -1811,7 +1847,9 @@ type ending struct {
 	dropReview bool
 	// isolation: the agent was not kept to poimo's tools (reason says how); it wins over any other reason.
 	isolation bool
-	reason    string
+	// stuck: the agent never began to work, stopped at a startup question (reason has its text).
+	stuck  bool
+	reason string
 	// retry is the fresh launch to run next, in the same collie session, after a coordinator's resume failed before
 	// its first turn.
 	retry *coordinatorLaunch
@@ -2523,11 +2561,14 @@ func (m *Manager) readReview(id int64, dir string, a Adapter) (json.RawMessage, 
 
 // typeKeys types an answer into the agent's terminal, one key at a time: Claude Code drops keys that arrive while it
 // is still drawing the dialog, or together in one read.
-func typeKeys(tty *os.File, keys []string, settle, gap time.Duration) {
+func typeKeys(tty *os.File, keys []string, settle, gap time.Duration, last func()) {
 	time.Sleep(settle)
 	for i, k := range keys {
 		if i > 0 {
 			time.Sleep(gap)
+		}
+		if i == len(keys)-1 && last != nil {
+			last()
 		}
 		if _, err := tty.WriteString(k); err != nil {
 			return

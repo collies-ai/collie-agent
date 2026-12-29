@@ -395,7 +395,15 @@ instead.
     machine (your root folders and the discovered repos) and is the folder the question names; otherwise it logs why and
     types no answer. It does not answer a dialog it does not recognize either. One of those is Claude Code's
     Bypass Permissions warning: before you use `full` mode, run `claude --permission-mode bypassPermissions` once
-    yourself and accept it, because poimo-agent does not. With Remote Control it reports the session's claude.ai link to collie;
+    yourself and accept it, because poimo-agent does not.
+    A session stopped at a startup question poimo-agent does not answer ends in under 3 minutes: 2 minutes after Claude
+    Code started (setup commands before that do not count), when it showed no sign of work (no prompt taken by its
+    hooks, nothing new in its transcript), there is text on its terminal and the terminal has been silent for 30
+    seconds. poimo hears `Claude Code stopped at a startup question: <the text on the screen>` with a non-zero exit code,
+    and the log has the same line, with your home folder as `~` and keys left out. A start that is only slow keeps
+    redrawing its screen and is not ended, and if you answer the question yourself in time the session goes on. A
+    session that never began to work is always ended with a signal, never by typing: any key could answer the question.
+    With Remote Control it reports the session's claude.ai link to collie;
     without it collie gets no session link. Remote Control needs a claude.ai login (`claude auth login`), not an API
     key; if `claude --remote-control` asks you to enable Remote Control, run it once yourself and accept. An
     interactive session does not exit on its own: hooks mark when it works and when it waits, and once it has waited
@@ -695,7 +703,7 @@ passes only when its destructive `propose_plan` call reaches that server (`POIMO
 output in a folder).
 
 `POIMO_TEST_REAL_CLAUDE=1` runs an interactive Claude Code session as poimo-agent does, in a temporary repo, to check
-that it starts by itself in a repo Claude Code never opened, that its own git helper does not keep a stopped session
+that it starts by itself in a repo Claude Code never opened, that one stopped at a question ends, that its own git helper does not keep a stopped session
 open and that a background command does:
 
 ```sh
@@ -703,8 +711,9 @@ POIMO_TEST_REAL_CLAUDE=1 go test ./internal/session -run TestRealClaude -v
 ```
 
 Run it on a Mac, and again when the log says the helper is not the one poimo-agent knows or a Claude Code update rewords
-its trust question. It takes about 90 seconds. `-run TestRealClaudeStartsInARepoItNeverOpened` takes a few seconds and
-needs no sign-in: its config folder, home, API and MCP server are its own. For the others, a test is skipped, never passed, when Claude Code starts no helper (Linux). Claude Code keeps the transcripts and the
+its trust question. It takes about 4 minutes. `-run 'TestRealClaudeSt(artsIn|oppedAt)'` runs the two about startup questions (a
+few seconds, and a little over 2 minutes), which need no sign-in: their config folder, home, API and MCP server are
+their own. For the others, a test is skipped, never passed, when Claude Code starts no helper (Linux). Claude Code keeps the transcripts and the
 trust of the temporary folders in your own config folder.
 
 Layout: `cmd/poimo-agent` (entry point) and `internal/`: `cli` (commands), `pairing` (device flow), `config`
