@@ -66,9 +66,30 @@ type Heartbeat struct {
 	// account_key_salt: collie shares limits and usage across the owner's machines on the same account. nil (no salt
 	// yet, an older collie) leaves the field out, which keeps collie's stored keys; [] says no agent has one.
 	AgentAccounts []AgentAccount `json:"agent_accounts,omitzero"`
+	// ManagedClones is config.json's clone_repos as poimo may know it: on or off, never the owners. Always sent.
+	ManagedClones ManagedClones `json:"managed_clones"`
+	// RepoAccess is what this machine can do in each shared repository, the full list every time. nil (nothing known yet
+	// since it started) leaves the field out; a repository whose first check is not finished is left out of the list.
+	RepoAccess []RepoAccess `json:"repo_access,omitzero"`
 	// Browser is whether the browser of this machine's QA sessions works. A heartbeat without it clears what collie
 	// stored. It carries no free text, path, app address or account.
 	Browser *BrowserStatus `json:"browser,omitempty"`
+}
+
+// ManagedClones is whether the machine's owner lets poimo-agent use its GitHub login on the shared repositories.
+type ManagedClones struct {
+	Enabled bool `json:"enabled"`
+}
+
+// RepoAccess is whether this machine can read and push to a codebase's repository: yes, no or unknown, and why one of
+// them is not yes ("" when both are), as one of the clones package's reasons. RepoFullName is the name poimo gave.
+type RepoAccess struct {
+	CodebaseID   int64     `json:"codebase_id"`
+	RepoFullName string    `json:"repo_full_name"`
+	Read         string    `json:"read"`
+	Push         string    `json:"push"`
+	Reason       string    `json:"reason"`
+	CheckedAt    time.Time `json:"checked_at"`
 }
 
 // Statuses of BrowserStatus.
