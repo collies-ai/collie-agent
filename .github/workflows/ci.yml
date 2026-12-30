@@ -47,6 +47,40 @@ jobs:
           CGO_ENABLED: "0"
         run: go build -trimpath -o dist/poimo-agent ./cmd/poimo-agent
 
+  # The QA browser for real: downloads the pinned Playwright and its browser, and opens a page with the sandbox on.
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      POIMO_AGENT_CONFIG_DIR: ${{ github.workspace }}/.qa-browser
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: go build -o "$RUNNER_TEMP/poimo-agent" ./cmd/poimo-agent
+      - name: browser check says not_installed before the install
+        run: |
+          if "$RUNNER_TEMP/poimo-agent" browser check 2> err.txt; then exit 1; fi
+          cat err.txt
+          grep -q not_installed err.txt
+      - name: browser install
+        run: |
+          "$RUNNER_TEMP/poimo-agent" browser install 2> err.txt && exit 0
+          cat err.txt
+          # Ubuntu keeps the sandbox from programs without an AppArmor profile: install the one poimo-agent prints, as
+          # its fix says. Any other failure is a failure.
+          grep -q sandbox_blocked err.txt
+          "$RUNNER_TEMP/poimo-agent" browser apparmor | sudo tee /etc/apparmor.d/poimo-agent-browser
+          sudo apparmor_parser -r /etc/apparmor.d/poimo-agent-browser
+      - name: browser check opens a page
+        run: |
+          "$RUNNER_TEMP/poimo-agent" browser check
+          "$RUNNER_TEMP/poimo-agent" status | grep '^QA browser:  works'
+
   installer:
     runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:

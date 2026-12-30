@@ -46,6 +46,8 @@ const (
 	pairLockFile    = "pair.lock"
 	stateFile       = "state.json"
 	lockFile        = "run.lock"
+	qaFile          = "qa.json"
+	browserDir      = "browser"
 )
 
 var profileFormat = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
@@ -91,6 +93,12 @@ func (p Profile) StatePath() string { return filepath.Join(p.Dir, stateFile) }
 
 // LockPath is the file `run` locks so only one instance of a profile runs.
 func (p Profile) LockPath() string { return filepath.Join(p.Dir, lockFile) }
+
+// QAPath is the 0600 file with the test accounts of the QA sessions.
+func (p Profile) QAPath() string { return filepath.Join(p.Dir, qaFile) }
+
+// BrowserDir is where `browser install` puts the QA browser.
+func (p Profile) BrowserDir() string { return filepath.Join(p.Dir, browserDir) }
 
 // Resolve returns the profile's paths. The base directory is $POIMO_AGENT_CONFIG_DIR (or $COLLIE_AGENT_CONFIG_DIR)
 // when set, otherwise $XDG_CONFIG_HOME or ~/.config. The default profile lives in <base>/poimo-agent, another in
@@ -299,6 +307,8 @@ type State struct {
 	Agents []AgentState `json:"agents,omitempty"`
 	// RepoAccess is what the running agent last found it can do in each shared repository, for `clones`.
 	RepoAccess []RepoAccessState `json:"repo_access,omitempty"`
+	// Browser is the running agent's last check of the QA browser (nil before the first one).
+	Browser *BrowserState `json:"browser,omitempty"`
 	// Running are the sessions running now.
 	Running []string `json:"running,omitempty"`
 	// Resumed are the sessions the last run left that this one resumed, or could not.
@@ -326,6 +336,17 @@ type GhState struct {
 	Version   string    `json:"version,omitempty"`
 	Stack     bool      `json:"stack,omitempty"`
 	Error     string    `json:"error,omitempty"`
+	CheckedAt time.Time `json:"checked_at"`
+}
+
+// BrowserState is the running agent's last check of the QA browser: Reason is "" when it works, Message what the check
+// said. Like the rest of the state it stays on this machine.
+type BrowserState struct {
+	Reason    string    `json:"reason,omitempty"`
+	Message   string    `json:"message,omitempty"`
+	Engine    string    `json:"engine"`
+	Version   string    `json:"version,omitempty"`
+	Node      string    `json:"node,omitempty"`
 	CheckedAt time.Time `json:"checked_at"`
 }
 

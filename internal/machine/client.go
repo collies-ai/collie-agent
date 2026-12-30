@@ -71,6 +71,9 @@ type Heartbeat struct {
 	// RepoAccess is what this machine can do in each shared repository, the full list every time. nil (nothing known yet
 	// since it started) leaves the field out; a repository whose first check is not finished is left out of the list.
 	RepoAccess []RepoAccess `json:"repo_access,omitzero"`
+	// Browser is whether the browser of this machine's QA sessions works. A heartbeat without it clears what collie
+	// stored. It carries no free text, path, app address or account.
+	Browser *BrowserStatus `json:"browser,omitempty"`
 }
 
 // ManagedClones is whether the machine's owner lets poimo-agent use its GitHub login on the shared repositories.
@@ -87,6 +90,23 @@ type RepoAccess struct {
 	Push         string    `json:"push"`
 	Reason       string    `json:"reason"`
 	CheckedAt    time.Time `json:"checked_at"`
+}
+
+// Statuses of BrowserStatus.
+const (
+	BrowserOK       = "ok"
+	BrowserFailed   = "failed"
+	BrowserChecking = "checking"
+)
+
+// BrowserStatus is the QA browser as last checked: Status ok, failed or checking (no check yet, or the last good one is
+// too old to count); Reason why it failed, one of discovery's Browser reasons, and null otherwise; Engine playwright or
+// chrome; CheckedAt when it was last checked (ISO 8601 UTC, null before the first check), for display only.
+type BrowserStatus struct {
+	Status    string     `json:"status"`
+	Reason    *string    `json:"reason"`
+	Engine    string     `json:"engine"`
+	CheckedAt *time.Time `json:"checked_at"`
 }
 
 // AgentAccount is an agent's account key (32 lowercase hex characters, never a raw id or email) and, for Claude, its

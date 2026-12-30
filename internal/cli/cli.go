@@ -56,6 +56,9 @@ Usage:
   poimo-agent roots add|remove <folder> | roots list
   poimo-agent clones [list] | clones on [owner ...] | clones off
   poimo-agent status [--json]
+  poimo-agent browser install|check|apparmor
+  poimo-agent qa set --project NAME [--codebase NAME] [--url URL] [--user USER]
+  poimo-agent qa list | qa remove --project NAME [--codebase NAME]
   poimo-agent run
   poimo-agent update [--version vX.Y.Z]
   poimo-agent version
@@ -110,6 +113,11 @@ type App struct {
 	// terminal when no agent is running (tests).
 	FindAgents func(ctx context.Context) []machine.Agent
 	CheckLogin func(ctx context.Context, agent string) discovery.LoginCheck
+	// CheckBrowser and InstallBrowser, when set, replace how the QA browser is checked and installed (tests).
+	CheckBrowser   func(ctx context.Context) discovery.BrowserCheck
+	InstallBrowser func(ctx context.Context, out io.Writer) error
+	// HideInput stops the terminal from showing what is typed until restore is called.
+	HideInput func() (restore func(), err error)
 	// StartDetached, when set, replaces how `ship --hook` starts `poimo-agent <argv>` in the background (tests).
 	StartDetached func(argv []string) error
 	// ReadProcess and Getppid, when set, replace how `ship --hook` reads the process table to find claude (tests).
@@ -123,7 +131,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	defer stop()
 	home, _ := os.UserHomeDir()
 	app := &App{
-		Stdin: os.Stdin, IsTerminal: stdinIsTerminal,
+		Stdin: os.Stdin, IsTerminal: stdinIsTerminal, HideInput: hideInput,
 		Stdout: stdout, Stderr: stderr, Getenv: os.Getenv, GOOS: runtime.GOOS, Home: home, UID: os.Getuid(),
 		Commander: service.ExecCommander, Executable: os.Executable, OpenBrowser: browser.Open, Hostname: os.Hostname,
 		Context: ctx, Argv: os.Args, Exec: syscall.Exec,
@@ -181,6 +189,10 @@ func (a *App) Run(args []string) int {
 		return a.clones(profile, cmdArgs)
 	case "update":
 		return a.update(profile, cmdArgs)
+	case "browser":
+		return a.browser(profile, cmdArgs)
+	case "qa":
+		return a.qa(profile, cmdArgs)
 	default:
 		fmt.Fprintf(a.Stderr, "poimo-agent: unknown command %q\n\n%s", cmd, usage)
 		return exitUsage
@@ -575,6 +587,7 @@ func (a *App) run(p config.Profile, args []string) int {
 	r.ReloadSettings = p.LoadSettings
 	r.CheckLogin = discovery.CheckLogin
 	r.ProbeUsage = session.ProbeClaudeUsage
+	r.CheckBrowser = func(ctx context.Context) discovery.BrowserCheck { return a.checkBrowser(ctx, p) }
 	if exe != "" {
 		r.Updater = a.updater(exe)
 	} else {
@@ -761,6 +774,8 @@ func (a *App) status(p config.Profile, args []string) int {
 	a.statusGit(w, running, st)
 	a.statusGh(w, running, st)
 	a.statusAgents(w, running, st)
+	a.statusBrowser(w, p, running, st)
+	a.statusQA(w, p)
 	if st != nil {
 		for _, b := range st.Bindings {
 			line := fmt.Sprintf("Binding:     #%d %s/%s", b.RunnerID, b.Project, b.Codebase)

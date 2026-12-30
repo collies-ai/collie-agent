@@ -26,7 +26,10 @@ type statusReport struct {
 	// Repos is how many repos matching a codebase the last inventory reported.
 	Repos   int            `json:"repos"`
 	Agents  []statusAgent  `json:"agents"`
-	Service *statusService `json:"service"`
+	Browser *statusBrowser `json:"browser"`
+	// QAAccounts says which projects and codebases have a test account, never the account.
+	QAAccounts []statusQAAccount `json:"qa_accounts"`
+	Service    *statusService    `json:"service"`
 }
 
 type statusMachine struct {
@@ -43,6 +46,21 @@ type statusAgent struct {
 	Login   string `json:"login"`
 	Message string `json:"message,omitempty"`
 	Blocked string `json:"blocked,omitempty"`
+}
+
+// statusBrowser is the QA browser: the fields the heartbeat carries, and what the check said.
+type statusBrowser struct {
+	Status    string     `json:"status"`
+	Reason    *string    `json:"reason"`
+	Engine    string     `json:"engine"`
+	CheckedAt *time.Time `json:"checked_at"`
+	Message   string     `json:"message,omitempty"`
+}
+
+type statusQAAccount struct {
+	Project string `json:"project"`
+	// Codebase is null for the whole project's account.
+	Codebase *string `json:"codebase"`
 }
 
 type statusService struct {
@@ -93,6 +111,24 @@ func (a *App) statusJSON(p config.Profile) int {
 			login = "unknown"
 		}
 		out.Agents = append(out.Agents, statusAgent{Name: ag.Name, Installed: ag.Installed, Version: ag.Version, Login: login, Message: ag.Message, Blocked: ag.Blocked})
+	}
+	accounts, err := p.LoadQAAccounts()
+	if err != nil {
+		return a.fail(err)
+	}
+	out.QAAccounts = []statusQAAccount{}
+	for _, acc := range accounts {
+		q := statusQAAccount{Project: acc.Project}
+		if acc.Codebase != "" {
+			q.Codebase = &acc.Codebase
+		}
+		out.QAAccounts = append(out.QAAccounts, q)
+	}
+	bst, _ := a.browserState(p, out.Running, st)
+	bs := agent.BrowserStatusOf(bst, time.Now())
+	out.Browser = &statusBrowser{Status: bs.Status, Reason: bs.Reason, Engine: bs.Engine, CheckedAt: bs.CheckedAt}
+	if bst != nil {
+		out.Browser.Message = bst.Message
 	}
 	if m, err := a.serviceManagerFor(p); err == nil {
 		s, _ := m.Status()

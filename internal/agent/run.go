@@ -149,6 +149,9 @@ type Runner struct {
 	ReadAccounts func(agents []string) []discovery.Account
 	// Access finds out what this machine can do in a shared repository, where config.json's clone_repos allows it.
 	Access clones.Checker
+	// CheckBrowser checks the browser of the QA sessions (discovery.Browser.Check): with it, the runner checks it in the
+	// background and reports it in the heartbeat's browser. Nil leaves the field out.
+	CheckBrowser func(ctx context.Context) discovery.BrowserCheck
 	// Updater replaces this binary with the release collie asks for (see update.go). Nil: the agent tells collie it
 	// cannot update itself.
 	Updater Updater
@@ -206,6 +209,8 @@ type Runner struct {
 	accounts accountState
 	// access is what this machine can do in the shared repositories.
 	access repoAccess
+	// browser is the QA browser as last checked.
+	browser browserWatch
 }
 
 // signalRescan asks the inventory loop for a rescan without blocking; one already pending covers this one too.
@@ -404,6 +409,7 @@ func (r *Runner) Loop(ctx context.Context) error {
 	st.Skipped = nil
 	st.Agents = nil
 	st.RepoAccess = nil
+	st.Browser = nil
 	r.state = st
 	r.updateState(func(*config.State) {})
 
@@ -446,6 +452,7 @@ func (r *Runner) Loop(ctx context.Context) error {
 	if an, ok := sessions.(AuthFailureNotifier); ok {
 		an.OnAuthFailure(r.authFailed)
 	}
+	r.browser.kick = make(chan struct{}, 1)
 	// A session whose agent hit its usage limit makes that agent limited in agent_limits until the limit lifts.
 	if ln, ok := sessions.(UsageLimitNotifier); ok {
 		ln.OnUsageLimit(r.limitHit)
@@ -485,6 +492,9 @@ func (r *Runner) Loop(ctx context.Context) error {
 	start(func(ctx context.Context) error { return r.heartbeatLoop(ctx, bound) })
 	if r.CheckLogin != nil {
 		start(r.authLoop)
+	}
+	if r.CheckBrowser != nil {
+		start(r.browserLoop)
 	}
 	if r.Remote != nil {
 		start(r.inventoryLoop)
@@ -645,6 +655,7 @@ func (r *Runner) heartbeatLoop(ctx context.Context, bound chan struct{}) error {
 		hb.AgentUsage = r.usageSnapshot(r.now())
 		hb.AgentAccounts = r.agentAccounts(accts)
 		hb.ManagedClones, hb.RepoAccess = r.heartbeatAccess()
+		hb.Browser = r.browserStatus()
 		resp, err := r.API.Heartbeat(ctx, hb)
 		switch {
 		case err == nil:
@@ -783,6 +794,7 @@ func (r *Runner) syncBindings(ctx context.Context) error {
 		r.signalBeat() // collie learns the new modes now, not at the next heartbeat interval
 	}
 	r.logLowered(resolved)
+	r.noteQABindings(resolved)
 	states := make([]config.BindingState, 0, len(resolved))
 	for _, b := range resolved {
 		if !b.Usable() {
