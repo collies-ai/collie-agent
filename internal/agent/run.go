@@ -91,7 +91,14 @@ var (
 	_ StopRequester = (*session.Manager)(nil)
 	_ DoneMarker    = (*session.Manager)(nil)
 	_ BusyReporter  = (*session.Manager)(nil)
+	_ FolderAsker   = (*session.Manager)(nil)
 )
+
+// FolderAsker is what Sessions implements (session.Manager) to ask whether a folder is inside the folders allowed on this
+// machine: nil, or why not.
+type FolderAsker interface {
+	AllowedFrom(allows func(folder string) error)
+}
 
 // BusyReporter is what Sessions implements (session.Manager) to tell which running sessions are kept alive by a
 // background command their agent started: the heartbeat's busy_sessions, so collie keeps their tasks' leases.
@@ -417,6 +424,10 @@ func (r *Runner) Loop(ctx context.Context) error {
 	// A 401 on a session endpoint (renewing a token, reporting an event) is a revocation like any other: stop it all.
 	if rv, ok := sessions.(interface{ OnRevoked(func(error)) }); ok {
 		rv.OnRevoked(r.stop)
+	}
+	// A session answers its agent's question about trusting a repo only for one inside the allowed folders.
+	if af, ok := sessions.(FolderAsker); ok {
+		af.AllowedFrom(r.dispatcher.Allows)
 	}
 	// A session whose agent could not log in makes that agent failed in agent_auth until a login check says it is back.
 	r.auth.kick = make(chan struct{}, 1)

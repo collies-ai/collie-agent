@@ -279,6 +279,13 @@ func (d *Dispatcher) decline(ctx context.Context, key int64, m machine.Dispatch,
 	}
 }
 
+// Allows says whether folder is inside the allowed folders as they are now: nil, or why not. Before the first SetBindings
+// none is.
+func (d *Dispatcher) Allows(folder string) error {
+	_, err := bindings.WithinPinned(folder, d.allowedFolders())
+	return err
+}
+
 func (d *Dispatcher) allowedFolders() bindings.Pinned {
 	d.mu.Lock()
 	defer d.mu.Unlock()

@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/creack/pty"
 
@@ -155,6 +156,7 @@ type Manager struct {
 	onLimit       func(agent string, limit UsageLimit)
 	onUsage       func(agent string, u machine.AgentUsage)
 	usageState    func(agent string) (machine.AgentUsage, bool)
+	allows        func(folder string) error
 	isRevoked     bool
 	resumeNote    ResumeNote
 	wg            sync.WaitGroup
@@ -166,6 +168,24 @@ func (m *Manager) OnRevoked(f func(error)) {
 	m.mu.Lock()
 	m.onRevoked = f
 	m.mu.Unlock()
+}
+
+// AllowedFrom sets where the manager asks whether a folder is inside the folders allowed on this machine (nil when it
+// is). Without it no folder is, so no trust question is answered.
+func (m *Manager) AllowedFrom(f func(folder string) error) {
+	m.mu.Lock()
+	m.allows = f
+	m.mu.Unlock()
+}
+
+func (m *Manager) allowed(folder string) error {
+	m.mu.Lock()
+	f := m.allows
+	m.mu.Unlock()
+	if f == nil {
+		return errors.New("the allowed folders are not known")
+	}
+	return f(folder)
 }
 
 // OnAuthFailure sets what to call when a session's agent could not log in (its agent name and what it said): the
@@ -1398,6 +1418,8 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 	}
 	lastOutput.Store(time.Now().UnixNano())
 	scanned := make(chan struct{})
+	answerCtx, stopAnswers := context.WithCancel(ctx)
+	defer stopAnswers()
 	var printed sync.Mutex // logFile's and obs's, while stderr is read apart
 	errsRead := make(chan struct{})
 	go func() {
@@ -1426,6 +1448,8 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		defer func() { <-errsRead }()
 		answered := make([]bool, len(spec.Answers))
 		dialogs := make([][]string, len(spec.Answers)) // the lines of each dialog since its question showed
+		before := make([][]string, len(spec.Answers))  // and the ones right before it
+		var recent []string                            // the last lines written
 		sc := bufio.NewScanner(out)
 		sc.Buffer(make([]byte, 64*1024), maxLine+1)
 		sc.Split(lineSplitter(maxLine))
@@ -1470,7 +1494,7 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 					continue
 				}
 				if dialogs[i] == nil && ans.Match.MatchString(text) {
-					dialogs[i] = []string{}
+					dialogs[i], before[i] = []string{}, slices.Clone(recent)
 				}
 				if dialogs[i] == nil {
 					continue
@@ -1485,7 +1509,27 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 					m.logf("session %d: %s shows a dialog poimo-agent cannot answer; answer it in the session", s.ID, a.Binary())
 					continue
 				}
-				go typeKeys(tty, keys, m.answerSettle(), m.answerKeyGap())
+				if ans.Folder == nil {
+					go typeKeys(tty, keys, m.answerSettle(), m.answerKeyGap())
+					continue
+				}
+				shown, err := ans.Folder(before[i], dialogs[i])
+				go func() {
+					if err == nil {
+						err = m.mayTrust(answerCtx, s.Binding.Folder, worktree, shown, resume != nil, func() bool { return m.startingUp(dir, started) })
+					}
+					if err != nil {
+						if answerCtx.Err() == nil {
+							m.logf("session %d: %s asks whether to trust a folder, and poimo-agent does not answer: %v", s.ID, a.Binary(), err)
+						}
+						return
+					}
+					typeKeys(tty, keys, m.answerSettle(), m.answerKeyGap())
+				}()
+			}
+			if strings.TrimSpace(text) != "" {
+				recent = append(recent, text)
+				recent = recent[max(0, len(recent)-linesBefore):]
 			}
 		}
 		_, _ = io.Copy(io.Discard, out)
@@ -1907,6 +1951,67 @@ func (m *Manager) startingUp(dir string, started time.Time) bool {
 	return time.Since(started) < StartupWindow && mtime(filepath.Join(dir, ActivityFile)).IsZero()
 }
 
+// linesBefore is how many lines before a dialog's question are kept for Answer.Folder.
+const linesBefore = 4
+
+// mayTrust checks the folder a trust question names before it is answered, and says why it must not be. The agent keeps
+// its trust for the repo's main checkout even when it starts in a worktree, so that checkout must be inside the folders
+// allowed on this machine: a bound folder that is itself a linked worktree may belong to one outside them. The path on
+// the screen must be that checkout (or, where the question names the folder the agent started in, its worktree). A
+// session resumed right after poimo-agent started waits for the allowed folders, unknown until the first bindings
+// sync, as long as starting says the question may still be answered.
+func (m *Manager) mayTrust(ctx context.Context, folder, worktree string, shown shownFolder, resumed bool, starting func() bool) error {
+	checkout, err := mainCheckout(ctx, folder)
+	if err != nil {
+		return err
+	}
+	if len(shown.paths) > 0 {
+		folders := []string{checkout}
+		if !shown.checkout {
+			folders = append(folders, worktree)
+		}
+		if !namesOnly(shown.paths, folders) {
+			return fmt.Errorf("the screen names %q, not the repository of the session (%s)", shown.paths[0], checkout)
+		}
+	}
+	for {
+		err := m.allowed(checkout)
+		if err == nil {
+			if !starting() {
+				return errors.New("the agent is no longer starting")
+			}
+			return nil
+		}
+		if !resumed || !starting() {
+			return fmt.Errorf("its main checkout is not allowed on this machine: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// namesOnly reports whether the paths that exist, at least one, are all one of the folders, however they are spelled.
+func namesOnly(paths, folders []string) bool {
+	found := false
+	for _, path := range paths {
+		fi, err := os.Stat(path)
+		if err != nil {
+			continue
+		}
+		if !slices.ContainsFunc(folders, func(folder string) bool {
+			f, err := os.Stat(folder)
+			return err == nil && os.SameFile(fi, f)
+		}) {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
 func (m *Manager) answerSettle() time.Duration {
 	if m.AnswerSettle > 0 {
 		return m.AnswerSettle
@@ -2241,16 +2346,55 @@ func lineSplitter(max int) bufio.SplitFunc {
 // escapes.
 var escapes = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]`)
 
-// cursorForward is CSI n C: an interactive CLI such as Claude Code draws the spaces between words with it.
-var cursorForward = regexp.MustCompile(`\x1b\[([0-9]*)C`)
+// cursorMove is CSI n C (forward n columns) or CSI n G (to column n): an interactive CLI such as Claude Code draws the
+// spaces between words with them.
+var cursorMove = regexp.MustCompile(`^\x1b\[([0-9]*)([CG])$`)
 
-// stripEscapes removes the control sequences, keeping the spaces that cursor moves forward stand for.
+// stripEscapes removes the control sequences, keeping the spaces that cursor moves along the line stand for.
 func stripEscapes(s string) string {
-	s = cursorForward.ReplaceAllStringFunc(s, func(seq string) string {
-		n, _ := strconv.Atoi(seq[2 : len(seq)-1])
-		return strings.Repeat(" ", min(max(n, 1), 256))
-	})
-	return escapes.ReplaceAllString(s, "")
+	var b strings.Builder
+	col := 0 // the columns written so far
+	text := func(t string) {
+		b.WriteString(t)
+		for _, r := range t {
+			col += columns(r)
+		}
+	}
+	end := 0
+	for _, at := range escapes.FindAllStringIndex(s, -1) {
+		text(s[end:at[0]])
+		end = at[1]
+		move := cursorMove.FindStringSubmatch(s[at[0]:at[1]])
+		if move == nil {
+			continue
+		}
+		n, _ := strconv.Atoi(move[1])
+		n = max(n, 1)
+		if move[2] == "G" {
+			if n = n - 1 - col; n < 0 { // back over what is written: keep the two texts apart
+				col += n
+				b.WriteByte(' ')
+				continue
+			}
+		}
+		text(strings.Repeat(" ", min(n, 256)))
+	}
+	text(s[end:])
+	return b.String()
+}
+
+// columns is how many columns of the terminal a character takes: none for one that combines with the character before
+// (an accent, as macOS spells them in paths), two for the wide ones (Chinese, Japanese, Korean, emoji).
+func columns(r rune) int {
+	switch {
+	case unicode.In(r, unicode.Mn, unicode.Me, unicode.Cf):
+		return 0
+	case r >= 0x1100 && r <= 0x115f, r >= 0x2e80 && r <= 0xa4cf, r >= 0xac00 && r <= 0xd7a3, r >= 0xf900 && r <= 0xfaff,
+		r >= 0xfe30 && r <= 0xfe6f, r >= 0xff00 && r <= 0xff60, r >= 0xffe0 && r <= 0xffe6, r >= 0x1f300 && r <= 0x1faff,
+		r >= 0x20000 && r <= 0x3fffd:
+		return 2
+	}
+	return 1
 }
 
 // setup runs the local config's session_setup command for the dispatch's purpose in the worktree, before the agent

@@ -106,8 +106,7 @@ func updateMeta(sessionDir string, change func(*worktreeMeta)) error {
 const metaFile = "session.json"
 
 // worktreesDir is where session worktrees live inside the bound repo: the folder Claude Code's own --worktree uses.
-// Inside the repo, a session inherits what the agent CLI already knows about the repo: Claude Code's workspace trust
-// is per folder and covers the folders below it, so a repo the person trusted asks nothing of a session's worktree.
+// Inside the repo, a session inherits what the agent CLI already knows about the repo.
 const worktreesDir = ".claude/worktrees"
 
 // WorktreePath is where the session's worktree goes: <repo>/.claude/worktrees/collie-session-<id>.
@@ -125,6 +124,34 @@ func ownedWorktree(repo, sessionDir, path string) bool {
 	}
 	return filepath.Dir(path) == filepath.Join(repo, filepath.FromSlash(worktreesDir)) &&
 		strings.HasPrefix(filepath.Base(path), "collie-session-")
+}
+
+// mainCheckout is the root of the main checkout of the repo folder is in: folder's own, or the one it is a linked
+// worktree of. It fails for a worktree of a repo with no main checkout (a bare one).
+func mainCheckout(ctx context.Context, folder string) (string, error) {
+	gitDir, err := git(ctx, folder, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return "", err
+	}
+	common, err := git(ctx, folder, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(common) {
+		common = filepath.Join(folder, common)
+	}
+	for _, dir := range []*string{&gitDir, &common} {
+		if *dir, err = filepath.EvalSymlinks(*dir); err != nil {
+			return "", err
+		}
+	}
+	switch {
+	case gitDir == common:
+		return git(ctx, folder, "rev-parse", "--show-toplevel")
+	case filepath.Base(common) == ".git":
+		return filepath.Dir(common), nil
+	}
+	return "", fmt.Errorf("%s is a worktree of %s, which has no main checkout poimo-agent can tell", folder, common)
 }
 
 // excludeWorktrees keeps the worktrees folder out of the repo's `git status` when its .gitignore does not already: it

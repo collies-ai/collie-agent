@@ -263,6 +263,7 @@ func TestAResumeDoesNotRunTheRepoSetupAgain(t *testing.T) {
 	suspend(t, m, session(76, "claude", repo, "auto"), func() bool { s, _ := api.snapshot(); return len(s) >= 2 })
 	next := &Manager{API: api, Dir: m.Dir, MaxConcurrency: 2, RepoSetup: everyRepo, KillGrace: m.KillGrace, RetryWait: m.RetryWait,
 		AnswerSettle: m.AnswerSettle, AnswerKeyGap: m.AnswerKeyGap, ResumeURLWait: 5 * time.Second}
+	allowFolders(next, filepath.Dir(m.Dir))
 	next.Resume(context.Background(), &adopter{}, func(int64, string, string) {})
 	next.Wait()
 	if args := strings.Split(read(t, filepath.Join(out, "claude", "args")), "\n"); argAfter(args, "--resume") == "" {

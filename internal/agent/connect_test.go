@@ -698,6 +698,33 @@ func (s *resumingSessions) Resume(_ context.Context, a session.Adopter, note ses
 	note(78, "failed", "could not resume: its worktree is gone")
 }
 
+// askingSessions asks whether a folder is allowed, as session.Manager does before it answers a trust question.
+type askingSessions struct {
+	recSessions
+	allows chan func(string) error
+}
+
+func (s *askingSessions) AllowedFrom(f func(string) error) { s.allows <- f }
+
+func TestSessionsAskForTheAllowedFolders(t *testing.T) {
+	f := newFakeCollie(t)
+	r, _, _ := setup(t, f)
+	root := t.TempDir()
+	r.Settings = &config.Settings{RootFolders: []string{root}}
+	s := &askingSessions{allows: make(chan func(string) error, 1)}
+	r.Sessions = s
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- r.Loop(ctx) }()
+	allows := <-s.allows
+	waitFor(t, "the root folder to be allowed", func() bool { return allows(root) == nil })
+	if allows(t.TempDir()) == nil {
+		t.Error("a folder outside the root folders is allowed")
+	}
+	cancel()
+	<-done
+}
+
 func TestResumedSessionsAreInTheFirstHeartbeatAndTheState(t *testing.T) {
 	f := newFakeCollie(t)
 	r, _, _ := setup(t, f)
