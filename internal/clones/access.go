@@ -105,6 +105,8 @@ func (c Checker) check(ctx context.Context, repo Repo) (Access, error) {
 		return Access{}, err
 	}
 	switch {
+	case push.status == http.StatusNotFound: // access was lost after the read request
+		return Access{Read: No, Push: No, Reason: ReasonNoAccess}, nil
 	case push.status == http.StatusUnauthorized:
 		return c.withoutLogin(ctx, repo, ReasonNoGhLogin)
 	case push.sso:

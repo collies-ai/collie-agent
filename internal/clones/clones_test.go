@@ -158,6 +158,7 @@ func TestCheckReportsGitHubsAnswer(t *testing.T) {
 		{"SSO on read", &github{read: 403, push: 403, header: sso}, ghWith(ghActive), 128, Access{Read: Unknown, Push: Unknown, Reason: "sso_required", SSOLink: "https://github.com/orgs/acme/sso?authorization_request=abc"}},
 		{"SSO on push", &github{read: 200, push: 403, header: sso}, ghWith(ghActive), 128, Access{Read: Unknown, Push: Unknown, Reason: "sso_required", SSOLink: "https://github.com/orgs/acme/sso?authorization_request=abc"}},
 		{"404", &github{read: 404, push: 404}, ghWith(ghActive), 0, Access{Read: No, Push: No, Reason: "no_access"}},
+		{"404 on push only", &github{read: 200, push: 404}, ghWith(ghActive), 0, Access{Read: No, Push: No, Reason: "no_access"}},
 		{"no gh, public", &github{anonymous: 200}, "", 128, Access{Read: Yes, Push: Unknown, Reason: "no_gh"}},
 		{"no gh, readable over SSH", &github{anonymous: 401}, "", 0, Access{Read: Yes, Push: Unknown, Reason: "no_gh"}},
 		{"no gh, not readable", &github{anonymous: 401}, "", 128, Access{Read: No, Push: Unknown, Reason: "no_gh"}},
