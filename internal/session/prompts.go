@@ -76,7 +76,7 @@ func prHeadNote(pr machine.PullRequest, commit, branch string) string {
 func promptWithNote(purpose, loopWorkspace, payload, note string) string {
 	var p string
 	switch purpose {
-	case "qa-browser":
+	case bindings.QAPurpose:
 		p = qaPrompt
 	case "reviewer":
 		p = reviewerPrompt

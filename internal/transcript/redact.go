@@ -2,6 +2,8 @@ package transcript
 
 import (
 	"encoding/json"
+	"html"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -110,9 +112,23 @@ func NewRedactor(secrets ...string) *Redactor {
 
 // Add redacts one more secret from now on. Strings shorter than 8 characters are too common to be redacted.
 func (r *Redactor) Add(secret string) {
-	if len(secret) < 8 {
+	if len(secret) >= 8 {
+		r.add(secret)
+	}
+}
+
+// AddExact redacts a known credential however short it is (a test account's user or password), also as an address or a
+// form writes it.
+func (r *Redactor) AddExact(secret string) {
+	if secret == "" {
 		return
 	}
+	for _, s := range []string{secret, url.QueryEscape(secret), url.PathEscape(secret), html.EscapeString(secret)} {
+		r.add(s)
+	}
+}
+
+func (r *Redactor) add(secret string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !slices.Contains(r.secrets, secret) {
@@ -168,9 +184,12 @@ func (r *Redactor) String(s string) string {
 	r.mu.Lock()
 	secrets := r.secrets
 	r.mu.Unlock()
+	// In one pass, so a short secret is not looked for in what replaced another.
+	pairs := make([]string, 0, 2*len(secrets))
 	for _, secret := range secrets {
-		s = strings.ReplaceAll(s, secret, Redacted)
+		pairs = append(pairs, secret, Redacted)
 	}
+	s = strings.NewReplacer(pairs...).Replace(s)
 	lower := strings.ToLower(s)
 	for _, p := range slices.Concat(secretPatterns, keyedPatterns) {
 		if !slices.ContainsFunc(p.hints, func(h string) bool { return strings.Contains(lower, h) }) {

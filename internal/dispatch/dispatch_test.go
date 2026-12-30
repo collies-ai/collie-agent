@@ -145,7 +145,7 @@ func TestDeclineReasons(t *testing.T) {
 	}{
 		{"unknown runner", offer(1, 9), "runner 9 is not bound on this machine"},
 		{"refused binding", offer(2, 3), `binding refused by the machine: folder "/etc" is outside the root folders`},
-		{"no agent for the purpose", func() machine.Dispatch { o := offer(3, 1); o.Purpose = "qa-browser"; return o }(), `no agent configured for purpose "qa-browser"`},
+		{"no agent for the purpose", func() machine.Dispatch { o := offer(3, 1); o.Purpose = "ops"; return o }(), `no agent configured for purpose "ops"`},
 		{"agent not runnable", func() machine.Dispatch { o := offer(4, 1); o.Purpose = "reviewer"; return o }(), "codex is not installed"},
 	}
 	for _, c := range cases {

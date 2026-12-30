@@ -404,3 +404,17 @@ func TestTranscriptURLTokenIsRedacted(t *testing.T) {
 		}
 	}
 }
+
+// A test account's values are redacted however short, as an address, a form and HTML write them too, and a short one is
+// not looked for in what replaced another.
+func TestAddExactRedactsShortSecrets(t *testing.T) {
+	r := NewRedactor()
+	r.Add("short") // too common to redact
+	r.AddExact("a&b'1")
+	r.AddExact("RED")
+	r.AddExact("")
+	got := r.String("short a&b'1 a%26b%271 a&amp;b&#39;1 RED ok")
+	if want := "short [REDACTED] [REDACTED] [REDACTED] [REDACTED] ok"; got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}

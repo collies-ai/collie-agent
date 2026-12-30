@@ -54,6 +54,8 @@ type Launch struct {
 	// configuration and poimo-agent's are kept. Repo is the bound repo the worktree belongs to.
 	PRCheckout bool
 	Repo       string
+	// QA is what a QA session gets besides poimo's MCP (nil for any other).
+	QA *QALaunch
 }
 
 // Command is the agent process to start.
@@ -618,6 +620,12 @@ func (Claude) Command(l Launch) (Command, error) {
 		"headers": map[string]string{"Authorization": "Bearer ${" + l.TokenEnv + "}"},
 	}}}
 	mcpPath := filepath.Join(l.SessionDir, "mcp.json")
+	if l.Purpose == bindings.QAPurpose {
+		if l.QA == nil {
+			return Command{}, errors.New("a QA session needs its browser")
+		}
+		l.QA.addServers(mcp["mcpServers"].(map[string]any))
+	}
 	if err := writeJSON(mcpPath, mcp); err != nil {
 		return Command{}, fmt.Errorf("writing the MCP config: %w", err)
 	}
@@ -627,7 +635,7 @@ func (Claude) Command(l Launch) (Command, error) {
 		settings["permissions"] = map[string]any{"allow": claudeMergeRules}
 	}
 	switch {
-	case isolated(l):
+	case isolated(l), l.QA != nil:
 		settings = claudeCoordinatorSettings
 	case codebaseLoop(l):
 		// headless: it exits on its own, no idle hooks
@@ -647,6 +655,9 @@ func (Claude) Command(l Launch) (Command, error) {
 	}
 	if isolated(l) {
 		return claudeCoordinator(l, mcpPath, settingsPath, env), nil
+	}
+	if l.QA != nil {
+		return claudeQA(l, mcpPath, settingsPath, env), nil
 	}
 	if codebaseLoop(l) {
 		return claudeHeadless(l, mode, mcpPath, settingsPath, env), nil
@@ -686,10 +697,10 @@ func (Claude) Command(l Launch) (Command, error) {
 }
 
 // isolated reports whether the session runs headless and cut off from everything but collie's MCP: the coordinator and
-// repoless loops, which have no repo (bindings.RepolessDispatch). Those loops run exactly like the coordinator:
+// repoless loops (bindings.PoimoToolsOnly). Those loops run exactly like the coordinator:
 // claudeCoordinator and codexCoordinatorIsolation. A loop that targets a codebase is not isolated: it runs in its
 // worktree like a build, headless (codebaseLoop).
-func isolated(l Launch) bool { return bindings.RepolessDispatch(l.Purpose, l.LoopWorkspace) }
+func isolated(l Launch) bool { return bindings.PoimoToolsOnly(l.Purpose, l.LoopWorkspace) }
 
 // codebaseLoop reports whether the session is a loop run in a checkout of its codebase: shell, files and collie's MCP
 // under the binding's permission mode, headless, so it exits when the run is done (claudeHeadless).
@@ -935,7 +946,7 @@ type claudeInit struct {
 	} `json:"mcp_servers"`
 }
 
-// claudeMCPUnavailable reads an init event and says why collie's MCP server is not available in the session, or ""
+// claudeMCPUnavailable reads an init event and says why collie's MCP server, or one of a QA session's own, is not available in the session, or ""
 // when it is (or may still come up: pending) or the event does not list it. needs-auth is Claude Code skipping the server because its needs-auth
 // cache marks the name (collie goal #189); failed is a server it could not reach.
 func claudeMCPUnavailable(line string) string {
@@ -944,12 +955,14 @@ func claudeMCPUnavailable(line string) string {
 		return ""
 	}
 	for _, s := range e.MCPServers {
+		if what := qaServers[s.Name]; what != "" && !slices.Contains([]string{"connected", "pending", ""}, s.Status) {
+			return "the QA session's " + what + " did not start: " + s.Status
+		}
 		if s.Name != MCPServerName {
 			continue
 		}
 		switch s.Status {
 		case "connected", "pending", "":
-			return ""
 		case "needs-auth":
 			return "collie MCP unavailable in the session: needs auth"
 		default:

@@ -63,6 +63,11 @@ type Dispatcher struct {
 	Log      *log.Logger
 	// MaxConcurrency is the machine-wide limit of sessions at once.
 	MaxConcurrency int
+	// BrowserReady opens the QA browser and says why it does not work. It is asked before every QA offer is accepted;
+	// without it none is.
+	BrowserReady func(ctx context.Context) error
+	// QAEnded, when set, is called after each QA session: its browser may be what failed.
+	QAEnded func()
 
 	mu       sync.Mutex
 	bindings map[int64]bindings.Binding // by runner id
@@ -211,7 +216,7 @@ func (d *Dispatcher) Handle(ctx context.Context, m machine.Dispatch) error {
 
 	// The folder was checked when the bindings synced; check it again now, so a folder (or an ancestor) swapped for
 	// a symlink since then cannot send the session outside the root folders. The roots are pinned to where they
-	// resolved at sync: a redirected root no longer counts. The session gets the fresh path. A coordinator or repoless
+	// resolved at sync: a redirected root no longer counts. The session gets the fresh path. A coordinator, QA or repoless
 	// loop session has no folder, even on a code binding: it runs in a scratch dir and touches no repo. A loop that
 	// targets a codebase runs in a checkout of the binding's folder, like a build: a binding without one (a loop
 	// binding) cannot take it.
@@ -228,6 +233,18 @@ func (d *Dispatcher) Handle(ctx context.Context, m machine.Dispatch) error {
 			return d.decline(ctx, key, m, "binding refused by the machine: "+err.Error())
 		}
 		b.Folder = folder
+	}
+
+	// The browser may have broken since its last check: collie offers the work elsewhere instead of losing an attempt.
+	if m.Purpose == bindings.QAPurpose {
+		if err := d.browserReady(ctx); err != nil {
+			d.release(key)
+			if ctx.Err() != nil {
+				d.forget(key) // shutting down says nothing about the browser
+				return nil
+			}
+			return d.decline(ctx, key, m, err.Error())
+		}
 	}
 
 	acc, err := d.API.Ack(ctx, m.DispatchID, true, "", agent)
@@ -255,11 +272,24 @@ func (d *Dispatcher) Handle(ctx context.Context, m machine.Dispatch) error {
 		where = "a scratch dir"
 	}
 	d.logf("accepted dispatch %d (%s %s) as session %d with %s in %s", m.DispatchID, m.Kind, m.Reference, sid, agent, where)
-	if err := d.Sessions.Start(ctx, s, func() { d.finish(sid) }); err != nil {
+	done := func() {
+		d.finish(sid)
+		if m.Purpose == bindings.QAPurpose && d.QAEnded != nil {
+			d.QAEnded()
+		}
+	}
+	if err := d.Sessions.Start(ctx, s, done); err != nil {
 		d.logf("session %d did not start: %v", sid, err)
 		d.finish(sid)
 	}
 	return nil
+}
+
+func (d *Dispatcher) browserReady(ctx context.Context) error {
+	if d.BrowserReady == nil {
+		return errors.New("this poimo-agent has no QA browser to check")
+	}
+	return d.BrowserReady(ctx)
 }
 
 // decline sends a decline. A failure collie may never have seen (network, 5xx) forgets the offer, so a redelivery
@@ -364,12 +394,14 @@ var uncappedPurposes = map[string]bool{"reviewer": true, bindings.CoordinatorPur
 func Uncapped(purpose string) bool { return uncappedPurposes[purpose] }
 
 // takes says whether a binding of one purpose takes dispatches of another. A coordinator binding takes coordinator
-// dispatches only, and only a coordinator binding takes them. A loop binding takes loop dispatches only; loops are
+// dispatches only, and only a coordinator binding takes them; QA the same. A loop binding takes loop dispatches only; loops are
 // also taken by code bindings, where collie sends a loop targeted at a codebase (RunnerPool). The other bindings have
 // a folder and take the other purposes.
 func takes(binding, dispatch string) bool {
 	switch {
 	case binding == bindings.CoordinatorPurpose || dispatch == bindings.CoordinatorPurpose:
+		return binding == dispatch
+	case binding == bindings.QAPurpose || dispatch == bindings.QAPurpose:
 		return binding == dispatch
 	case binding == bindings.LoopPurpose:
 		return dispatch == bindings.LoopPurpose

@@ -1,0 +1,109 @@
+package dispatch
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/collies-ai/collie-agent/internal/bindings"
+	"github.com/collies-ai/collie-agent/internal/machine"
+)
+
+func qaBinding(runner int64, codebase string, max int) bindings.Binding {
+	return bindings.Binding{Binding: machine.Binding{RunnerID: runner, Project: "shop", Codebase: codebase, Purpose: "qa-browser",
+		Folder: "/etc", Agents: map[string]string{"qa-browser": "claude"}, MaxConcurrency: max}}
+}
+
+func qaOffer(id, runner int64, codebase string) machine.Dispatch {
+	return machine.Dispatch{DispatchID: id, SessionID: id, RunnerID: runner, Kind: "verify", Purpose: "qa-browser", Reference: "5", Project: "shop", Codebase: codebase}
+}
+
+// One binding of a codebase and one of the whole project take their checks with no folder at all, on a machine that
+// allows none.
+func TestQAOffersNeedNoFolder(t *testing.T) {
+	api, sess := &fakeAPI{}, &fakeSessions{}
+	checks, ended := 0, 0
+	d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 4, QAEnded: func() { ended++ },
+		BrowserReady: func(context.Context) error { checks++; return nil }}
+	d.SetBindings([]bindings.Binding{qaBinding(1, "web", 1), qaBinding(2, "", 2)}, bindings.Allowed{})
+	for _, o := range []machine.Dispatch{qaOffer(1, 1, "web"), qaOffer(2, 2, "api"), qaOffer(3, 2, "web")} {
+		if err := d.Handle(context.Background(), o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(sess.started) != 3 || checks != 3 {
+		t.Fatalf("%d sessions, %d browser checks, acks %+v", len(sess.started), checks, api.acks)
+	}
+	for _, s := range sess.started {
+		if s.Binding.Folder != "" || s.Agent != "claude" {
+			t.Errorf("session %d: folder %q, agent %q", s.ID, s.Binding.Folder, s.Agent)
+		}
+	}
+	// The binding's own limit holds, and the browser is not opened for an offer that is declined anyway.
+	_ = d.Handle(context.Background(), qaOffer(4, 1, "web"))
+	if a := api.acks[3]; a.Accept || !strings.Contains(a.Reason, "binding at capacity") || checks != 3 {
+		t.Errorf("ack %+v after %d checks", a, checks)
+	}
+	sess.done[sess.started[0].ID]()
+	if ended != 1 {
+		t.Errorf("QAEnded called %d times", ended)
+	}
+}
+
+func TestQACountsAgainstTheMachine(t *testing.T) {
+	api, sess := &fakeAPI{}, &fakeSessions{}
+	d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 1, BrowserReady: func(context.Context) error { return nil }}
+	d.SetBindings([]bindings.Binding{qaBinding(1, "", 5)}, bindings.Allowed{})
+	_ = d.Handle(context.Background(), qaOffer(1, 1, "web"))
+	_ = d.Handle(context.Background(), qaOffer(2, 1, "web"))
+	if len(sess.started) != 1 || api.acks[1].Accept || !strings.Contains(api.acks[1].Reason, "machine at capacity") {
+		t.Errorf("acks %+v", api.acks)
+	}
+}
+
+func TestOnlyAQABindingTakesQA(t *testing.T) {
+	api, sess := &fakeAPI{}, &fakeSessions{}
+	d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 9, BrowserReady: func(context.Context) error { return nil }}
+	code := binding(1, "/code/collie", 9)
+	code.Agents["qa-browser"] = "claude"
+	setBindings(t, d, []bindings.Binding{code, qaBinding(2, "web", 9)})
+	_ = d.Handle(context.Background(), qaOffer(1, 1, "web"))
+	for i, purpose := range []string{"code", "", "research", "reviewer", "ops", "loop", "coordinator"} {
+		o := qaOffer(int64(10+i), 2, "web")
+		o.Purpose = purpose
+		_ = d.Handle(context.Background(), o)
+	}
+	for _, a := range api.acks {
+		if a.Accept || !strings.Contains(a.Reason, "does not take") {
+			t.Errorf("ack %+v", a)
+		}
+	}
+	if len(api.acks) != 8 || len(sess.started) != 0 {
+		t.Errorf("%d acks, %d sessions", len(api.acks), len(sess.started))
+	}
+}
+
+// The browser is asked right before accepting: the offer is declined with why, and holds no slot.
+func TestAQAOfferIsDeclinedWhenTheBrowserBroke(t *testing.T) {
+	api, sess := &fakeAPI{}, &fakeSessions{}
+	broken := errors.New("the QA browser does not work: the browser does not start")
+	d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 1, BrowserReady: func(context.Context) error { return broken }}
+	d.SetBindings([]bindings.Binding{qaBinding(1, "web", 1)}, bindings.Allowed{})
+	_ = d.Handle(context.Background(), qaOffer(1, 1, "web"))
+	if len(api.acks) != 1 || api.acks[0].Accept || api.acks[0].Reason != broken.Error() || len(sess.started) != 0 {
+		t.Fatalf("acks %+v", api.acks)
+	}
+	broken = nil
+	_ = d.Handle(context.Background(), qaOffer(2, 1, "web"))
+	if len(sess.started) != 1 {
+		t.Errorf("the slot was not freed: %+v", api.acks)
+	}
+	// Without a browser to ask, none is taken.
+	d.BrowserReady = nil
+	d.finish(sess.started[0].ID)
+	_ = d.Handle(context.Background(), qaOffer(3, 1, "web"))
+	if len(sess.started) != 1 {
+		t.Error("a QA offer was accepted with no browser check")
+	}
+}

@@ -512,7 +512,7 @@ func TestDispatchAgentContract(t *testing.T) {
 	if _, err := c.Heartbeat(ctx, Heartbeat{Capabilities: CurrentCapabilities}); err != nil {
 		t.Fatal(err)
 	}
-	if got := string(bodies["/machine/v1/heartbeat"]["capabilities"]); got != `{"dispatch_agent":true}` {
+	if got := string(bodies["/machine/v1/heartbeat"]["capabilities"]); got != `{"dispatch_agent":true,"qa_browser":true}` {
 		t.Errorf("capabilities = %s", got)
 	}
 

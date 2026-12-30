@@ -89,20 +89,33 @@ const CoordinatorPurpose = "coordinator"
 // instead, and still runs without a repo.
 const LoopPurpose = "loop"
 
-// RepolessPurpose reports whether bindings of this purpose are project-level, with no codebase and no folder: the
-// coordinator and loops (collie's Runner::REPOLESS_PURPOSES). Their sessions run outside any repo. A loop that targets
-// a codebase comes through that codebase's code binding instead and runs in a checkout (RepolessDispatch).
+// QAPurpose is the purpose of a binding and a dispatch that verify a change in the running app with a browser (collie's
+// goal #544): for one codebase or the whole project (no codebase), with no folder either way. Its sessions get
+// collie's MCP, a browser and a tool that uploads their screenshots; no repo, no shell.
+const QAPurpose = "qa-browser"
+
+// RepolessPurpose reports whether bindings of this purpose have no folder: the coordinator and loops, which are
+// project-level (collie's Runner::REPOLESS_PURPOSES), and QA with a browser. Their sessions run outside any repo. A
+// loop that targets a codebase comes through that codebase's code binding instead and runs in a checkout
+// (RepolessDispatch). What tools such a session gets is another question: PoimoToolsOnly.
 func RepolessPurpose(purpose string) bool {
-	return purpose == CoordinatorPurpose || purpose == LoopPurpose
+	return purpose == CoordinatorPurpose || purpose == LoopPurpose || purpose == QAPurpose
 }
 
 // CodebaseWorkspace is the loop_workspace of a loop dispatch whose loop targets a codebase: its session runs in a
 // checkout of the binding's folder, like a build. Any other value, or none, is a repoless loop.
 const CodebaseWorkspace = "codebase"
 
-// RepolessDispatch reports whether a dispatch's session runs outside any repo: a coordinator, or a loop whose
-// loop_workspace is not "codebase" (a loop that targets a machine, or one from a collie that does not send it).
+// RepolessDispatch reports whether a dispatch's session runs outside any repo: a coordinator, QA with a browser, or a
+// loop whose loop_workspace is not "codebase" (a loop that targets a machine, or one from a collie that does not send
+// it).
 func RepolessDispatch(purpose, loopWorkspace string) bool {
+	return purpose == QAPurpose || PoimoToolsOnly(purpose, loopWorkspace)
+}
+
+// PoimoToolsOnly reports whether a dispatch's session gets collie's MCP and nothing else: a coordinator or a repoless
+// loop. QA has no repo either, but needs its browser.
+func PoimoToolsOnly(purpose, loopWorkspace string) bool {
 	return purpose == CoordinatorPurpose || (purpose == LoopPurpose && loopWorkspace != CodebaseWorkspace)
 }
 
@@ -111,8 +124,7 @@ func CodebaseLoop(purpose, loopWorkspace string) bool {
 	return purpose == LoopPurpose && loopWorkspace == CodebaseWorkspace
 }
 
-// IsRepoless reports whether the binding is project-level, with no codebase and no folder: a coordinator or a loop
-// binding.
+// IsRepoless reports whether the binding has no folder: a coordinator, loop or QA binding.
 func IsRepoless(b machine.Binding) bool { return RepolessPurpose(b.Purpose) }
 
 // Resolve applies the local settings to collie's bindings: collie's permission mode can only be auto or plan
@@ -142,9 +154,13 @@ func Resolve(server []machine.Binding, s *config.Settings, allowed Allowed) []Bi
 		switch {
 		case b.Refused != "":
 		case IsRepoless(b.Binding):
-			// A coordinator or loop binding is project-level: no codebase and no folder. Its sessions run in a scratch
-			// dir of their own with collie's MCP only, so there is no folder to check, and a pinned folder is ignored.
+			// A coordinator, loop or QA binding has no folder. Its sessions run in a scratch dir of their own, so there is
+			// no folder to check, and one that collie or a pin names is ignored.
 			b.Folder = ""
+			if b.Purpose == QAPurpose {
+				// Its sessions always run in the one mode that refuses whatever they were not given.
+				b.PermissionMode, b.PermissionFrom, b.FullLowered = "auto", FromCollie, false
+			}
 		default:
 			if folder, err := Within(b.Folder, allowed); err != nil {
 				b.Refused = err.Error()
@@ -366,7 +382,7 @@ func AllowedAgents(bs []Binding) []machine.AllowedAgents {
 }
 
 // PermissionModes is what the heartbeat tells collie about the modes: one entry per binding this machine serves, with
-// the mode a new session of it runs in and where that comes from. Coordinator and loop bindings have none: their
+// the mode a new session of it runs in and where that comes from. Coordinator, loop and QA bindings have none: their
 // sessions do not use the binding's mode. Never nil.
 func PermissionModes(bs []Binding) []machine.PermissionMode {
 	out := []machine.PermissionMode{}

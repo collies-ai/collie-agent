@@ -280,7 +280,12 @@ func (m *Manager) stopGroup(cmd *exec.Cmd, waited <-chan error) {
 
 // redactor redacts this machine's secrets and the session's token, besides what looks like a credential.
 func (m *Manager) redactor(s dispatch.Session) *transcript.Redactor {
-	return transcript.NewRedactor(append([]string{s.Accepted.SessionToken}, m.Secrets...)...)
+	secrets, account := m.secretsOf(s)
+	r := transcript.NewRedactor(secrets...)
+	for _, v := range account {
+		r.AddExact(v)
+	}
+	return r
 }
 
 // tail is the end of a setup command's output as it may reach poimo: at most 300 bytes, redacted before it is cut, so

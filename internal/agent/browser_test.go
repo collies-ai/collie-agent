@@ -46,7 +46,7 @@ func TestBrowserCheckSchedule(t *testing.T) {
 	var waits []time.Duration
 	n := 0
 	r := &Runner{Profile: testProfile(t, ""), state: &config.State{}, Sleep: fakeSleep(&waits, len(results), cancel),
-		CheckBrowser: func(context.Context) discovery.BrowserCheck {
+		CheckBrowser: func(context.Context, time.Duration) discovery.BrowserCheck {
 			n++
 			return discovery.BrowserCheck{Reason: results[n-1]}
 		}}
@@ -65,7 +65,7 @@ func TestABrowserCheckNeverHoldsTheHeartbeat(t *testing.T) {
 	f.cableDown = true
 	r, _, _ := setup(t, f)
 	release := make(chan struct{})
-	r.CheckBrowser = func(ctx context.Context) discovery.BrowserCheck {
+	r.CheckBrowser = func(ctx context.Context, _ time.Duration) discovery.BrowserCheck {
 		select {
 		case <-release:
 		case <-ctx.Done():
@@ -99,8 +99,8 @@ func TestABrowserCheckNeverHoldsTheHeartbeat(t *testing.T) {
 	})
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if caps := string(f.rawHBs[0]["capabilities"]); caps != `{"dispatch_agent":true}` {
-		t.Errorf("capabilities = %s: qa_browser only comes with the QA sessions", caps)
+	if caps := string(f.rawHBs[0]["capabilities"]); caps != `{"dispatch_agent":true,"qa_browser":true}` {
+		t.Errorf("capabilities = %s", caps)
 	}
 }
 
@@ -113,8 +113,11 @@ func TestTheBrowserIsCheckedOnANewQAUseAndWhenStale(t *testing.T) {
 	r := &Runner{Profile: testProfile(t, ""), state: &config.State{},
 		Now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now },
 		// Only a kick ends a wait.
-		Sleep:        func(ctx context.Context, _ time.Duration) error { <-ctx.Done(); return ctx.Err() },
-		CheckBrowser: func(context.Context) discovery.BrowserCheck { checks.Add(1); return discovery.BrowserCheck{} }}
+		Sleep: func(ctx context.Context, _ time.Duration) error { <-ctx.Done(); return ctx.Err() },
+		CheckBrowser: func(context.Context, time.Duration) discovery.BrowserCheck {
+			checks.Add(1)
+			return discovery.BrowserCheck{}
+		}}
 	r.browser.kick = make(chan struct{}, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
