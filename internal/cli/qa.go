@@ -1,0 +1,298 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/collies-ai/collie-agent/internal/agent"
+	"github.com/collies-ai/collie-agent/internal/config"
+	"github.com/collies-ai/collie-agent/internal/discovery"
+	"github.com/collies-ai/collie-agent/internal/machine"
+)
+
+// qaBrowser is the profile's QA browser.
+func (a *App) qaBrowser(p config.Profile) discovery.Browser {
+	return discovery.Browser{Dir: p.BrowserDir(), Name: "poimo-agent-browser" + p.Suffix(), Home: a.Home}
+}
+
+func (a *App) checkBrowser(ctx context.Context, p config.Profile) discovery.BrowserCheck {
+	if a.CheckBrowser != nil {
+		return a.CheckBrowser(ctx)
+	}
+	return a.qaBrowser(p).Check(ctx, discovery.BrowserProbeLimit)
+}
+
+// browserCommand is how to call `poimo-agent browser` for this profile, in hints.
+func browserCommand(p config.Profile) string {
+	if p.IsDefault() {
+		return "poimo-agent browser"
+	}
+	return "poimo-agent browser --profile " + p.Name
+}
+
+// browser installs and checks the browser QA sessions use.
+func (a *App) browser(p config.Profile, args []string) int {
+	if len(args) != 1 {
+		fmt.Fprintln(a.Stderr, "usage: poimo-agent browser install|check|apparmor")
+		return exitUsage
+	}
+	b := a.qaBrowser(p)
+	switch args[0] {
+	case "install":
+		// One that starts but is kept from working by the system does not get better by downloading it again.
+		c := a.checkBrowser(a.ctx(), p)
+		switch c.Reason {
+		case "", discovery.BrowserSandboxBlocked, discovery.BrowserLibsMissing:
+			fmt.Fprintf(a.Stdout, "Playwright MCP %s and its browser are already installed in %s.\n", discovery.PlaywrightMCPVersion, b.Root())
+			return a.printBrowser(p, c)
+		}
+		install := a.InstallBrowser
+		if install == nil {
+			install = b.Install
+		}
+		fmt.Fprintf(a.Stdout, "Installing Playwright MCP %s and its browser (about 300 MB) in %s...\n", discovery.PlaywrightMCPVersion, b.Root())
+		if err := install(a.ctx(), a.Stdout); err != nil {
+			return a.fail(err)
+		}
+		return a.printBrowser(p, a.checkBrowser(a.ctx(), p))
+	case "check":
+		return a.printBrowser(p, a.checkBrowser(a.ctx(), p))
+	case "apparmor":
+		profile, err := b.AppArmorProfile()
+		if err != nil {
+			return a.fail(err)
+		}
+		fmt.Fprint(a.Stdout, profile)
+		return exitOK
+	default:
+		fmt.Fprintf(a.Stderr, "poimo-agent: unknown browser command %q (install, check or apparmor)\n", args[0])
+		return exitUsage
+	}
+}
+
+// printBrowser tells what a check found: exit 0 when the browser works, 1 with the reason and what to do otherwise.
+func (a *App) printBrowser(p config.Profile, c discovery.BrowserCheck) int {
+	if c.OK() {
+		fmt.Fprintf(a.Stdout, "The QA browser works: it opened a page and took a screenshot (Chrome Headless Shell %s, with %s).\n", c.Version, c.Node)
+		return exitOK
+	}
+	fmt.Fprintf(a.Stderr, "poimo-agent: the QA browser does not work: %s: %s\n", c.Reason, browserProblem(c.Reason, c.Message))
+	if hint := a.qaBrowser(p).BrowserHint(c, browserCommand(p)); hint != "" {
+		fmt.Fprintf(a.Stderr, "  fix: %s\n", hint)
+	}
+	return exitError
+}
+
+func browserProblem(reason, message string) string {
+	if message == "" {
+		return discovery.BrowserReasonText(reason)
+	}
+	return discovery.BrowserReasonText(reason) + " (" + message + ")"
+}
+
+// browserState is the last check of the QA browser: the running agent's (seen), nil while it makes its first one, or one
+// made now from this terminal when no agent runs.
+func (a *App) browserState(p config.Profile, running bool, st *config.State) (last *config.BrowserState, seen bool) {
+	if running && st != nil {
+		return st.Browser, true
+	}
+	c := a.checkBrowser(a.ctx(), p)
+	return &config.BrowserState{Reason: c.Reason, Message: c.Message, Engine: discovery.BrowserPlaywright, Version: c.Version, Node: c.Node, CheckedAt: time.Now()}, false
+}
+
+func (a *App) statusBrowser(w io.Writer, p config.Profile, running bool, st *config.State) {
+	last, seen := a.browserState(p, running, st)
+	from := "checked from this terminal; the service runs with its own PATH"
+	if seen && last != nil {
+		from = fmt.Sprintf("checked by the running agent %s ago", time.Since(last.CheckedAt).Round(time.Second))
+	}
+	switch agent.BrowserStatusOf(last, time.Now()).Status {
+	case machine.BrowserOK:
+		fmt.Fprintf(w, "QA browser:  works, %s (%s)\n", last.Version, from)
+	case machine.BrowserChecking:
+		fmt.Fprintln(w, "QA browser:  being checked")
+	default:
+		if last.Reason == discovery.BrowserNotInstalled {
+			fmt.Fprintf(w, "QA browser:  not installed; only verifying changes in a browser needs it (%s install)\n", browserCommand(p))
+			return
+		}
+		fmt.Fprintf(w, "QA browser:  not working: %s (%s)\n", browserProblem(last.Reason, last.Message), from)
+		if hint := a.qaBrowser(p).BrowserHint(discovery.BrowserCheck{Reason: last.Reason, Node: last.Node}, browserCommand(p)); hint != "" {
+			fmt.Fprintf(w, "             fix: %s\n", hint)
+		}
+	}
+}
+
+// statusQA tells which projects and codebases have a test account, not the account.
+func (a *App) statusQA(w io.Writer, p config.Profile) {
+	accounts, err := p.LoadQAAccounts()
+	if err != nil {
+		fmt.Fprintf(w, "QA accounts: unreadable: %v\n", err)
+		return
+	}
+	if len(accounts) == 0 {
+		return
+	}
+	names := make([]string, len(accounts))
+	for i, acc := range accounts {
+		names[i] = acc.String()
+	}
+	fmt.Fprintf(w, "QA accounts: %s\n", strings.Join(names, ", "))
+}
+
+// qa manages the test accounts QA sessions sign in with (qa.json). They never leave this machine.
+func (a *App) qa(p config.Profile, args []string) int {
+	if len(args) == 0 {
+		args = []string{"list"}
+	}
+	fs := a.newFlagSet("qa " + args[0])
+	project := fs.String("project", "", "the project's name in poimo")
+	codebase := fs.String("codebase", "", "only for this codebase (default: the whole project); it wins over the project's account")
+	var appURL, user *string
+	switch args[0] {
+	case "set":
+		appURL = fs.String("url", "", "the address of the app to test")
+		user = fs.String("user", "", "the test account's user")
+	case "remove":
+	case "list":
+		if len(args) > 1 {
+			fmt.Fprintln(a.Stderr, "usage: poimo-agent qa list")
+			return exitUsage
+		}
+		return a.qaList(p)
+	default:
+		fmt.Fprintf(a.Stderr, "poimo-agent: unknown qa command %q (set, list or remove)\n", args[0])
+		return exitUsage
+	}
+	if err := fs.Parse(args[1:]); err != nil {
+		return exitUsage
+	}
+	if fs.NArg() > 0 {
+		// Not quoted: it can be a password given the wrong way.
+		fmt.Fprintf(a.Stderr, "poimo-agent qa %s takes only flags; the password is asked for, or read from stdin\n", args[0])
+		return exitUsage
+	}
+	if *project == "" {
+		fmt.Fprintf(a.Stderr, "poimo-agent qa %s needs --project\n", args[0])
+		return exitUsage
+	}
+	account := config.QAAccount{Project: *project, Codebase: *codebase}
+	if args[0] == "remove" {
+		found, err := p.RemoveQAAccount(*project, *codebase)
+		if err != nil {
+			return a.fail(err)
+		}
+		if !found {
+			return a.fail(fmt.Errorf("there is no test account for %s", account))
+		}
+		fmt.Fprintf(a.Stdout, "Forgot the test account of %s.\n", account)
+		return exitOK
+	}
+	account.AppURL, account.Username = *appURL, *user
+	if err := a.askQAAccount(p, &account); err != nil {
+		return a.fail(err)
+	}
+	if err := p.SetQAAccount(account); err != nil {
+		return a.fail(err)
+	}
+	fmt.Fprintf(a.Stdout, "Saved the test account of %s in %s. It stays on this machine.\n", account, p.QAPath())
+	return exitOK
+}
+
+func (a *App) qaList(p config.Profile) int {
+	accounts, err := p.LoadQAAccounts()
+	if err != nil {
+		return a.fail(err)
+	}
+	if len(accounts) == 0 {
+		fmt.Fprintln(a.Stdout, "No test accounts. Add one with `poimo-agent qa set --project <name>`.")
+		return exitOK
+	}
+	for _, acc := range accounts {
+		fmt.Fprintf(a.Stdout, "%s: %s as %s\n", acc, acc.AppURL, acc.Username)
+	}
+	return exitOK
+}
+
+// askQAAccount fills in what the flags left out: the address and the user from the account stored before or, on a
+// terminal, by asking; the password always from a prompt that does not show it or, without a terminal, from stdin.
+func (a *App) askQAAccount(p config.Profile, q *config.QAAccount) error {
+	accounts, err := p.LoadQAAccounts()
+	if err != nil {
+		return err
+	}
+	for _, old := range accounts {
+		if old.Project == q.Project && old.Codebase == q.Codebase {
+			if q.AppURL == "" {
+				q.AppURL = old.AppURL
+			}
+			if q.Username == "" {
+				q.Username = old.Username
+			}
+		}
+	}
+	if a.IsTerminal == nil || !a.IsTerminal() {
+		if q.AppURL == "" || q.Username == "" {
+			return errors.New("without a terminal, qa set needs --url and --user, and the password on stdin")
+		}
+		b, err := io.ReadAll(io.LimitReader(a.Stdin, 64<<10))
+		if err != nil {
+			return errors.New("could not read the password from stdin")
+		}
+		q.Password = strings.TrimSuffix(strings.TrimSuffix(string(b), "\n"), "\r")
+		return nil
+	}
+	in := bufio.NewReader(a.Stdin)
+	for _, ask := range []struct {
+		what string
+		into *string
+	}{{"App address (https://...): ", &q.AppURL}, {"User: ", &q.Username}} {
+		if *ask.into != "" {
+			continue
+		}
+		line, err := a.readLine(in, ask.what)
+		if err != nil {
+			return err
+		}
+		*ask.into = strings.TrimSpace(line)
+	}
+	if a.HideInput == nil {
+		return errors.New("this terminal cannot hide a password: pass it on stdin")
+	}
+	restore, err := a.HideInput()
+	if err != nil {
+		return fmt.Errorf("this terminal cannot hide a password (%v): pass it on stdin", err)
+	}
+	defer restore()
+	q.Password, err = a.readLine(in, "Password (not shown): ")
+	fmt.Fprintln(a.Stdout)
+	return err
+}
+
+// readLine asks for one line. Ctrl-C ends the wait: it cancels the context, not the read.
+func (a *App) readLine(in *bufio.Reader, prompt string) (string, error) {
+	fmt.Fprint(a.Stdout, prompt)
+	type answer struct {
+		line string
+		err  error
+	}
+	got := make(chan answer, 1)
+	go func() {
+		line, err := in.ReadString('\n')
+		got <- answer{line, err}
+	}()
+	select {
+	case <-a.ctx().Done():
+		return "", errors.New("cancelled")
+	case g := <-got:
+		if g.err != nil {
+			return "", errors.New("no answer")
+		}
+		return strings.TrimSuffix(strings.TrimSuffix(g.line, "\n"), "\r"), nil
+	}
+}

@@ -98,6 +98,8 @@ with the reason on stderr. It never prints a token or a pairing code. Every fiel
 | `roots` | The root folders. |
 | `repos` | How many repos matching a codebase the last scan found. |
 | `agents` | Each agent CLI: `name`, `installed`, `version`, `login` (`ok`, `failed` or `unknown`), and `message` or `blocked` when there is something to say. |
+| `browser` | The QA browser: `status` (`ok`, `failed` or `checking`), `reason`, `engine`, `checked_at`, and `message` when there is something to say. See **QA browser and test account**. |
+| `qa_accounts` | The `project` and `codebase` (`null` for the whole project) of each stored test account. Never its address, user or password. |
 | `service` | `name`, `installed`, `running`, the OS's own `detail` and a `warning`; `null` on an OS without one. |
 
 The machine id and token are stored in `~/.config/poimo-agent/credentials.json` (or under `$XDG_CONFIG_HOME`)
@@ -114,7 +116,9 @@ without retrying. To pair again, run `poimo-agent pair --force`.
 | `service status` | What launchd or systemd says about it (exit 0 when running). |
 | `service start\|stop\|restart` (or `start`, `stop`, `restart`) | Starts, stops or restarts the installed service. A stopped service starts again at the next login. |
 | `roots add\|remove <folder>`, `roots list` | Manages the root folders. A running agent picks the change up within a minute. |
-| `status [--json]` | Pairing, last heartbeat, how dispatches arrive, the sessions restored at startup, roots, discovery, repos, the folders the last scan skipped and why, each agent CLI as ready, not installed or not signed in (with the command that fixes it), whether git works for the sessions, bindings, last error and the service, with a `fix:` line where there is one. |
+| `status [--json]` | Pairing, last heartbeat, how dispatches arrive, the sessions restored at startup, roots, discovery, repos, the folders the last scan skipped and why, each agent CLI as ready, not installed or not signed in (with the command that fixes it), whether git works for the sessions, the QA browser, which projects have a test account, bindings, last error and the service, with a `fix:` line where there is one. |
+| `browser install\|check\|apparmor` | Installs the QA browser, opens a page in it (exit 0 when it works, 1 with the reason and the fix), or prints an AppArmor profile for it. |
+| `qa set --project NAME [--codebase NAME] [--url URL] [--user USER]`, `qa list`, `qa remove --project NAME [--codebase NAME]` | Manages the test accounts. The password is asked for or read from stdin. |
 | `run` | Runs in the foreground: what the service runs. |
 | `update [--version vX.Y.Z]` | Installs the latest release (or that one) over this binary. A running service keeps the old version until `restart`. |
 | `version` | Prints the version. |
@@ -722,6 +726,11 @@ scan, remote matching), `bindings` (local overrides and the root-folder check), 
 `dispatch` (capacity and acks), `session` (worktrees, the Claude Code and Codex adapters, prompts, token renewal), `agent` (`run`: heartbeat, inventory, bindings sync, connection, single-instance
 lock), `service` (launchd and systemd), `browser`, `version`.
 
+The QA browser's tests use stand-ins for node and the browser. CI's `browser` job runs `browser install` and
+`browser check` for real; locally, run them with `POIMO_AGENT_CONFIG_DIR` set to a scratch folder. To change the pinned
+version, change `PlaywrightMCPVersion` and, in `internal/discovery/qabrowser`, `package.json`, then run
+`npm install --package-lock-only` there.
+
 The tests run the device flow and the heartbeat against fake collie servers, and render the launchd plist and the
 systemd unit (checked with `plutil -lint` on macOS and `systemd-analyze verify` on Linux when available).
 
@@ -1080,6 +1089,55 @@ machine of the same owner signed in to the same account.
   restart, and so is a usage limit when the agent's account changed. A state cached by an older poimo-agent, which
   tracked no account, is taken as the current account's.
 
+### QA browser and test account
+
+Sessions that verify a change in the running app need a browser and an account to sign in with. This version installs
+and checks the browser and stores the account; it does not run those sessions yet.
+
+```sh
+poimo-agent browser install
+poimo-agent qa set --project shop
+```
+
+**The browser** is not your Chrome: `browser install` downloads a pinned Playwright MCP server (`@playwright/mcp`
+0.0.88, checked against the hashes in poimo-agent) and only its Chromium headless shell, about 300 MB, into
+`<profile dir>/browser`. It needs Node.js 20 or newer with npm. Nothing is downloaded unless you run it, and an install
+that fails leaves the browser that was there. After an update of poimo-agent that changes the pinned version, the
+browser is `not_installed` until you run it again. To remove it, delete that folder.
+
+poimo-agent starts that browser, opens a page and takes a screenshot (20-second limit): at start, when a QA use appears,
+every 30 minutes while it works and every 3 minutes while it does not, apart from the heartbeat. With nothing installed
+it starts nothing. A last good check older than 45 minutes counts as `checking`. It looks for node every time, in its
+`PATH` and then where nvm, fnm, Volta, mise, asdf and Homebrew keep it, so a removed nvm version does not break it.
+`status` shows the running agent's last check; `browser check` makes one from your terminal. When it fails, the reason is:
+
+| Reason | What it is |
+| --- | --- |
+| `not_installed` | Run `poimo-agent browser install`. |
+| `node_missing`, `node_too_old` | Install Node.js 20 or newer. |
+| `system_libraries_missing` | Linux lacks libraries the browser needs. `browser check` prints Playwright's command that installs them (with sudo). |
+| `sandbox_blocked` | The system keeps the browser from making its sandbox, as Ubuntu 23.10 and later do for programs without an AppArmor profile. poimo-agent never turns the sandbox off; see below. |
+| `launch_failed`, `timeout` | The browser does not start, or did not open a page in time. |
+
+For `sandbox_blocked`, `browser apparmor` prints a profile like the one Ubuntu ships for Chrome, which lets only this
+browser make its sandbox:
+
+```sh
+poimo-agent browser apparmor | sudo tee /etc/apparmor.d/poimo-agent-browser >/dev/null
+sudo apparmor_parser -r /etc/apparmor.d/poimo-agent-browser
+```
+
+**The test account** is one per project, or per codebase with `--codebase`, which wins over the project's. Use an account
+made only for tests: its user can show in screenshots. `qa set` asks for the app's address, the user and the password,
+which it does not show; from a script, pass the first two as flags and the password on stdin, never as an argument:
+
+```sh
+printf %s "$PASSWORD" | poimo-agent qa set --project shop --codebase web --url https://staging.example.com --user qa@example.com
+```
+
+It is stored in `<profile dir>/qa.json` (0600), apart from `config.json`. poimo-agent sends none of it to the server,
+and neither `status` nor the log shows it; `qa list` shows the address and the user, not the password.
+
 ## Stream a session without pairing: `ship`
 
 A webhook agent (a gateway such as openclaw) that runs Claude Code or Codex for a poimo task can show that session
@@ -1126,7 +1184,7 @@ poimo-agent talks to collie over HTTPS:
   `POST /oauth/token` with `grant_type=urn:ietf:params:oauth:grant-type:device_code` until collie answers
   `{machine_id, machine_token}`. It waits `interval` seconds between polls and 5 more after every `slow_down`.
 - `POST /machine/v1/heartbeat` with `Authorization: Bearer <machine_token>` and
-  `{version, os, max_concurrency, agents, supported_agents, agent_purposes, running, busy_sessions, agent_auth, agent_limits, roots_count, self_update: {supported, reason}, capabilities: {dispatch_agent}, allowed_agents, permission_modes, agent_usage, agent_accounts}` every 30 seconds (backing off up to 5 minutes on
+  `{version, os, max_concurrency, agents, supported_agents, agent_purposes, running, busy_sessions, agent_auth, agent_limits, roots_count, self_update: {supported, reason}, capabilities: {dispatch_agent}, allowed_agents, permission_modes, agent_usage, agent_accounts, browser}` every 30 seconds (backing off up to 5 minutes on
   errors). `supported_agents` (always sent, `["claude","codex","grok","agy"]`) lists the agents this version can run: one in it
   and not in `agents` is not installed here. `agent_purposes` (always sent, `{"agy": ["code", "research", "reviewer"], "grok": ["code", "research", "reviewer"]}`)
   lists the purposes of each agent this version does not run for all of them, by the same rule that declines an offer. `busy_sessions` (`[{session_id, since}]`, always sent, `[]` for none) lists the running sessions whose agent
@@ -1148,6 +1206,9 @@ poimo-agent talks to collie over HTTPS:
   `agent_usage` (`[{agent, state: "plan"|"near_limit"|"on_credit", billing: "subscription"|"api", windows: [{name,
   used_percent, resets_at}], until, source: "session"|"probe"|"peer", at}]`, always sent, `[]` when nothing is known)
   is each agent's usage state (see **Agent usage and billing**).
+  `browser` (`{status: "ok"|"failed"|"checking", reason, engine: "playwright", checked_at}`, always sent) is the QA
+  browser as last checked (see **QA browser and test account**): `reason` is null unless it failed, `checked_at`
+  (ISO 8601 UTC) null before the first check. It carries no free text, path, app address or account.
   `agent_accounts` (`[{agent, account_key, extra_usage_enabled, billing_type}]`, the last two left out when unknown) is
   the account key of each agent signed in to an account (see **Machines on the same account**). It is sent once
   collie gave an `account_key_salt`, `[]` when no agent has a key; it is left out before that.

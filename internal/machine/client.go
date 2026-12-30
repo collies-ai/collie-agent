@@ -66,6 +66,26 @@ type Heartbeat struct {
 	// account_key_salt: collie shares limits and usage across the owner's machines on the same account. nil (no salt
 	// yet, an older collie) leaves the field out, which keeps collie's stored keys; [] says no agent has one.
 	AgentAccounts []AgentAccount `json:"agent_accounts,omitzero"`
+	// Browser is whether the browser of this machine's QA sessions works. A heartbeat without it clears what collie
+	// stored. It carries no free text, path, app address or account.
+	Browser *BrowserStatus `json:"browser,omitempty"`
+}
+
+// Statuses of BrowserStatus.
+const (
+	BrowserOK       = "ok"
+	BrowserFailed   = "failed"
+	BrowserChecking = "checking"
+)
+
+// BrowserStatus is the QA browser as last checked: Status ok, failed or checking (no check yet, or the last good one is
+// too old to count); Reason why it failed, one of discovery's Browser reasons, and null otherwise; Engine playwright or
+// chrome; CheckedAt when it was last checked (ISO 8601 UTC, null before the first check), for display only.
+type BrowserStatus struct {
+	Status    string     `json:"status"`
+	Reason    *string    `json:"reason"`
+	Engine    string     `json:"engine"`
+	CheckedAt *time.Time `json:"checked_at"`
 }
 
 // AgentAccount is an agent's account key (32 lowercase hex characters, never a raw id or email) and, for Claude, its

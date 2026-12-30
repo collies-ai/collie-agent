@@ -369,7 +369,7 @@ func (h *harness) statusJSON(t *testing.T) map[string]any {
 	if err := json.Unmarshal(h.out.Bytes(), &got); err != nil {
 		t.Fatalf("%v:\n%s", err, h.out)
 	}
-	fields := []string{"version", "paired", "server", "machine", "running", "revoked", "last_heartbeat", "roots", "repos", "agents", "service"}
+	fields := []string{"version", "paired", "server", "machine", "running", "revoked", "last_heartbeat", "roots", "repos", "agents", "browser", "qa_accounts", "service"}
 	for _, k := range fields {
 		if _, ok := got[k]; !ok {
 			t.Errorf("no %q:\n%s", k, h.out)
