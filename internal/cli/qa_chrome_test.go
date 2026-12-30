@@ -57,7 +57,7 @@ type chromeCollie struct {
 	acks       map[string]string
 	heartbeats []string
 	finished   map[string]string // the body, by session
-	onAck      func() // runs while an offer is being acked
+	onAck      func()            // runs while an offer is being acked
 }
 
 func newChromeCollie(t *testing.T) *chromeCollie {
