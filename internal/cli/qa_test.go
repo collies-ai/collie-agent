@@ -171,6 +171,13 @@ func (c *recordingCollie) count(call string) int {
 	return c.seen[call]
 }
 
+// sent is every request so far: one can still be arriving when the agent has stopped.
+func (c *recordingCollie) sent() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.bytes.String()
+}
+
 func newRecordingCollie(t *testing.T, repo string) *recordingCollie {
 	c := &recordingCollie{seen: map[string]int{}}
 	c.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -276,12 +283,12 @@ func TestTheTestAccountNeverLeavesTheMachine(t *testing.T) {
 	if !ok {
 		t.Fatalf("not every request arrived: %v\n%s", srv.seen, h.err)
 	}
-	h.wantNoAccount(t, "a request", srv.bytes.String())
+	h.wantNoAccount(t, "a request", srv.sent())
 	h.wantNoAccount(t, "the log", h.err.String()+h.out.String())
 	state, _ := os.ReadFile(p.StatePath())
 	h.wantNoAccount(t, "the state file", string(state))
 	// The heartbeat has the browser's reason, and neither what the check said nor the app's address.
-	sent := srv.bytes.String()
+	sent := srv.sent()
 	if !strings.Contains(sent, `"browser":{"status":"failed","reason":"launch_failed","engine":"playwright"`) {
 		t.Error("no heartbeat with the browser's failure")
 	}

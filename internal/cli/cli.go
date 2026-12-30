@@ -57,6 +57,7 @@ Usage:
   poimo-agent clones [list] | clones on [owner ...] | clones off
   poimo-agent status [--json]
   poimo-agent browser install|check|apparmor
+  poimo-agent browser chrome on|off|status
   poimo-agent qa set --project NAME [--codebase NAME] [--url URL] [--user USER]
   poimo-agent qa list | qa remove --project NAME [--codebase NAME]
   poimo-agent run
@@ -592,6 +593,13 @@ func (a *App) run(p config.Profile, args []string) int {
 	r.CheckBrowser = func(ctx context.Context, limit time.Duration) discovery.BrowserCheck {
 		return a.checkBrowser(ctx, p, limit)
 	}
+	r.OwnChrome = p.OwnChrome
+	chromeLock, err := config.ChromeLockPath()
+	if err != nil {
+		logger.Print(err)
+		return exitError
+	}
+	r.HoldChrome = func() (func(), error) { return discovery.HoldChrome(chromeLock) }
 	if exe != "" {
 		r.Updater = a.updater(exe)
 	} else {
@@ -609,7 +617,7 @@ func (a *App) run(p config.Profile, args []string) int {
 		}
 		r.Sessions = &session.Manager{API: sapi, Dir: filepath.Join(p.Dir, "sessions"), Log: logger, MaxConcurrency: max, Setup: settings.SessionSetup, RepoSetup: settings.RepoSetup, PhoneNotifications: settings.PhoneNotifications,
 			RemoteControl: settings.RemoteControl, Secrets: []string{creds.MachineToken},
-			QA: &session.QA{Browser: a.qaBrowser(p), Accounts: p.LoadQAAccounts, Program: exe, Server: creds.Server}}
+			QA: &session.QA{Browser: a.qaBrowser(p), Accounts: p.LoadQAAccounts, Program: exe, Server: creds.Server, OwnChrome: p.OwnChrome}}
 	}
 	logger.Printf("poimo-agent %s running as machine #%s with %s (profile %q, %d root folders, discovery %v)", version.Version, creds.MachineID, creds.Server, p.Name, len(settings.RootFolders), settings.DiscoverFrom())
 	if err := r.Loop(a.ctx()); err != nil {

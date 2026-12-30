@@ -210,9 +210,9 @@ func (q QAUploadServer) Serve(ctx context.Context, in io.Reader, out io.Writer) 
 			case m.Method == "tools/list":
 				answer["result"] = map[string]any{"tools": []any{map[string]any{
 					"name":        qaUploadTool,
-					"description": "Send a screenshot you took with browser_take_screenshot to poimo. Get upload_url from create_upload_url first; the answer has the attachment_id for image_ids.",
+					"description": "Send a screenshot you took with the browser to poimo. Get upload_url from create_upload_url first; the answer has the attachment_id for image_ids.",
 					"inputSchema": map[string]any{"type": "object", "required": []string{"filename", "upload_url"}, "properties": map[string]any{
-						"filename":   map[string]any{"type": "string", "description": "The screenshot's file name, e.g. result.png"},
+						"filename":   map[string]any{"type": "string", "description": "The screenshot's file name, e.g. result.png, or the path the browser saved it to"},
 						"upload_url": map[string]any{"type": "string", "description": "The upload_url create_upload_url returned"},
 					}},
 				}}}
@@ -286,8 +286,11 @@ func (q QAUploadServer) upload(ctx context.Context, name, to string) (string, er
 	return string(said), nil
 }
 
-// screenshot reads an image right in Dir. name is a file name, or a path to one there; a link is refused, wherever it
-// goes.
+// chromeShots is the folder Claude in Chrome makes in the session's (its TMPDIR) for the screenshots it saves.
+var chromeShots = regexp.MustCompile(`^claude-chrome-screenshots-[A-Za-z0-9_-]+$`)
+
+// screenshot reads an image right in Dir, or in Chrome's own folder there. name is a file name, or a path to one; a link
+// is refused, wherever it goes, and so is a folder that is one.
 func (q QAUploadServer) screenshot(name string) (image []byte, kind string, err error) {
 	refused := errors.New("only a screenshot this session took can be sent, by its file name")
 	if filepath.IsAbs(name) {
@@ -296,14 +299,31 @@ func (q QAUploadServer) screenshot(name string) (image []byte, kind string, err 
 		}
 	}
 	name = filepath.Clean(name)
-	if name == "." || name == ".." || name != filepath.Base(name) {
+	folder, name := filepath.Split(name)
+	folder = strings.TrimSuffix(folder, string(filepath.Separator))
+	if name == "." || name == ".." || (folder != "" && !chromeShots.MatchString(folder)) {
 		return nil, "", refused
 	}
 	root, err := os.OpenRoot(q.Dir)
 	if err != nil {
 		return nil, "", errors.New("the screenshots folder cannot be read")
 	}
-	defer root.Close()
+	defer func() { root.Close() }()
+	if folder != "" {
+		seen, err := root.Lstat(folder)
+		if err != nil || !seen.IsDir() {
+			return nil, "", refused
+		}
+		sub, err := root.OpenRoot(folder)
+		if err != nil {
+			return nil, "", refused
+		}
+		root.Close()
+		root = sub
+		if opened, err := root.Stat("."); err != nil || !os.SameFile(seen, opened) {
+			return nil, "", refused // swapped in between
+		}
+	}
 	seen, err := root.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, "", fmt.Errorf("there is no screenshot named %s", name)
