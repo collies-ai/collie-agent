@@ -131,7 +131,7 @@ func (b Browser) Check(ctx context.Context, limit time.Duration) BrowserCheck {
 	inner := limit - limit/10
 	cmd := exec.CommandContext(ctx, node, "-", filepath.Join(b.Root(), "node_modules"), b.Executable(), strconv.FormatInt(inner.Milliseconds(), 10))
 	cmd.Dir = tmp
-	cmd.Env = append(browserEnv(os.Environ()), "TMPDIR="+tmp)
+	cmd.Env = append(BrowserEnv(os.Environ()), "TMPDIR="+tmp)
 	cmd.Stdin = bytes.NewReader(browserProbe)
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
@@ -161,8 +161,8 @@ func (b Browser) Check(ctx context.Context, limit time.Duration) BrowserCheck {
 	return c
 }
 
-// browserEnv is base without what would change the browser Playwright starts or the node that runs it.
-func browserEnv(base []string) []string {
+// BrowserEnv is base without what would change the browser Playwright starts or the node that runs it.
+func BrowserEnv(base []string) []string {
 	return slices.DeleteFunc(slices.Clone(base), func(kv string) bool {
 		return strings.HasPrefix(kv, "NODE_OPTIONS=") ||
 			(strings.HasPrefix(kv, "PLAYWRIGHT_") && !strings.HasPrefix(kv, "PLAYWRIGHT_DOWNLOAD_HOST="))

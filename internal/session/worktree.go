@@ -341,8 +341,8 @@ func addWorktreeAt(ctx context.Context, repo, sessionDir, wt, branch, base, comm
 	return err
 }
 
-// removeWorktree stops the processes still running in the session's worktree (stopProcessesIn), removes the worktree
-// and its local branch (whatever the agent pushed stays on the remote), then the session's directory. It returns how
+// removeWorktree stops the processes still running in the session's worktree or scratch dir (stopProcessesIn), removes
+// the worktree and its local branch (whatever the agent pushed stays on the remote), then the session's directory. It returns how
 // many processes it stopped, keeps going on errors and returns the first one.
 func removeWorktree(ctx context.Context, sessionDir string) (int, error) {
 	var first error
@@ -351,6 +351,10 @@ func removeWorktree(ctx context.Context, sessionDir string) (int, error) {
 		if err != nil && first == nil {
 			first = err
 		}
+	}
+	// A session without a repo works in the session dir: a QA session's browser can outlive it there.
+	if scratch := ScratchPath(sessionDir); isDir(scratch) {
+		stopped = stopProcessesIn(ctx, scratch)
 	}
 	b, err := os.ReadFile(filepath.Join(sessionDir, metaFile))
 	if err == nil {

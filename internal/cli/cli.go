@@ -165,6 +165,8 @@ func (a *App) Run(args []string) int {
 	case "ship":
 		// No profile: ship needs no pairing, settings nor the profile's lock.
 		return a.ship(cmdArgs)
+	case session.QAMCPCommand:
+		return a.qaMCP(cmdArgs)
 	}
 	profile, err := config.Resolve(profileName)
 	if err != nil {
@@ -608,7 +610,9 @@ func (a *App) run(p config.Profile, args []string) int {
 	}
 	r.CheckLogin = discovery.CheckLogin
 	r.ProbeUsage = session.ProbeClaudeUsage
-	r.CheckBrowser = func(ctx context.Context) discovery.BrowserCheck { return a.checkBrowser(ctx, p) }
+	r.CheckBrowser = func(ctx context.Context, limit time.Duration) discovery.BrowserCheck {
+		return a.checkBrowser(ctx, p, limit)
+	}
 	if exe != "" {
 		r.Updater = a.updater(exe)
 	} else {
@@ -625,7 +629,8 @@ func (a *App) run(p config.Profile, args []string) int {
 			max = agent.DefaultMaxConcurrency
 		}
 		r.Sessions = &session.Manager{API: sapi, Dir: filepath.Join(p.Dir, "sessions"), Log: logger, MaxConcurrency: max, Setup: settings.SessionSetup, RepoSetup: settings.RepoSetup, PhoneNotifications: settings.PhoneNotifications,
-			RemoteControl: settings.RemoteControl, Secrets: []string{creds.MachineToken}}
+			RemoteControl: settings.RemoteControl, Secrets: []string{creds.MachineToken},
+			QA: &session.QA{Browser: a.qaBrowser(p), Accounts: p.LoadQAAccounts, Program: exe, Server: creds.Server}}
 	}
 	logger.Printf("poimo-agent %s running as machine #%s with %s (profile %q, %d root folders, discovery %v)", version.Version, creds.MachineID, creds.Server, p.Name, len(settings.RootFolders), settings.DiscoverFrom())
 	if err := r.Loop(a.ctx()); err != nil {
@@ -809,6 +814,8 @@ func (a *App) status(p config.Profile, args []string) int {
 			}
 			if b.Folder != "" {
 				line += " in " + b.Folder
+			} else if b.Purpose == bindings.QAPurpose {
+				line += " (no folder: poimo's tools and the QA browser)"
 			} else if bindings.RepolessPurpose(b.Purpose) {
 				line += " (no folder: MCP only)"
 			}

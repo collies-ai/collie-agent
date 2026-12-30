@@ -89,13 +89,13 @@ func TestClaudeRemoteControlFollowsTheSetting(t *testing.T) {
 // collie goal #189: Claude Code skips an MCP server whose name its needs-auth cache marks, a cache keyed only by name
 // and shared with the person's own sessions, where "collie" is the name collie's setup snippet gives their server. So
 // poimo-agent's server has its own name, and the same one everywhere: the MCP config, the allowed tools of every
-// headless session, Codex's -c settings. The prompts (copied word for word from collie) never name it.
+// headless session, Codex's -c settings. A QA session has two servers more (qa_test.go). The prompts (copied word for word from collie) never name it.
 func TestMCPServerNameInSync(t *testing.T) {
 	if MCPServerName == "poimo" || MCPServerName == "collie" || MCPServerName != "poimo_agent" {
 		t.Fatalf("MCPServerName = %q, want poimo_agent (never poimo or collie, the names of the person's own server)", MCPServerName)
 	}
 	sid := "f0c15113-e42f-4e40-bd4f-396fa5f3124e"
-	for _, purpose := range []string{"code", "research", "qa-browser", "reviewer", "coordinator", "loop"} {
+	for _, purpose := range []string{"code", "research", "reviewer", "coordinator", "loop"} {
 		for _, workspace := range []string{"", "codebase"} {
 			dir := t.TempDir()
 			c, err := Claude{}.Command(Launch{Prompt: "p", MCPURL: "https://x/mcp", PermissionMode: "auto", Purpose: purpose,
@@ -240,7 +240,7 @@ func TestOnlyACodeSessionMayMergeAPullRequest(t *testing.T) {
 	for _, purpose := range []string{"code", "research", "qa-browser", "reviewer", "coordinator", "loop"} {
 		dir := t.TempDir()
 		_, err := Claude{}.Command(Launch{Prompt: "p", MCPURL: "https://x/mcp", PermissionMode: "auto", Purpose: purpose,
-			TokenEnv: TokenEnv, SessionDir: dir, Name: "n", AgentSession: "f0c15113-e42f-4e40-bd4f-396fa5f3124e"})
+			TokenEnv: TokenEnv, SessionDir: dir, Name: "n", AgentSession: "f0c15113-e42f-4e40-bd4f-396fa5f3124e", QA: qaLaunchFor(purpose)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -262,4 +262,12 @@ func TestOnlyACodeSessionMayMergeAPullRequest(t *testing.T) {
 			t.Errorf("code: the idle hooks are gone: %s", b)
 		}
 	}
+}
+
+// qaLaunchFor is what a QA session's launch needs, nil for any other purpose.
+func qaLaunchFor(purpose string) *QALaunch {
+	if purpose != "qa-browser" {
+		return nil
+	}
+	return &QALaunch{Program: "poimo-agent", Node: "node", MCPServer: "cli.js", Executable: "chrome", Shots: "/work"}
 }

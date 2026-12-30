@@ -321,3 +321,18 @@ func TestStatusSaysTheBrowserIsBeingChecked(t *testing.T) {
 		t.Errorf("status:\n%s", h.out)
 	}
 }
+
+// The servers a QA session starts are this same program: the upload tool answers over stdio, and neither says anything
+// useful to a person who runs it by hand.
+func TestQAMCPCommand(t *testing.T) {
+	h := newHarness(t, "linux")
+	h.app.Stdin = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n")
+	if code := h.run("qa-mcp", "upload", "--dir", t.TempDir(), "--origin", "https://poimo.test"); code != exitOK || !strings.Contains(h.out.String(), `"name":"upload_screenshot"`) {
+		t.Errorf("upload = %d: %s%s", code, h.out, h.err)
+	}
+	for _, args := range [][]string{{}, {"upload"}, {"other", "--dir", "/x"}, {"browser", "--dir", "/x", "extra"}} {
+		if code := h.run(append([]string{"qa-mcp"}, args...)...); code != exitUsage {
+			t.Errorf("qa-mcp %q = %d", args, code)
+		}
+	}
+}

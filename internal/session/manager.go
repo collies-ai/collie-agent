@@ -146,6 +146,8 @@ type Manager struct {
 	// CoordinatorSessions is the allow-list of the coordinator agent sessions that may be resumed (default:
 	// CoordinatorSessionsFile next to Dir, in the profile's config dir).
 	CoordinatorSessions *CoordinatorSessions
+	// QA is what QA sessions run with. Nil: their offers are declined.
+	QA *QA
 
 	mu       sync.Mutex
 	running  map[int64]bool        // session id → whether it counts against MaxConcurrency
@@ -155,6 +157,7 @@ type Manager struct {
 	busy     map[int64]time.Time   // running sessions kept alive by a background command, since when
 	// agentSessions are the agent session ids running coordinator sessions hold, so two never run one at once.
 	agentSessions map[string]bool
+	qaSecrets     map[int64][]string    // running QA sessions' test account
 	blocks        map[string]agentBlock // agents this machine must not run for now (block)
 	onRevoked     func(error)
 	onAuth        func(agent, message string)
@@ -471,12 +474,17 @@ func (m *Manager) adapter(agent string) (Adapter, string, error) {
 // CanRun says whether this machine can run the agent for a purpose in a permission mode: an adapter exists and takes
 // them, its CLI is installed, and no session found a reason not to run it (block).
 func (m *Manager) CanRun(agent, purpose, permissionMode string) error {
-	a, _, err := m.adapter(agent)
+	a, path, err := m.adapter(agent)
 	if err != nil {
 		return err
 	}
 	if l, ok := a.(purposeLimiter); ok {
 		if err := l.RunsPurpose(purpose, permissionMode); err != nil {
+			return err
+		}
+	}
+	if purpose == bindings.QAPurpose {
+		if err := m.canRunQA(agent, path); err != nil {
 			return err
 		}
 	}
@@ -633,6 +641,8 @@ func (m *Manager) Resume(ctx context.Context, adopt Adopter, note ResumeNote) {
 			reason = "coordinator sessions are not resumed; collie runs the coordinator again"
 		case rec.Dispatch != nil && rec.Dispatch.Purpose == bindings.LoopPurpose:
 			reason = "loop sessions are not resumed; the loop runs again on its next trigger"
+		case rec.Dispatch != nil && rec.Dispatch.Purpose == bindings.QAPurpose:
+			reason = qaInterrupted
 		case !rec.resumable():
 			reason = "the agent had not started yet"
 		}
@@ -812,6 +822,7 @@ func (m *Manager) launch(id int64, done func(), f func()) {
 			delete(m.busy, id)
 			delete(m.stopping, id)
 			delete(m.stops, id)
+			delete(m.qaSecrets, id)
 			m.mu.Unlock()
 			if done != nil {
 				done()
@@ -971,6 +982,7 @@ func (m *Manager) run(ctx context.Context, s dispatch.Session, a Adapter, binary
 				reason = fmt.Sprintf("the %s review ended without a verdict: %v", s.Agent, noReview)
 			}
 		}
+		reason = m.redactQA(s, reason, failure)
 		usage = m.billUsage(s, a, dir, obs, usage, failure == nil, creditAtStart)
 		emit("finished", func(c context.Context) error {
 			return m.API.SessionFinished(c, s.ID, s.Agent, exitCode, usage, review, reason, failure)
@@ -1069,6 +1081,7 @@ func (m *Manager) defaultCommit(ctx context.Context, s dispatch.Session) string 
 func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, binary, dir, worktree string, resume *worktreeMeta, emit func(string, func(context.Context) error), co *coordinatorLaunch, again *refusalResume) (int, Observed, ending, error) {
 	fail := func(err error) (int, Observed, ending, error) { return -1, Observed{}, ending{}, notStarted{err} }
 	var agentSession, prompt, note string
+	var qa *QALaunch
 	setupCommit := ""    // where the worktree was created, for the repo's own setup (repoSetup)
 	prCheckout := false  // the worktree is an unvetted PR head: the agent starts without the repo's own configuration
 	agentResume := false // a new collie session that resumes an earlier agent session (a coordinator's)
@@ -1179,6 +1192,13 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 			}
 			note = strings.TrimSpace(note)
 		}
+		if s.Dispatch.Purpose == bindings.QAPurpose {
+			var err error
+			if qa, err = m.prepareQA(ctx, s, dir, worktree); err != nil {
+				return -1, Observed{}, ending{reason: err.Error()}, notStarted{err}
+			}
+			note = qa.note()
+		}
 		prompt = promptWithNote(s.Dispatch.Purpose, s.Dispatch.LoopWorkspace, payload, note)
 		githubLogin = m.githubLogin(ctx, s, worktree)
 	} else {
@@ -1214,7 +1234,7 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		Name: name, Worktree: worktree, Prompt: prompt, MCPURL: mcpURL(s),
 		PermissionMode: s.Binding.PermissionMode, Purpose: s.Dispatch.Purpose, LoopWorkspace: s.Dispatch.LoopWorkspace, Binary: binary, TokenEnv: TokenEnv, SessionDir: dir,
 		PhoneNotifications: m.PhoneNotifications, RemoteControl: m.RemoteControl, AgentSession: agentSession, Resume: resume != nil || agentResume,
-		PRCheckout: prCheckout, Repo: s.Binding.Folder,
+		PRCheckout: prCheckout, Repo: s.Binding.Folder, QA: qa,
 	}
 	spec, err := a.Command(launch)
 	if err != nil {
@@ -1460,6 +1480,10 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		}
 		_, _ = io.Copy(io.Discard, errs)
 	}()
+	logged := func(text string) string { return text }
+	if qa != nil {
+		logged = m.redactor(s).String
+	}
 	go func() {
 		defer close(scanned)
 		defer func() { <-errsRead }()
@@ -1476,7 +1500,7 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 			text := stripEscapes(raw)
 			printed.Lock()
 			if strings.TrimSpace(text) != "" {
-				fmt.Fprintln(logFile, text)
+				fmt.Fprintln(logFile, logged(text))
 			}
 			hadURL, hadThread, hadMCP, hadInit := obs.URL != "", obs.Thread != "", obs.MCPUnavailable != "", obs.Initialized
 			hadWork := obs.Working
@@ -1617,6 +1641,9 @@ loop:
 			stop()
 			waitErr = errors.New("stopped")
 			shutdown = true
+			if qa != nil {
+				ended = qaInterrupted
+			}
 			break loop
 		case err := <-tokenDead:
 			m.logf("session %d: stopping the agent, its token is no longer valid: %v", s.ID, err)
@@ -1898,7 +1925,7 @@ func (m *Manager) shipTranscript(s dispatch.Session, a Adapter, dir string, resu
 	var lastSession, lastPath string
 	sh := &transcript.Shipper{
 		SessionID: s.ID, Dir: m.outboxDir(s.ID), API: poster, NewAdapter: src.TranscriptAdapter, Logf: m.logf,
-		Redactor: transcript.NewRedactor(append([]string{s.Accepted.SessionToken}, m.Secrets...)...),
+		Redactor: m.redactor(s),
 		From:     from, Relocate: relocate,
 		// The agent's session id is read from the record each time: an agent that names its own (codex) tells it later.
 		// It is looked up again only when the record names another agent session (Relocate calls it on every read).
@@ -2453,7 +2480,7 @@ func (m *Manager) setup(ctx context.Context, s dispatch.Session, worktree string
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 	cmd.Dir = worktree
-	cmd.Env = append(os.Environ(), sessionEnv(s)...)
+	cmd.Env = append(inheritedEnv(s), sessionEnv(s)...)
 	out, err := cmd.CombinedOutput()
 	m.logf("session %d: session_setup (%s): %s", s.ID, s.Dispatch.Purpose, strings.TrimSpace(string(out)))
 	if err != nil {
@@ -2485,7 +2512,7 @@ func (m *Manager) githubLogin(ctx context.Context, s dispatch.Session, worktree 
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "gh", githubLoginQuery...)
 		cmd.Dir = worktree
-		cmd.Env = append(os.Environ(), sessionEnv(s)...)
+		cmd.Env = append(inheritedEnv(s), sessionEnv(s)...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		// A timeout kills gh and whatever it ran, and a leftover that still holds its output open does not hold the answer.
 		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
@@ -2676,8 +2703,8 @@ func (m *Manager) report(ctx context.Context, sessionID int64, event string, sen
 	}
 }
 
-// repoless reports whether the session works without a repo: a coordinator or repoless loop session, which only uses
-// collie's MCP. A loop that targets a codebase runs in a worktree, like a build.
+// repoless reports whether the session works without a repo: a coordinator, QA or repoless loop session. A loop that
+// targets a codebase runs in a worktree, like a build.
 func repoless(s dispatch.Session) bool {
 	return bindings.RepolessDispatch(s.Dispatch.Purpose, s.Dispatch.LoopWorkspace)
 }
