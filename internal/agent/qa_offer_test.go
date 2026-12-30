@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -77,5 +79,55 @@ func TestSwitchingToChromeChecksItAgain(t *testing.T) {
 	}
 	if st := r.browserStatus(); st.Status != machine.BrowserFailed || st.Engine != "chrome" || *st.Reason != "chrome_unavailable" {
 		t.Errorf("checked: %+v", st)
+	}
+}
+
+// With the owner's Chrome, an offer is accepted only while Claude Code says the one browser connected is on this
+// machine.
+func TestAnOfferIsDeclinedUnlessTheOneChromeIsHere(t *testing.T) {
+	const here, elsewhere = `{\"isLocal\":true}`, `{\"isLocal\":false}`
+	answers := func(result string) string {
+		return "read -r l; echo '{\"id\":1,\"result\":{}}'; read -r l; read -r l\ncat <<'EOT'\n{\"id\":2,\"result\":" + result + "}\nEOT\nexec sleep 60\n"
+	}
+	list := func(browsers string) string {
+		return answers(`{"content":[{"type":"text","text":"[` + browsers + `]"}]}`)
+	}
+	look := discovery.LookPath
+	t.Cleanup(func() { discovery.LookPath = look })
+	for name, c := range map[string]struct {
+		claude   string
+		accepted bool
+	}{
+		"one here":            {list(here), true},
+		"on another computer": {list(elsewhere), false},
+		"more than one":       {list(here + "," + elsewhere), false},
+		"not connected":       {answers(`{"content":[{"type":"text","text":"not connected"}],"_meta":{"com.anthropic/chrome-not-connected":true}}`), false},
+		"timeout":             {"exec sleep 60\n", false},
+		"no such flag":        {"echo \"error: unknown option\" >&2; exit 1\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			claude := filepath.Join(t.TempDir(), "claude")
+			if err := os.WriteFile(claude, []byte("#!/bin/sh\n"+c.claude), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			discovery.LookPath = func(string) (string, error) { return claude, nil }
+			r := &Runner{Profile: testProfile(t, ""), state: &config.State{}, beat: make(chan struct{}, 1), OwnChrome: func() bool { return true },
+				CheckBrowser: func(ctx context.Context, limit time.Duration) discovery.BrowserCheck {
+					if name == "timeout" {
+						limit = time.Second
+					}
+					return discovery.CheckChrome(ctx, limit)
+				}}
+			r.dispatcher = &dispatch.Dispatcher{API: &flakyRemote{}, Sessions: &recSessions{}, MaxConcurrency: 5, BrowserReady: r.browserReady, OneQA: r.OwnChrome}
+			r.dispatcher.SetBindings([]bindings.Binding{{Binding: machine.Binding{RunnerID: 1, Purpose: "qa-browser", MaxConcurrency: 1, Agents: map[string]string{"qa-browser": "claude"}}}}, bindings.Allowed{})
+			_ = r.dispatcher.Handle(context.Background(), machine.Dispatch{DispatchID: 1, SessionID: 1, RunnerID: 1, Kind: "verify", Purpose: "qa-browser"})
+			if got := len(r.dispatcher.Running()) == 1; got != c.accepted {
+				t.Errorf("accepted %v, want %v", got, c.accepted)
+			}
+			st := r.browserStatus()
+			if st.Engine != "chrome" || (st.Status == machine.BrowserOK) != c.accepted || (!c.accepted && (st.Reason == nil || *st.Reason != "chrome_unavailable")) {
+				t.Errorf("status %+v", st)
+			}
+		})
 	}
 }
