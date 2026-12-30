@@ -182,18 +182,19 @@ func TestTheRepoSetupIsReadBeforeSessionSetupMovesTheBranch(t *testing.T) {
 	}
 }
 
-// The file's purposes only narrow it: code alone when it names none, and none at all for an empty list.
+// The file's purposes only narrow it: code alone when it names none, and none at all for an empty list. A QA
+// session has no worktree to prepare, whatever it lists (TestAQASessionGetsTheBrowserAndNothingElse).
 func TestTheRepoSetupRunsForThePurposesItLists(t *testing.T) {
 	for extra, want := range map[string]string{
 		"": "code code",
-		`, "purposes": ["research", "ops", "qa-browser"]`: "research qa-browser ops",
+		`, "purposes": ["research", "ops", "qa-browser"]`: "research ops",
 		`, "purposes": []`: "",
 	} {
 		m, _, repo, _ := env(t)
 		m.RepoSetup = everyRepo
 		ran := setupRepo(t, repo, extra)
 		var got []string
-		for i, purpose := range []string{"code", "", "research", "qa-browser", "ops"} {
+		for i, purpose := range []string{"code", "", "research", "ops"} {
 			_ = os.Remove(ran)
 			s := purposed(int64(70+i), "codex", repo, purpose)
 			s.Binding.Agents["code"] = "codex"

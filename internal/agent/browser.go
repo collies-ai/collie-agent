@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -19,8 +20,8 @@ const (
 	BrowserStaleAfter    = 45 * time.Minute
 )
 
-// qaPurpose is the purpose of a binding that verifies changes with a browser.
-const qaPurpose = "qa-browser"
+// BrowserOfferLimit bounds the check made before a QA offer is accepted.
+const BrowserOfferLimit = 10 * time.Second
 
 // browserWatch holds the last check of the QA browser. The heartbeat only reads it.
 type browserWatch struct {
@@ -88,7 +89,7 @@ func (r *Runner) kickBrowser() {
 func (r *Runner) noteQABindings(bs []bindings.Binding) {
 	bound := map[int64]bool{}
 	for _, b := range bs {
-		if b.Purpose != qaPurpose {
+		if b.Purpose != bindings.QAPurpose {
 			continue
 		}
 		bound[b.RunnerID] = true
@@ -103,7 +104,7 @@ func (r *Runner) noteQABindings(bs []bindings.Binding) {
 // does not, and when kicked. The check is bounded by itself, and no heartbeat waits for it.
 func (r *Runner) browserLoop(ctx context.Context) error {
 	for {
-		c := r.CheckBrowser(ctx)
+		c := r.CheckBrowser(ctx, discovery.BrowserProbeLimit)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -116,6 +117,26 @@ func (r *Runner) browserLoop(ctx context.Context) error {
 			return nil
 		}
 	}
+}
+
+// browserReady opens the QA browser before a QA offer is accepted and says why it does not work, in words that name
+// nothing of this machine: they go to collie. A failure is in the next heartbeat, sent now, and the browser is checked
+// again as after any failed check.
+func (r *Runner) browserReady(ctx context.Context) error {
+	if r.CheckBrowser == nil {
+		return errors.New("this poimo-agent has no QA browser to check")
+	}
+	c := r.CheckBrowser(ctx, BrowserOfferLimit)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	r.browserChecked(c)
+	if c.OK() {
+		return nil
+	}
+	r.signalBeat()
+	time.AfterFunc(BrowserRecheckFailed, r.kickBrowser)
+	return errors.New("the QA browser does not work: " + discovery.BrowserReasonText(c.Reason))
 }
 
 // browserChecked records a check for the heartbeat and `status`. collie hears of a change now, not at the next

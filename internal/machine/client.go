@@ -183,13 +183,15 @@ type PermissionMode struct {
 }
 
 // Capabilities are the features of this poimo-agent collie must know about. DispatchAgent: it runs the agent a
-// dispatch names (Dispatch.Agent); without it, collie offers each binding only its primary agent.
+// dispatch names (Dispatch.Agent); without it, collie offers each binding only its primary agent. QABrowser: it runs
+// QA sessions, on a binding with no folder; whether they can run now is the heartbeat's browser.
 type Capabilities struct {
 	DispatchAgent bool `json:"dispatch_agent"`
+	QABrowser     bool `json:"qa_browser"`
 }
 
 // CurrentCapabilities are this build's capabilities.
-var CurrentCapabilities = Capabilities{DispatchAgent: true}
+var CurrentCapabilities = Capabilities{DispatchAgent: true, QABrowser: true}
 
 // AgentLimit is an agent CLI that hit its usage limit on this machine: when it lifts (ResetsAt, ISO 8601 UTC; nil when
 // the agent did not tell), what the agent said and when it was seen.

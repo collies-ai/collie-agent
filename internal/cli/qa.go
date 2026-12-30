@@ -20,11 +20,11 @@ func (a *App) qaBrowser(p config.Profile) discovery.Browser {
 	return discovery.Browser{Dir: p.BrowserDir(), Name: "poimo-agent-browser" + p.Suffix(), Home: a.Home}
 }
 
-func (a *App) checkBrowser(ctx context.Context, p config.Profile) discovery.BrowserCheck {
+func (a *App) checkBrowser(ctx context.Context, p config.Profile, limit time.Duration) discovery.BrowserCheck {
 	if a.CheckBrowser != nil {
 		return a.CheckBrowser(ctx)
 	}
-	return a.qaBrowser(p).Check(ctx, discovery.BrowserProbeLimit)
+	return a.qaBrowser(p).Check(ctx, limit)
 }
 
 // browserCommand is how to call `poimo-agent browser` for this profile, in hints.
@@ -45,7 +45,7 @@ func (a *App) browser(p config.Profile, args []string) int {
 	switch args[0] {
 	case "install":
 		// One that starts but is kept from working by the system does not get better by downloading it again.
-		c := a.checkBrowser(a.ctx(), p)
+		c := a.checkBrowser(a.ctx(), p, discovery.BrowserProbeLimit)
 		switch c.Reason {
 		case "", discovery.BrowserSandboxBlocked, discovery.BrowserLibsMissing:
 			fmt.Fprintf(a.Stdout, "Playwright MCP %s and its browser are already installed in %s.\n", discovery.PlaywrightMCPVersion, b.Root())
@@ -59,9 +59,9 @@ func (a *App) browser(p config.Profile, args []string) int {
 		if err := install(a.ctx(), a.Stdout); err != nil {
 			return a.fail(err)
 		}
-		return a.printBrowser(p, a.checkBrowser(a.ctx(), p))
+		return a.printBrowser(p, a.checkBrowser(a.ctx(), p, discovery.BrowserProbeLimit))
 	case "check":
-		return a.printBrowser(p, a.checkBrowser(a.ctx(), p))
+		return a.printBrowser(p, a.checkBrowser(a.ctx(), p, discovery.BrowserProbeLimit))
 	case "apparmor":
 		profile, err := b.AppArmorProfile()
 		if err != nil {
@@ -101,7 +101,7 @@ func (a *App) browserState(p config.Profile, running bool, st *config.State) (la
 	if running && st != nil {
 		return st.Browser, true
 	}
-	c := a.checkBrowser(a.ctx(), p)
+	c := a.checkBrowser(a.ctx(), p, discovery.BrowserProbeLimit)
 	return &config.BrowserState{Reason: c.Reason, Message: c.Message, Engine: discovery.BrowserPlaywright, Version: c.Version, Node: c.Node, CheckedAt: time.Now()}, false
 }
 

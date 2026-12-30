@@ -151,7 +151,7 @@ type Runner struct {
 	Access clones.Checker
 	// CheckBrowser checks the browser of the QA sessions (discovery.Browser.Check): with it, the runner checks it in the
 	// background and reports it in the heartbeat's browser. Nil leaves the field out.
-	CheckBrowser func(ctx context.Context) discovery.BrowserCheck
+	CheckBrowser func(ctx context.Context, limit time.Duration) discovery.BrowserCheck
 	// Updater replaces this binary with the release collie asks for (see update.go). Nil: the agent tells collie it
 	// cannot update itself.
 	Updater Updater
@@ -422,7 +422,8 @@ func (r *Runner) Loop(ctx context.Context) error {
 	r.access.kick = make(chan struct{}, 1)
 	r.setCloneRepos(r.settings().CloneRepos)
 	r.sessions = sessions
-	r.dispatcher = &dispatch.Dispatcher{API: r.Remote, Sessions: sessions, Log: r.logger(), MaxConcurrency: r.maxConcurrency()}
+	r.dispatcher = &dispatch.Dispatcher{API: r.Remote, Sessions: sessions, Log: r.logger(), MaxConcurrency: r.maxConcurrency(),
+		BrowserReady: r.browserReady, QAEnded: r.kickBrowser}
 
 	// The runner waits for running sessions to be stopped (suspended) and cleaned up before it returns.
 	if w, ok := sessions.(interface{ Wait() }); ok {
