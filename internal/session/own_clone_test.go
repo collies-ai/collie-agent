@@ -2,6 +2,8 @@ package session
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -105,5 +107,41 @@ func TestAFailedFetchInThePersonsCheckoutStillStarts(t *testing.T) {
 		if strings.HasPrefix(c.Args, "-C "+repo+" ") && (c.Purpose != "" || c.Repo != "") {
 			t.Errorf("ran with another identity: %+v", c)
 		}
+	}
+}
+
+// While a session starts in its own clone, `clones clean` cannot remove it: from before the fetch until its worktree is
+// ready, which then keeps it.
+func TestAStartingSessionHoldsItsClone(t *testing.T) {
+	m, _, _, dir, _ := ownClone(t)
+	step := t.TempDir() // the checkout waits in a hook
+	hook := fmt.Sprintf("#!/bin/sh\ntouch '%s/in'\nwhile [ ! -e '%s/go' ]; do sleep 0.05; done\n", step, step)
+	if err := os.WriteFile(filepath.Join(dir, ".git", "hooks", "post-checkout"), []byte(hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store := &clones.Store{Dir: filepath.Dir(filepath.Dir(dir))}
+	clone := clones.Clone{Repo: "acme/api", Dir: dir}
+	added := make(chan error, 1)
+	wt := WorktreePath(dir, 5)
+	go func() {
+		added <- addWorktree(context.Background(), dir, filepath.Join(m.Dir, "5"), wt, "poimo/session-5", "")
+	}()
+	waitUntil(t, "the checkout", func() bool { return exists(filepath.Join(step, "in")) })
+	asked := func() string { t.Error("asked whether to remove it while a session was starting"); return "no" }
+	if kept, err := store.Remove(context.Background(), clone, asked); err != nil || kept == "" {
+		t.Errorf("removed = %q, %v", kept, err)
+	}
+	if err := os.WriteFile(filepath.Join(step, "go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-added; err != nil {
+		t.Fatal(err)
+	}
+	kept, err := store.Remove(context.Background(), clone, func() string { return clones.Unsaved(context.Background(), dir) })
+	if err != nil || kept != "it has a worktree, "+wt || !exists(wt) {
+		t.Errorf("with its worktree = %q, %v", kept, err)
+	}
+	if name, err := RecordIn(m.Dir, dir); err != nil || name != "5" {
+		t.Errorf("record = %q, %v", name, err)
 	}
 }

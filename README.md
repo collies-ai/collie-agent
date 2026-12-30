@@ -125,6 +125,7 @@ without retrying. To pair again, run `poimo-agent pair --force`.
 | `service start\|stop\|restart` (or `start`, `stop`, `restart`) | Starts, stops or restarts the installed service. A stopped service starts again at the next login. |
 | `roots add\|remove <folder>`, `roots list` | Manages the root folders. A running agent picks the change up within a minute. |
 | `clones [list]`, `clones on [owner ...]`, `clones off` | Shows or changes whether poimo-agent may use this machine's GitHub login on the shared repositories and clone them, its own clones, and what it can do in each repository (see [Repository access and clones](#repository-access-and-clones)). A running agent picks the change up within a minute. |
+| `clones clean [--yes]` | Removes poimo-agent's own clones that no use needs and that hold no unsaved work, after listing them and asking (see [Removing clones](#removing-clones)). |
 | `status [--json]` | Pairing, last heartbeat, how dispatches arrive, the sessions restored at startup, roots, discovery, repos, poimo-agent's own clones, the folders the last scan skipped and why, each agent CLI as ready, not installed or not signed in (with the command that fixes it), whether git works for the sessions, the QA browser, which projects have a test account, bindings, last error and the service, with a `fix:` line where there is one. |
 | `browser install\|check\|apparmor` | Installs the QA browser, opens a page in it (exit 0 when it works, 1 with the reason and the fix), or prints an AppArmor profile for it. |
 | `qa set --project NAME [--codebase NAME] [--url URL] [--user USER]`, `qa list`, `qa remove --project NAME [--codebase NAME]` | Manages the test accounts. The password is asked for or read from stdin. |
@@ -726,7 +727,8 @@ only a managed use does. A folder pinned in `config.json` still wins over the cl
 - **Renames:** when a repository is renamed on GitHub, poimo-agent updates its clone's remote. The folder keeps its name,
   because sessions may be running in it. It never does this in a checkout of yours. An entry of `repo_setup` with the old
   name stays off until you change it: `status` shows it.
-- **Turning it off** stops new sessions in the clones too; the ones running finish. poimo-agent never deletes a clone.
+- **Turning it off** stops new sessions in the clones too; the ones running finish. Only `poimo-agent clones clean` deletes a
+  finished clone.
 
 **A fresh clone has only what is in git**: no `.env` files, no installed dependencies, nothing you keep out of the
 repository. A setup command that copies them from the main checkout finds none there. Two ways out:
@@ -735,6 +737,28 @@ repository. A setup command that copies them from the main checkout finds none t
   gets the files from somewhere else (a template in the repository, a folder of yours such as `~/.config/my-app`);
 - or use your folder: choose it for the use in poimo, or pin it in `config.json`, and allow it with
   `poimo-agent roots add <folder>`.
+
+#### Removing clones
+
+```sh
+poimo-agent clones clean         # lists what it would remove and why it keeps the rest, then asks
+poimo-agent clones clean --yes   # the same without asking, for a script
+```
+
+It asks poimo which uses the machine has at that moment, so it needs a paired machine and a connection: without an answer
+nothing is deleted. A clone is kept when any of these holds, and the list says which:
+
+- a use needs it: a managed use of its repository (also one you disabled or pinned to another folder in `config.json`,
+  since poimo-agent would only clone it again), a use whose folder is in it, or a session's record;
+- it has a worktree, or a process is running in it (your shell counts, if you are in its folder);
+- it has a change that is not committed, or a file git does not track or ignores, such as an `.env` you put there;
+- it has a stash, or commits that are on no branch of `origin`, on any branch or on none;
+- it has submodules, or git could not check something.
+
+It never touches a folder without poimo-agent's mark, or outside this profile's clones. Each clone is checked again right
+before it goes, with a lock that keeps a session from starting in it meanwhile, so it is safe while the agent runs. If you
+start its repository again in poimo, it is cloned again. Without `--yes` and without a terminal it only prints the list,
+and exits 2 when there was something to remove. It exits 1 when it could not ask poimo or could not remove a clone.
 
 ### Permission modes
 

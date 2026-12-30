@@ -122,6 +122,9 @@ func (r *Runner) checkManaged(b bindings.Binding) string {
 	if refused == "" && folder != b.Folder {
 		return "poimo-agent's clone of the repository changed"
 	}
+	if refused != "" {
+		r.managed.signal() // the person may have just removed the clone: cloneLoop makes it again
+	}
 	return refused
 }
 

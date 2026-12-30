@@ -52,7 +52,7 @@ func GitEnv(base []string, dir string) []string {
 }
 
 // Store is the folder of poimo-agent's own clones: Dir/<owner>/<name>, one per repository. Only one process uses it:
-// the one that holds its profile's lock.
+// the one that holds its profile's lock. Another one may only call List and Remove.
 type Store struct {
 	Dir string
 
@@ -77,27 +77,14 @@ func (s *Store) Load() error {
 		return err
 	}
 	leftovers := os.RemoveAll(filepath.Join(root, tmpDir))
-	owners, err := os.ReadDir(root)
+	all, err := finished(root)
+	for _, c := range all {
+		if key := strings.ToLower(c.Repo); found[key] == "" {
+			found[key] = c.Dir
+		}
+	}
 	if err != nil {
 		return err
-	}
-	for _, o := range owners {
-		if !o.IsDir() || strings.HasPrefix(o.Name(), ".") {
-			continue
-		}
-		repos, err := os.ReadDir(filepath.Join(root, o.Name()))
-		if err != nil {
-			return err
-		}
-		for _, r := range repos {
-			dir := filepath.Join(root, o.Name(), r.Name())
-			if !r.IsDir() { // nor a symlink
-				continue
-			}
-			if name, ok := Marked(dir); ok && found[strings.ToLower(name)] == "" {
-				found[strings.ToLower(name)] = dir
-			}
-		}
 	}
 	if leftovers != nil {
 		return fmt.Errorf("deleting an unfinished clone: %w", leftovers)
@@ -211,6 +198,11 @@ func (s *Store) Rename(ctx context.Context, former string, repo Repo) (bool, err
 	if err := repo.check(); err != nil {
 		return false, err
 	}
+	release, err := Hold(ctx, dir)
+	if err != nil {
+		return false, err
+	}
+	defer release()
 	if err := setAddress(ctx, dir, repo); err != nil {
 		return false, err
 	}

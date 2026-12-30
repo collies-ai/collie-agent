@@ -201,13 +201,21 @@ func TestAReallyFullDiskIsNeverServed(t *testing.T) {
 		t.Skip("needs hdiutil to make a small disk")
 	}
 	image, mount := filepath.Join(t.TempDir(), "small.dmg"), t.TempDir()
-	if out, err := exec.Command("hdiutil", "create", "-quiet", "-size", "12m", "-fs", "HFS+", "-volname", "poimo-test", image).CombinedOutput(); err != nil {
-		t.Skipf("hdiutil: %v %s", err, out)
+	hdiutil := func(args ...string) error { // it can hang when macOS's disk image service is busy
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "hdiutil", args...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) } // with its helpers
+		return cmd.Run()
 	}
-	if out, err := exec.Command("hdiutil", "attach", "-quiet", "-nobrowse", "-mountpoint", mount, image).CombinedOutput(); err != nil {
-		t.Skipf("hdiutil: %v %s", err, out)
+	if err := hdiutil("create", "-quiet", "-size", "12m", "-fs", "HFS+", "-volname", "poimo-test", image); err != nil {
+		t.Skipf("hdiutil create: %v", err)
 	}
-	defer func() { _ = exec.Command("hdiutil", "detach", "-quiet", "-force", mount).Run() }()
+	defer func() { _ = hdiutil("detach", "-quiet", "-force", mount) }()
+	if err := hdiutil("attach", "-quiet", "-nobrowse", "-mountpoint", mount, image); err != nil {
+		t.Skipf("hdiutil attach: %v", err)
+	}
 
 	gh := githubtest.New(t)
 	gh.Commit("acme/api", "main", "zeros", strings.Repeat("0", 40<<20)) // tiny to download, too big to check out
