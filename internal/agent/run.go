@@ -766,7 +766,7 @@ func (r *Runner) allowed() bindings.Allowed {
 		r.exactMu.Unlock()
 	}
 	if r.Clones != nil {
-		a.Own = r.Clones.Folders()
+		a.Own, a.Store = r.Clones.Folders(), r.Clones.Dir
 	}
 	return a
 }

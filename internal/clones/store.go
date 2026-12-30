@@ -214,6 +214,9 @@ func (s *Store) Rename(ctx context.Context, former string, repo Repo) (bool, err
 	if err := setAddress(ctx, dir, repo); err != nil {
 		return false, err
 	}
+	if err := originIs(ctx, dir, repo.FullName()); err != nil {
+		return false, err
+	}
 	if err := writeMarker(dir, repo.FullName()); err != nil {
 		return false, err
 	}
@@ -242,6 +245,9 @@ func setAddress(ctx context.Context, dir string, repo Repo) error {
 	}
 	if old == address {
 		return nil
+	}
+	if err := direct(ctx, repo, dir, address); err != nil {
+		return err
 	}
 	b, err := os.ReadFile(config)
 	if err != nil {

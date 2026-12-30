@@ -338,9 +338,11 @@ type State struct {
 	Agents []AgentState `json:"agents,omitempty"`
 	// RepoAccess is what the running agent last found it can do in each shared repository, for `clones`.
 	RepoAccess []RepoAccessState `json:"repo_access,omitempty"`
-	// Clones are poimo-agent's own clones for the managed uses, for `clones` and `status`. The next run reads the failed
-	// ones back: they wait for a newer attempt.
+	// Clones are poimo-agent's own clones for the managed uses, for `clones` and `status`.
 	Clones []CloneState `json:"clones,omitempty"`
+	// FailedClones are the attempts given up on, for the next run: they wait for a newer one. They are apart from Clones,
+	// which only has what poimo wants now.
+	FailedClones []FailedClone `json:"failed_clones,omitempty"`
 	// Browser is the running agent's last check of the QA browser (nil before the first one).
 	Browser *BrowserState `json:"browser,omitempty"`
 	// Running are the sessions running now.
@@ -420,6 +422,14 @@ type CloneState struct {
 	At         time.Time `json:"at"`
 	Folder     string    `json:"folder,omitempty"`
 	Former     []string  `json:"former,omitempty"`
+}
+
+// FailedClone is an attempt to clone a codebase's repository that failed for good.
+type FailedClone struct {
+	CodebaseID int64  `json:"codebase_id"`
+	Repo       string `json:"repo"`
+	Attempt    int64  `json:"attempt"`
+	Reason     string `json:"reason"`
 }
 
 // ResumedSession is a session found at startup: Status is resuming, resumed or failed (with the Reason).

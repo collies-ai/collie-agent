@@ -720,7 +720,9 @@ only a managed use does. A folder pinned in `config.json` still wins over the cl
   disk need you: `poimo-agent clones` says what to do, then try again in poimo.
 - **Settings of the clone:** it uses HTTPS with `gh`'s login (over SSH when `gh` gives none and your key can read the
   repository). The clone keeps its own rules for that address, so fetches and pushes from its worktrees work whatever your
-  global git config says; that file is not changed, and no token is written.
+  global git config says; that file is not changed, and no token is written. One rule cannot be beaten: a `url.*.insteadOf`
+  for the repository's whole address. With one, poimo-agent neither clones nor starts sessions there (reason `other`).
+- **Only for managed uses:** a use with a folder never works inside `repos`, not even when a root folder contains it.
 - **Always the latest code:** before each new session poimo-agent fetches the default branch GitHub names now. When it
   cannot, no session starts on old code, and poimo gets the reason. (In a checkout of yours, offline, a session starts from
   the last fetch, as before.)

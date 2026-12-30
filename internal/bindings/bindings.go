@@ -76,11 +76,13 @@ func (b Binding) Usable() bool { return b.Refused == "" }
 // discovery found: one that resolves anywhere else is ignored.
 //
 // Own are the folders of poimo-agent's own clones, exactly. Only a managed use may be in one, and it gets it from Managed:
-// the folder, or why there is none. A folder collie names never counts as one.
+// the folder, or why there is none. Store is where those clones are: a folder collie or a pin names is never in one, not
+// even when a root folder contains them.
 type Allowed struct {
 	Roots   []string
 	Exact   []string
 	Own     []string
+	Store   string
 	Managed func(b machine.Binding) (folder, refused string)
 }
 
@@ -263,7 +265,37 @@ func Within(folder string, allowed Allowed) (string, error) {
 	if !inside(real, resolveAll(allowed.Roots)) && !slices.Contains(canonical(allowed.Exact), real) {
 		return "", outside(folder, len(allowed.Exact) > 0)
 	}
+	if inOneOf(real, append(slices.Clone(allowed.Own), allowed.Store)) {
+		return "", errInClone(folder)
+	}
 	return real, nil
+}
+
+func errInClone(folder string) error {
+	return fmt.Errorf("folder %q is in poimo-agent's own clones, which only a use that leaves it the folder works in", folder)
+}
+
+// inOneOf reports whether real is one of the folders or below one. It compares the folders themselves and not their
+// names: on a disk that ignores case, one folder has many. "" is no folder.
+func inOneOf(real string, folders []string) bool {
+	var infos []os.FileInfo
+	for _, f := range folders {
+		if f == "" {
+			continue
+		}
+		if info, err := os.Stat(f); err == nil {
+			infos = append(infos, info)
+		}
+	}
+	for dir := real; len(infos) > 0; dir = filepath.Dir(dir) {
+		if info, err := os.Stat(dir); err == nil && slices.ContainsFunc(infos, func(f os.FileInfo) bool { return os.SameFile(f, info) }) {
+			return true
+		}
+		if dir == filepath.Dir(dir) {
+			break
+		}
+	}
+	return false
 }
 
 // canonical keeps the exact folders that still resolve to themselves. Discovery hands over symlink-free paths, so one
@@ -457,20 +489,27 @@ type Pinned struct {
 	Roots []Root
 	Exact []Root
 	Own   []Root
+	// Store is Allowed.Store, and denied the folders no folder may be in, whatever the others say (see For).
+	Store  string
+	denied []string
 }
 
-// For is the folders b may be in: a managed use only in poimo-agent's own clones, any other never in one for being one.
+// For is the folders b may be in: a managed use only in poimo-agent's own clones, any other never in one.
 func (p Pinned) For(b Binding) Pinned {
 	if b.Managed {
 		return Pinned{Own: p.Own}
 	}
-	return Pinned{Roots: p.Roots, Exact: p.Exact}
+	denied := []string{p.Store}
+	for _, r := range p.Own {
+		denied = append(denied, r.Resolved)
+	}
+	return Pinned{Roots: p.Roots, Exact: p.Exact, denied: denied}
 }
 
 // PinRoots resolves the allowed folders now. Roots that do not resolve are left out, and so are exact folders that no
 // longer resolve to themselves.
 func PinRoots(allowed Allowed) Pinned {
-	return Pinned{Roots: pin(allowed.Roots), Exact: pinExact(allowed.Exact), Own: pinExact(allowed.Own)}
+	return Pinned{Roots: pin(allowed.Roots), Exact: pinExact(allowed.Exact), Own: pinExact(allowed.Own), Store: allowed.Store}
 }
 
 func pinExact(paths []string) []Root {
@@ -527,6 +566,9 @@ func WithinPinned(folder string, pinned Pinned) (string, error) {
 	// check above cannot move the boundary.
 	if !inside(real, roots) && !slices.Contains(exact, real) {
 		return "", outside(folder, len(pinned.Exact) > 0)
+	}
+	if inOneOf(real, pinned.denied) {
+		return "", errInClone(folder)
 	}
 	return real, nil
 }

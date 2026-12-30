@@ -259,6 +259,40 @@ func TestAFailedCloneWaitsForANewAttempt(t *testing.T) {
 	a.waitReported(1, "ready 2 acme/api")
 }
 
+// It fails, and then poimo-agent restarts twice while poimo does not answer: the attempt still counts as failed.
+func TestAFailedAttemptOutlivesRestartsWithoutPoimo(t *testing.T) {
+	a := newCloneAgent(t, `{"clone_repos": true}`)
+	a.f.bindings = []machine.Binding{managedUse(11, 1, 1, "acme/api")}
+	a.gh.InClone("for last; do :; done\nmkdir -p \"$last/.git\"\necho 'fatal: No space left on device' >&2\nexit 128\n")
+	a.start()
+	a.waitReported(1, "failed no_disk 1 acme/api")
+	a.stop()
+	a.gh.InClone("")
+	for range 2 {
+		store := &clones.Store{Dir: a.p.ReposDir}
+		st, err := a.p.LoadState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &Runner{Profile: a.p, Clones: store, Log: log.New(&a.logs, "", 0), state: st}
+		r.loadClones(st)
+		r.managed.looked = true
+		if r.noteClones() || r.heartbeatClones() != nil {
+			t.Error("told something about clones before poimo said which it wants")
+		}
+		// The uses arrive, and not yet the list of repositories.
+		_, served := r.resolveManaged(a.f.bindings)
+		served()
+		r.noteClones()
+	}
+	a.start()
+	a.waitReported(1, "failed no_disk 1 acme/api")
+	a.beats(5)
+	if n := a.cloned(); n != 1 {
+		t.Errorf("cloned %d times", n)
+	}
+}
+
 // Without the setting nothing is cloned and config.json is not touched; a use with a folder is served from the same one
 // whatever the setting, and so is a managed use with a folder pinned in config.json.
 func TestTheSettingDecidesAndFoldersStayAsTheyWere(t *testing.T) {
@@ -345,8 +379,7 @@ func TestARenamedRepositoryKeepsItsClone(t *testing.T) {
 	a.gh.Rename("acme/api", "acme/server")
 	a.use([]machine.Codebase{{CodebaseID: 1, RepoFullName: "acme/server", FormerRepoFullNames: []string{"acme/api"}}}, managedUse(11, 1, 1, "acme/server"))
 	a.waitReported(1, "ready 1 acme/server")
-	a.stop() // state.json is written right after the heartbeat hears it
-	st, _ := a.p.LoadState()
+	st, _ := a.p.LoadState() // what poimo heard is already there
 	if a.cloned() != 1 || len(st.Clones) != 1 || !strings.HasSuffix(st.Clones[0].Folder, "/acme/api") || !slices.Equal(st.Clones[0].Former, []string{"acme/api"}) {
 		t.Errorf("cloned %d times, state = %+v", a.cloned(), st.Clones)
 	}

@@ -225,6 +225,15 @@ func (p Profile) LoadSettings() (*Settings, error) {
 	if err := json.Unmarshal(b, &s); err != nil {
 		return nil, fmt.Errorf("reading %s: %w", p.SettingsPath(), err)
 	}
+	if s.CloneRepos == nil {
+		// encoding/json reads a null like a missing key, and only a missing one is an owner who was never asked.
+		var raw struct {
+			CloneRepos json.RawMessage `json:"clone_repos"`
+		}
+		if err := json.Unmarshal(b, &raw); err == nil && raw.CloneRepos != nil {
+			s.CloneRepos = &CloneRepos{Invalid: raw.CloneRepos}
+		}
+	}
 	if s.MaxConcurrency < 0 {
 		return nil, fmt.Errorf("%s: max_concurrency must not be negative", p.SettingsPath())
 	}

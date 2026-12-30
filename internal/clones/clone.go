@@ -59,8 +59,8 @@ func (c Cloner) Clone(ctx context.Context, repo Repo) (string, error) {
 		reason := c.why(ctx, repo, err, tmp)
 		if reason == ReasonNoGh || reason == ReasonNoGhLogin {
 			// gh gives no login: the person's SSH key may do.
-			if os.RemoveAll(dir) == nil && c.clone(ctx, repo, dir, repo.sshURL()) == nil {
-				reason = ""
+			if os.RemoveAll(dir) == nil {
+				reason = c.sshReason(c.clone(ctx, repo, dir, repo.sshURL()), reason, tmp)
 			}
 		}
 		if ctx.Err() != nil {
@@ -90,6 +90,51 @@ func (c Cloner) Clone(ctx context.Context, repo Repo) (string, error) {
 	return kept, nil
 }
 
+// sshReason is why the clone over SSH, tried because gh gives no login, failed; "" when it did not. What passes by itself
+// and a full disk are told as they are. Anything else keeps the reason of the login, which is what the person can fix.
+func (c Cloner) sshReason(err error, login, dir string) string {
+	if err == nil {
+		return ""
+	}
+	switch reason := gitReason(err); {
+	case reason == ReasonNoDisk || freeSpace(dir) < lowDisk:
+		return ReasonNoDisk
+	case reason == ReasonTimeout || reason == ReasonInterrupted || reason == ReasonNetwork:
+		return reason
+	}
+	return login
+}
+
+// errRewritten is a url.*.insteadOf of the person's git config that sends a repository's whole address elsewhere. Of two
+// rules as long git takes the first it reads, which is never the clone's own: nothing the clone saves can win.
+var errRewritten = errors.New("the git config of this machine rewrites the repository's address")
+
+// direct checks that git, run in dir, goes to address itself for a repository that is not there yet.
+func direct(ctx context.Context, repo Repo, dir, address string) error {
+	out, err := command{repo: repo.FullName(), dir: dir}.run(ctx, "git", "-c", "url."+address+".insteadOf="+address, "ls-remote", "--get-url", address)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(out) != address {
+		return errRewritten
+	}
+	return nil
+}
+
+// originIs checks that the fetches and the pushes of the clone in dir go to the repository fullName and nowhere else.
+func originIs(ctx context.Context, dir, fullName string) error {
+	for _, args := range [][]string{{"--all"}, {"--push", "--all"}} {
+		out, err := command{repo: fullName, dir: dir}.run(ctx, "git", append(append([]string{"remote", "get-url"}, args...), "origin")...)
+		if err != nil {
+			return err
+		}
+		if to := strings.TrimSpace(out); to != httpsURL(fullName) && to != sshURL(fullName) {
+			return errRewritten
+		}
+	}
+	return nil
+}
+
 // failedGit is a git command that failed, with what it said. Error leaves that out.
 type failedGit struct {
 	err  error
@@ -114,12 +159,15 @@ func (c Cloner) clone(ctx context.Context, repo Repo, dir, address string) error
 	watch := time.AfterFunc(stall, func() { cancel(errStalled) })
 	defer watch.Stop()
 	said := &tail{heard: func() { watch.Reset(stall) }}
+	if err := direct(ctx, repo, filepath.Dir(dir), address); err != nil {
+		return err
+	}
 
 	// The settings are saved in the clone, so the fetches and pushes of its sessions work whatever the person's global
 	// config says, and that config is never changed:
 	//   - gh is the only credential helper for github.com, by name (a gh wrapper first in PATH is the one sessions use),
 	//     for no fixed username;
-	//   - the rule for the whole address wins over any global insteadOf;
+	//   - the rule for the whole address wins over any global insteadOf, except one for that same address (errRewritten);
 	//   - an explicit pushurl turns off any global pushInsteadOf.
 	args := []string{"clone", "--progress", "--origin", "origin"}
 	if address == repo.httpsURL() {
@@ -131,7 +179,7 @@ func (c Cloner) clone(ctx context.Context, repo Repo, dir, address string) error
 	cmd := command{repo: repo.FullName(), dir: filepath.Dir(dir), env: []string{sshCommand, "LC_ALL=C"}, stderr: said}
 	_, err := cmd.allowed(ctx, repo, "git", args...)
 	if err == nil {
-		return nil
+		return originIs(ctx, dir, repo.FullName()) // the config can have rules for some folders only
 	}
 	if cause := context.Cause(ctx); cause != nil {
 		err = cause
@@ -147,6 +195,9 @@ func (c Cloner) why(ctx context.Context, repo Repo, err error, dir string) strin
 	}
 	if reason == ReasonTimeout || reason == ReasonInterrupted {
 		return reason
+	}
+	if errors.Is(err, errRewritten) {
+		return ReasonOther // GitHub has nothing to say about it
 	}
 	a, aerr := c.Access.Check(ctx, repo)
 	if aerr == nil && (a.Read != Yes || a.Reason == ReasonNoGh || a.Reason == ReasonNoGhLogin) && a.Reason != ReasonOther {
@@ -184,7 +235,7 @@ func gitReason(err error) string {
 		return ReasonNoAccess
 	case has("unable to access", "Could not resolve host", "Couldn't resolve host", "Failed to connect", "Could not connect", "Couldn't connect", "Connection refused",
 		"Connection reset", "Connection timed out", "Operation timed out", "Network is unreachable", "early EOF", "unexpected disconnect",
-		"RPC failed", "Recv failure", "SSL_", "returned error: 5"):
+		"RPC failed", "Recv failure", "SSL_", "returned error: 5", "Connection closed by", "Broken pipe", "hung up unexpectedly"):
 		return ReasonNetwork
 	case has("died of signal"): // one of git's own children
 		return ReasonInterrupted
@@ -289,6 +340,12 @@ func Fetch(ctx context.Context, dir, branch string) (string, error) {
 			case <-time.After(lockWait):
 			}
 		}
+	}
+	if err := originIs(ctx, dir, fullName); err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", &Error{ReasonOther}
 	}
 	head := branch == ""
 	if head {

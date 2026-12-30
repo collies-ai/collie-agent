@@ -175,6 +175,26 @@ func (s *Server) InClone(body string) {
 	s.script("in-clone", body)
 }
 
+// NoLogin leaves gh with no login.
+func (s *Server) NoLogin() {
+	s.t.Helper()
+	s.script("gh", "exit 1\n")
+}
+
+// RealGit is the git that is not recorded.
+func (s *Server) RealGit() string { return s.realGit }
+
+// GlobalConfig adds text to the person's git config.
+func (s *Server) GlobalConfig(text string) {
+	s.t.Helper()
+	path := filepath.Join(s.bin, "gitconfig")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.write(path, string(b)+text, 0o600)
+}
+
 // Transport carries an HTTP client's requests to it.
 func (s *Server) Transport() http.RoundTripper {
 	proxy, _ := url.Parse(s.proxy.URL)
