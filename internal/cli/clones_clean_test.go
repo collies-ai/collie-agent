@@ -30,6 +30,7 @@ type cleanEnv struct {
 	mu        sync.Mutex
 	down      bool
 	asked     int
+	raw       map[string]func(w http.ResponseWriter) // answers in place of the lists, by path
 	onAsk     func(n int) // runs at each question for the bindings
 	bindings  []machine.Binding
 	codebases []machine.Codebase
@@ -44,6 +45,10 @@ func newCleanEnv(t *testing.T) *cleanEnv {
 		defer e.mu.Unlock()
 		if e.down {
 			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		if raw := e.raw[r.URL.Path]; raw != nil {
+			raw(w)
 			return
 		}
 		switch r.URL.Path {
@@ -168,6 +173,26 @@ func TestCleanKeepsWhatIsUsedOrNotOnGitHub(t *testing.T) {
 			e.gh.Git(dir, "stash", "push", "-q")
 		}, "it has a stash"},
 		"submodules":             {func(e *cleanEnv, dir string) { e.write(filepath.Join(dir, ".git", "modules", "lib", "HEAD"), "x") }, "it has submodules"},
+		"files under a submodule that is not initialized": {func(e *cleanEnv, dir string) {
+			e.gh.Git(dir, "update-index", "--add", "--cacheinfo", "160000,"+e.gh.Git(dir, "rev-parse", "HEAD")+",lib")
+			e.gh.Git(dir, "commit", "-q", "-m", "lib")
+			e.gh.Git(dir, "push", "-q", "origin", "HEAD:main")
+			e.write(filepath.Join(dir, "lib", "notes"), "x")
+			if out := e.gh.Git(dir, "status", "--porcelain", "--ignore-submodules=none"); out != "" {
+				e.t.Fatalf("git does see it: %s", out)
+			}
+		}, "it has submodules"},
+		"a folder git cannot read": {func(e *cleanEnv, dir string) {
+			if os.Geteuid() == 0 {
+				e.t.Skip("root reads everything")
+			}
+			closed := filepath.Join(dir, "closed")
+			e.write(filepath.Join(closed, "notes"), "x")
+			if err := os.Chmod(closed, 0); err != nil {
+				e.t.Fatal(err)
+			}
+			e.t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
+		}, "git could not check"},
 		"a git check that fails": {func(e *cleanEnv, dir string) { e.write(filepath.Join(dir, ".git", "index"), "broken") }, "git could not check"},
 		"no git":                 {func(e *cleanEnv, dir string) { e.t.Setenv("PATH", noGit(e.t)) }, "git could not check"},
 		"a process running in it": {func(e *cleanEnv, dir string) {
@@ -298,6 +323,41 @@ func TestCleanDeletesNothingWhenItCannotAsk(t *testing.T) {
 		t.Errorf("not paired = %d: %s", code, e.err)
 	}
 }
+
+// An answer without a list is not the answer of a machine with no uses, neither for the list nor for the second look.
+func TestCleanDoesNotTakeAMissingListForNoUses(t *testing.T) {
+	for name, answer := range map[string]func(w http.ResponseWriter){
+		"no content": func(w http.ResponseWriter) { w.WriteHeader(http.StatusNoContent) },
+		"empty":      func(w http.ResponseWriter) { w.WriteHeader(http.StatusOK) },
+		"null":       func(w http.ResponseWriter) { _, _ = w.Write([]byte("null")) },
+	} {
+		for _, path := range []string{"/machine/v1/bindings", "/machine/v1/codebases"} {
+			t.Run(name+" "+filepath.Base(path), func(t *testing.T) {
+				e := newCleanEnv(t)
+				dir := e.clone("acme/api")
+				raw := map[string]func(http.ResponseWriter){path: answer}
+				e.set(func() { e.raw = raw })
+				if code := e.run("clones", "clean", "--yes"); code != exitError || !strings.Contains(e.err.String(), "nothing was deleted") || !there(dir) {
+					t.Errorf("clean = %d, there %v:\n%s%s", code, there(dir), e.out, e.err)
+				}
+				// The first answers are good. The question is asked with the answers of the second look already in place.
+				e.set(func() { e.raw = nil })
+				e.app.IsTerminal = func() bool { return true }
+				e.app.Stdin = readFunc(func(b []byte) (int, error) {
+					e.set(func() { e.raw = raw })
+					return copy(b, "y\n"), nil
+				})
+				if code := e.run("clones", "clean"); code != exitOK || !strings.Contains(e.out.String(), "Kept acme/api: could not find out") || !there(dir) {
+					t.Errorf("second look = %d, there %v:\n%s%s", code, there(dir), e.out, e.err)
+				}
+			})
+		}
+	}
+}
+
+type readFunc func([]byte) (int, error)
+
+func (f readFunc) Read(b []byte) (int, error) { return f(b) }
 
 // What changes between the list and the deletion counts: a use that appears, work that appears, a session that starts.
 func TestCleanLooksAgainRightBeforeDeleting(t *testing.T) {

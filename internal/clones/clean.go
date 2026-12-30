@@ -1,6 +1,7 @@
 package clones
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -162,7 +163,10 @@ func (s *Store) Remove(ctx context.Context, c Clone, keep func() string) (kept s
 // ones, such as .env, included), a stash, or a commit on no branch of origin. When it cannot tell, it says so: that is a
 // reason to keep the clone too.
 func Unsaved(ctx context.Context, dir string) string {
-	const cannotTell = "git could not check it for unsaved work"
+	const (
+		cannotTell = "git could not check it for unsaved work"
+		submodules = "it has submodules, which poimo-agent does not check for unsaved work"
+	)
 	git := func(args ...string) (string, bool) {
 		out, err := inspect(ctx, dir, args...)
 		return out, err == nil
@@ -189,7 +193,16 @@ func Unsaved(ctx context.Context, dir string) string {
 	}
 
 	if entries, err := os.ReadDir(filepath.Join(dir, ".git", "modules")); err == nil && len(entries) > 0 || err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "it has submodules, which poimo-agent does not check for unsaved work"
+		return submodules
+	}
+	// One that was never initialized is only an entry of the index, and git says nothing about the files in its folder.
+	if out, ok = git("ls-files", "--stage", "-z"); !ok {
+		return cannotTell
+	}
+	for _, entry := range strings.Split(out, "\x00") {
+		if strings.HasPrefix(entry, "160000 ") {
+			return submodules
+		}
 	}
 
 	if out, ok = git("status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none"); !ok {
@@ -254,7 +267,8 @@ func onlyFolders(dir string) bool {
 }
 
 // inspect runs a git command that reads the clone in dir, and no other repository: not one around it when its .git is
-// broken, nor one that the environment names.
+// broken, nor one that the environment names. A warning is an error too: git exits 0 after skipping a folder it cannot
+// read.
 func inspect(ctx context.Context, dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
@@ -272,6 +286,13 @@ func inspect(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd.Dir = dir
 	cmd.Env = append(envFor(base, fullName), "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
 	cmd.WaitDelay = killGrace
-	out, err := cmd.Output()
-	return string(out), err
+	var out, said bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &said
+	if err := cmd.Run(); err != nil {
+		return "", err
+	}
+	if said.Len() > 0 {
+		return "", errors.New("git gave a warning")
+	}
+	return out.String(), nil
 }

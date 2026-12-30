@@ -136,6 +136,10 @@ func askUses(ctx context.Context, client *machine.Client, p config.Profile) (*cl
 	if u.codebases, err = client.Codebases(ctx); err != nil {
 		return nil, err
 	}
+	if u.bindings == nil || u.codebases == nil {
+		// An empty body or a null, not the [] of a machine with no uses: taking it for none would remove a clone in use.
+		return nil, errors.New("poimo's answer has no list")
+	}
 	u.resolved = bindings.Resolve(u.bindings, settings, bindings.Allowed{})
 	return u, nil
 }
