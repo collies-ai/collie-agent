@@ -4,11 +4,13 @@ package discovery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/collies-ai/collie-agent/internal/machine"
@@ -108,11 +110,18 @@ func FileID(path string) string {
 	return fmt.Sprintf("%s %d %d", path, fi.Size(), fi.ModTime().UnixNano())
 }
 
+// cliVersion is the first line of `path --version`, "" when it fails. path can be a wrapper whose own children keep the
+// output open: they are stopped with it at the time limit, and never waited for longer than WaitDelay.
 func cliVersion(ctx context.Context, path string) string {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	b, err := exec.CommandContext(ctx, path, "--version").Output()
-	if err != nil {
+	cmd := exec.CommandContext(ctx, path, "--version")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = time.Second
+	b, err := cmd.Output()
+	// ErrWaitDelay: it answered and ended well, and only a child of it still holds the output.
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return ""
 	}
 	line, _, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")

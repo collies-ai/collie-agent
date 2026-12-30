@@ -6,7 +6,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -99,6 +101,41 @@ func TestBrowserCheckStopsAtItsLimit(t *testing.T) {
 	got := b.Check(context.Background(), 300*time.Millisecond)
 	if got.Reason != BrowserTimeout || time.Since(start) > 10*time.Second {
 		t.Errorf("Check = %+v after %s", got, time.Since(start))
+	}
+}
+
+// A node wrapper whose child keeps the output open does not hold the check past its limit, and is not left running.
+func TestBrowserCheckStopsAtItsLimitWhileLookingForNode(t *testing.T) {
+	b := installedBrowser(t)
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	node := filepath.Join(t.TempDir(), "node")
+	putFile(t, node, "#!/bin/sh\nsleep 30 &\necho $! > "+pidFile+"\nwait\n", 0o755)
+	onlyNode(t, node)
+	start := time.Now()
+	got := b.Check(context.Background(), 500*time.Millisecond)
+	if took := time.Since(start); got.Reason != BrowserTimeout || took > 5*time.Second {
+		t.Errorf("Check = %+v after %s", got, took)
+	}
+	text, _ := os.ReadFile(pidFile)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(text)))
+	if err != nil {
+		t.Fatalf("the child did not start: %v", err)
+	}
+	for end := time.Now().Add(5 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatal("the wrapper's child still runs")
+		}
+	}
+}
+
+// A wrapper that answers and leaves a child holding the output gives its version all the same.
+func TestVersionOfAWrapperThatLeavesAChild(t *testing.T) {
+	node := filepath.Join(t.TempDir(), "node")
+	putFile(t, node, "#!/bin/sh\nsleep 8 &\necho v24.13.0\n", 0o755)
+	start := time.Now()
+	if got := cliVersion(context.Background(), node); got != "v24.13.0" || time.Since(start) > 4*time.Second {
+		t.Errorf("version %q after %s", got, time.Since(start))
 	}
 }
 
