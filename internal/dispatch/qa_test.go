@@ -25,7 +25,7 @@ func TestQAOffersNeedNoFolder(t *testing.T) {
 	api, sess := &fakeAPI{}, &fakeSessions{}
 	checks, ended := 0, 0
 	d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 4, QAEnded: func() { ended++ },
-		BrowserReady: func(context.Context) error { checks++; return nil }}
+		BrowserReady: func(context.Context) (QABrowser, error) { checks++; return QABrowser{}, nil }}
 	d.SetBindings([]bindings.Binding{qaBinding(1, "web", 1), qaBinding(2, "", 2)}, bindings.Allowed{})
 	for _, o := range []machine.Dispatch{qaOffer(1, 1, "web"), qaOffer(2, 2, "api"), qaOffer(3, 2, "web")} {
 		if err := d.Handle(context.Background(), o); err != nil {
@@ -53,7 +53,7 @@ func TestQAOffersNeedNoFolder(t *testing.T) {
 
 func TestQACountsAgainstTheMachine(t *testing.T) {
 	api, sess := &fakeAPI{}, &fakeSessions{}
-	d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 1, BrowserReady: func(context.Context) error { return nil }}
+	d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 1, BrowserReady: func(context.Context) (QABrowser, error) { return QABrowser{}, nil }}
 	d.SetBindings([]bindings.Binding{qaBinding(1, "", 5)}, bindings.Allowed{})
 	_ = d.Handle(context.Background(), qaOffer(1, 1, "web"))
 	_ = d.Handle(context.Background(), qaOffer(2, 1, "web"))
@@ -64,7 +64,7 @@ func TestQACountsAgainstTheMachine(t *testing.T) {
 
 func TestOnlyAQABindingTakesQA(t *testing.T) {
 	api, sess := &fakeAPI{}, &fakeSessions{}
-	d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 9, BrowserReady: func(context.Context) error { return nil }}
+	d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 9, BrowserReady: func(context.Context) (QABrowser, error) { return QABrowser{}, nil }}
 	code := binding(1, "/code/collie", 9)
 	code.Agents["qa-browser"] = "claude"
 	setBindings(t, d, []bindings.Binding{code, qaBinding(2, "web", 9)})
@@ -96,7 +96,7 @@ func TestAQAOfferOfOtherWorkOrAnotherAgentIsDeclined(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			api, sess := &fakeAPI{}, &fakeSessions{refuse: "codex"}
-			d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 1, BrowserReady: func(context.Context) error { t.Error("the browser was opened"); return nil }}
+			d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 1, BrowserReady: func(context.Context) (QABrowser, error) { t.Error("the browser was opened"); return QABrowser{}, nil }}
 			b := qaBinding(1, "web", 1)
 			b.AgentOrder = map[string][]string{"qa-browser": {"claude", "codex"}}
 			pinned := qaBinding(2, "web", 1)
@@ -122,7 +122,7 @@ func TestAQAOfferOfOtherWorkOrAnotherAgentIsDeclined(t *testing.T) {
 func TestAQAOfferIsDeclinedWhenTheBrowserBroke(t *testing.T) {
 	api, sess := &fakeAPI{}, &fakeSessions{}
 	broken := errors.New("the QA browser does not work: the browser does not start")
-	d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 1, BrowserReady: func(context.Context) error { return broken }}
+	d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 1, BrowserReady: func(context.Context) (QABrowser, error) { return QABrowser{}, broken }}
 	d.SetBindings([]bindings.Binding{qaBinding(1, "web", 1)}, bindings.Allowed{})
 	_ = d.Handle(context.Background(), qaOffer(1, 1, "web"))
 	if len(api.acks) != 1 || api.acks[0].Accept || api.acks[0].Reason != broken.Error() || len(sess.started) != 0 {
@@ -141,3 +141,35 @@ func TestAQAOfferIsDeclinedWhenTheBrowserBroke(t *testing.T) {
 		t.Error("a QA offer was accepted with no browser check")
 	}
 }
+
+// The browser an offer was checked with goes with it to its session, which holds it until it ends, or until it does not
+// come to be.
+func TestTheCheckedBrowserGoesWithTheOffer(t *testing.T) {
+	api, sess := &fakeAPI{err: map[int64]error{2: errors.New("timeout"), 3: machine.ErrGone}}, &fakeSessions{}
+	held, released := 0, 0
+	d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 9, BrowserReady: func(context.Context) (QABrowser, error) {
+		held++
+		return QABrowser{Chrome: true, Release: func() { released++ }}, nil
+	}}
+	d.SetBindings([]bindings.Binding{qaBinding(1, "", 5)}, bindings.Allowed{})
+	_ = d.Handle(context.Background(), qaOffer(1, 1, "web"))
+	if len(sess.started) != 1 || !sess.started[0].Chrome || released != 0 {
+		t.Fatalf("started %+v, released %d", sess.started, released)
+	}
+	sess.done[sess.started[0].ID]()
+	if released != 1 {
+		t.Errorf("released %d times after the session", released)
+	}
+	for id := int64(2); id <= 3; id++ { // the ack fails
+		_ = d.Handle(context.Background(), qaOffer(id, 1, "web"))
+	}
+	d.Sessions = startFails{sess}
+	_ = d.Handle(context.Background(), qaOffer(4, 1, "web"))
+	if held != 4 || released != 4 {
+		t.Errorf("held %d times, released %d", held, released)
+	}
+}
+
+type startFails struct{ *fakeSessions }
+
+func (startFails) Start(context.Context, Session, func()) error { return errors.New("no") }

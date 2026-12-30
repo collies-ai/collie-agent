@@ -121,5 +121,8 @@ func (r Repo) check() error {
 func (r Repo) FullName() string { return r.owner + "/" + r.name }
 
 // httpsURL and sshURL are the repository's addresses on github.com, built here and never taken from poimo.
-func (r Repo) httpsURL() string { return "https://github.com/" + r.FullName() + ".git" }
-func (r Repo) sshURL() string   { return "git@github.com:" + r.FullName() + ".git" }
+func (r Repo) httpsURL() string { return httpsURL(r.FullName()) }
+func (r Repo) sshURL() string   { return sshURL(r.FullName()) }
+
+func httpsURL(fullName string) string { return "https://github.com/" + fullName + ".git" }
+func sshURL(fullName string) string   { return "git@github.com:" + fullName + ".git" }

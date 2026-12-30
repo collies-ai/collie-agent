@@ -29,10 +29,13 @@ const (
 type managedClones struct {
 	// kick asks cloneLoop to look again (buffer 1). nil until Loop runs.
 	kick chan struct{}
+	// note is held while the states are worked out and written: state.json never gets an older one after a newer one, and
+	// poimo hears none that is not there yet. It is taken before mu.
+	note sync.Mutex
 
 	mu sync.Mutex
 	// wanted are the codebases with a managed use, by id, and served the repository (lowercase) whose clone their uses got
-	// at the last bindings sync: only then can a session start there.
+	// at the last bindings sync: only then can a session start there. wanted is nil until the first one.
 	wanted map[int64]wantedClone
 	served map[int64]string
 	// failed are the attempts given up on, which poimo knows as failed for good.
@@ -41,6 +44,7 @@ type managedClones struct {
 	// looked says the first round ended: before it, saying that a clone is not ready would be a guess.
 	looked  bool
 	reports []config.CloneState
+	saved   []config.FailedClone // failed, as state.json has it
 }
 
 type wantedClone struct {
@@ -82,10 +86,9 @@ func (r *Runner) loadClones(st *config.State) {
 		r.logger().Printf("reading poimo-agent's own clones: %v", err)
 	}
 	r.managed.failed = map[int64]failedClone{}
-	for _, c := range st.Clones {
-		if c.State == machine.CloneFailed {
-			r.managed.failed[c.CodebaseID] = failedClone{wantedClone{c.Repo, c.Attempt}, c.Reason}
-		}
+	r.managed.saved = st.FailedClones
+	for _, c := range st.FailedClones {
+		r.managed.failed[c.CodebaseID] = failedClone{wantedClone{c.Repo, c.Attempt}, c.Reason}
 	}
 }
 
@@ -372,8 +375,11 @@ func (r *Runner) renameClones(ctx context.Context) {
 	}
 }
 
-// noteClones works out each wanted clone's state, for poimo and for `status`, and reports whether one changed.
+// noteClones works out each wanted clone's state, for poimo and for `status`, and reports whether one changed. Before the
+// first bindings sync nothing is known about them, and it leaves what the last run wrote.
 func (r *Runner) noteClones() bool {
+	r.managed.note.Lock()
+	defer r.managed.note.Unlock()
 	r.access.mu.Lock()
 	former := map[int64][]string{}
 	for _, c := range r.access.codebases {
@@ -382,6 +388,10 @@ func (r *Runner) noteClones() bool {
 	r.access.mu.Unlock()
 	m := &r.managed
 	m.mu.Lock()
+	if m.wanted == nil {
+		m.mu.Unlock()
+		return false
+	}
 	reports := []config.CloneState{}
 	for id, w := range m.wanted {
 		c := config.CloneState{CodebaseID: id, Repo: w.repo, Attempt: w.attempt, Former: former[id], At: r.now()}
@@ -415,9 +425,16 @@ func (r *Runner) noteClones() bool {
 	slices.SortFunc(reports, func(a, b config.CloneState) int { return int(a.CodebaseID - b.CodebaseID) })
 	changed := !reflect.DeepEqual(reports, m.reports)
 	m.reports = reports
+	var failed []config.FailedClone
+	for id, f := range m.failed {
+		failed = append(failed, config.FailedClone{CodebaseID: id, Repo: f.repo, Attempt: f.attempt, Reason: f.reason})
+	}
+	slices.SortFunc(failed, func(a, b config.FailedClone) int { return int(a.CodebaseID - b.CodebaseID) })
+	save := changed || !slices.Equal(failed, m.saved)
+	m.saved = failed
 	m.mu.Unlock()
-	if changed {
-		r.updateState(func(st *config.State) { st.Clones = reports })
+	if save {
+		r.updateState(func(st *config.State) { st.Clones, st.FailedClones = reports, failed })
 	}
 	return changed
 }
@@ -428,7 +445,7 @@ func (r *Runner) heartbeatClones() []machine.Clone {
 		return nil
 	}
 	r.managed.mu.Lock()
-	looked := r.managed.looked
+	looked := r.managed.looked && r.managed.wanted != nil
 	r.managed.mu.Unlock()
 	if !looked {
 		return nil

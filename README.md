@@ -128,6 +128,7 @@ without retrying. To pair again, run `poimo-agent pair --force`.
 | `clones clean [--yes]` | Removes poimo-agent's own clones that no use needs and that hold no unsaved work, after listing them and asking (see [Removing clones](#removing-clones)). |
 | `status [--json]` | Pairing, last heartbeat, how dispatches arrive, the sessions restored at startup, roots, discovery, repos, poimo-agent's own clones, the folders the last scan skipped and why, each agent CLI as ready, not installed or not signed in (with the command that fixes it), whether git works for the sessions, the QA browser, which projects have a test account, bindings, last error and the service, with a `fix:` line where there is one. |
 | `browser install\|check\|apparmor` | Installs the QA browser, opens a page in it (exit 0 when it works, 1 with the reason and the fix), or prints an AppArmor profile for it. |
+| `browser chrome on\|off\|status` | Lets QA sessions use your own Chrome on this machine, after a warning and your `yes` at a terminal, or not (the default). See [Your own Chrome](#your-own-chrome). |
 | `qa set --project NAME [--codebase NAME] [--url URL] [--user USER]`, `qa list`, `qa remove --project NAME [--codebase NAME]` | Manages the test accounts. The password is asked for or read from stdin. |
 | `run` | Runs in the foreground: what the service runs. |
 | `update [--version vX.Y.Z]` | Installs the latest release (or that one) over this binary. A running service keeps the old version until `restart`. |
@@ -721,7 +722,9 @@ only a managed use does. A folder pinned in `config.json` still wins over the cl
   disk need you: `poimo-agent clones` says what to do, then try again in poimo.
 - **Settings of the clone:** it uses HTTPS with `gh`'s login (over SSH when `gh` gives none and your key can read the
   repository). The clone keeps its own rules for that address, so fetches and pushes from its worktrees work whatever your
-  global git config says; that file is not changed, and no token is written.
+  global git config says; that file is not changed, and no token is written. One rule cannot be beaten: a `url.*.insteadOf`
+  for the repository's whole address. With one, poimo-agent neither clones nor starts sessions there (reason `other`).
+- **Only for managed uses:** a use with a folder never works inside `repos`, not even when a root folder contains it.
 - **Always the latest code:** before each new session poimo-agent fetches the default branch GitHub names now. When it
   cannot, no session starts on old code, and poimo gets the reason. (In a checkout of yours, offline, a session starts from
   the last fetch, as before.)
@@ -839,7 +842,8 @@ The QA browser's tests use stand-ins for node and the browser. CI's `browser` jo
 `browser check` for real; locally, run them with `POIMO_AGENT_CONFIG_DIR` set to a scratch folder. With that browser,
 `POIMO_TEST_QA_BROWSER="<profile dir>/browser" go test ./internal/session -run TestRealQA -v` drives it behind
 poimo-agent's guard and, with `POIMO_TEST_REAL_CLAUDE=1`, runs a whole check with your signed-in Claude Code against a
-stand-in poimo and a sign-in page. To change the pinned
+stand-in poimo and a sign-in page. With `POIMO_TEST_REAL_CHROME=1` as well, `TestRealQASessionInChrome` also runs one in
+your own Chrome, on a local test page: a window may appear. To change the pinned
 version, change `PlaywrightMCPVersion` and, in `internal/discovery/qabrowser`, `package.json`, then run
 `npm install --package-lock-only` there.
 
@@ -1212,7 +1216,7 @@ poimo-agent browser install
 poimo-agent qa set --project shop
 ```
 
-**The browser** is not your Chrome: `browser install` downloads a pinned Playwright MCP server (`@playwright/mcp`
+**The browser** is not your Chrome, unless you [turn that on](#your-own-chrome): `browser install` downloads a pinned Playwright MCP server (`@playwright/mcp`
 0.0.88, checked against the hashes in poimo-agent) and only its Chromium headless shell, about 300 MB, into
 `<profile dir>/browser`. It needs Node.js 20 or newer with npm. Nothing is downloaded unless you run it, and an install
 that fails leaves the browser that was there. After an update of poimo-agent that changes the pinned version, the
@@ -1233,6 +1237,7 @@ it starts nothing. A last good check older than 45 minutes counts as `checking`.
 | `system_libraries_missing` | Linux lacks libraries the browser needs. `browser check` prints Playwright's command that installs them (with sudo). |
 | `sandbox_blocked` | The system keeps the browser from making its sandbox, as Ubuntu 23.10 and later do for programs without an AppArmor profile. poimo-agent never turns the sandbox off; see below. |
 | `launch_failed`, `timeout` | The browser does not start, or did not open a page in time. |
+| `chrome_unavailable` | Only with [your own Chrome](#your-own-chrome): it cannot be used now. |
 
 For `sandbox_blocked`, `browser apparmor` prints a profile like the one Ubuntu ships for Chrome, which lets only this
 browser make its sandbox:
@@ -1264,7 +1269,8 @@ declined. It is headless, starts in an empty folder (`<profile dir>/sessions/<id
 off from your own Claude Code setup like a coordinator. It has:
 
 - poimo's MCP server; poimo decides which of its tools a check may use;
-- the QA browser, with nothing kept from one session to the next, and never your Chrome (`--no-chrome`);
+- the QA browser, with nothing kept from one session to the next, and never your Chrome (`--no-chrome`) unless you
+  [turned it on](#your-own-chrome);
 - `upload_screenshot`, which sends an image from the session's folder to an upload address of the poimo server this
   machine is paired with, and nothing else to nowhere else;
 - `Read`, only for its own folder and for the tool results Claude Code saved for it.
@@ -1280,6 +1286,48 @@ poimo-agent out of the transcript, the log and the reason a session ends with. W
 script that spells the password backwards) is beyond that: test your own apps, with an account made for it.
 
 When poimo-agent stops or restarts, a running check ends with that reason and is not resumed: poimo offers it again.
+
+#### Your own Chrome
+
+Some apps only let you in with a login a test account cannot have. You can let this machine's QA sessions use your own
+Chrome instead of the browser above:
+
+```sh
+poimo-agent browser chrome on       # shows the warning below and asks you to type yes
+poimo-agent browser chrome off
+poimo-agent browser chrome status
+```
+
+Before you turn it on:
+
+- **Sessions act with your real accounts.** Whatever that Chrome is signed in to, a session can open and use. It is told
+  to open only the app it tests, in tabs of its own; that is an instruction, not a barrier.
+- A window may appear or take the focus while you work.
+- The content of the pages they open passes through Anthropic's bridge, which connects Claude Code to Chrome.
+- Chrome must be open, with the Claude extension signed in to the same claude.ai account as Claude Code.
+- A session closes its tabs when it ends. One that is stopped midway (a task cancelled, poimo-agent restarted) can leave
+  them open: close them yourself.
+
+It is off until you turn it on, and only you can, at a terminal of this machine: it is `confirmed_at` in this profile's
+`qa-chrome.json`, a file nothing else writes, and nothing poimo sends (a binding, a dispatch, a heartbeat's answer) is
+ever read for it. With that missing, or a file that cannot be read, every QA session starts with `--no-chrome`. A change
+needs no restart and applies to the checks poimo-agent takes after it. One it was just taking when you turned it on stays
+in the separate browser; one that was about to start in your Chrome when you turned it off ends without starting.
+
+With it on, a QA session has the same limits (no shell, no writing of files) and these differences:
+
+- it starts with `--chrome` and no Playwright. Of Chrome's tools it does not get `javascript_tool`, `select_browser`,
+  `switch_browser`, `file_upload`, `upload_image` nor `gif_creator`;
+- it gets the app's address but not the test account: it uses the logins that Chrome has, and hands the task on when the
+  app asks to sign in;
+- one runs at a time on the machine, for all your profiles; other offers are declined meanwhile;
+- `upload_screenshot` also takes the images Chrome saves one folder down (`claude-chrome-screenshots-*/`).
+
+The check of the browser asks Claude Code which browsers it is connected to (`claude --claude-in-chrome-mcp`), with no
+model and without opening a tab, on the same schedule and before each offer. It works only when there is exactly one and
+it is on this machine: the bridge can also offer your Chrome on another computer. Anything else (Chrome closed, the
+extension signed out, two browsers, no answer in time, a Claude Code without that option) is `chrome_unavailable`. It
+shows the connection, not that a page can be drawn: a session whose browser does not respond hands the task on.
 
 ## Stream a session without pairing: `ship`
 
@@ -1349,7 +1397,7 @@ poimo-agent talks to collie over HTTPS:
   `agent_usage` (`[{agent, state: "plan"|"near_limit"|"on_credit", billing: "subscription"|"api", windows: [{name,
   used_percent, resets_at}], until, source: "session"|"probe"|"peer", at}]`, always sent, `[]` when nothing is known)
   is each agent's usage state (see **Agent usage and billing**).
-  `browser` (`{status: "ok"|"failed"|"checking", reason, engine: "playwright", checked_at}`, always sent) is the QA
+  `browser` (`{status: "ok"|"failed"|"checking", reason, engine: "playwright"|"chrome", checked_at}`, always sent) is the QA
   browser as last checked (see **QA browser and test account**): `reason` is null unless it failed, `checked_at`
   (ISO 8601 UTC) null before the first check. It carries no free text, path, app address or account.
   `agent_accounts` (`[{agent, account_key, extra_usage_enabled, billing_type}]`, the last two left out when unknown) is

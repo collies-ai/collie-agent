@@ -109,6 +109,7 @@ func TestPairTurnsCloningOn(t *testing.T) {
 		"kept off":               {`{"clone_repos":false}`, []string{"--force"}, off, "false"},
 		"kept owners":            {`{"clone_repos":["acme"]}`, nil, on + " of acme", `["acme"]`},
 		"kept, not understood":   {`{"clone_repos":"maybe"}`, nil, off, `"maybe"`},
+		"kept, null":             {`{"clone_repos":null}`, []string{"--force"}, off, "null"},
 		"--clone off":            {"", []string{"--clone", "off"}, off, "false"},
 		"--clone on":             {`{"clone_repos":false}`, []string{"--clone", "on"}, on, "true"},
 		"--clone owners":         {"", []string{"--clone", "Acme,you"}, on + " of acme, you", `["acme","you"]`},

@@ -31,7 +31,7 @@ func TestBrowserStatus(t *testing.T) {
 		{"older", seen("", 46*time.Minute), `{"status":"checking","reason":null,"engine":"playwright","checked_at":"2026-12-30T14:14:00Z"}`},
 		{"failed", seen("sandbox_blocked", time.Hour), `{"status":"failed","reason":"sandbox_blocked","engine":"playwright","checked_at":"2026-12-30T14:00:00Z"}`},
 	} {
-		got, _ := json.Marshal(BrowserStatusOf(c.last, now))
+		got, _ := json.Marshal(BrowserStatusOf(c.last, "playwright", now))
 		if string(got) != c.want {
 			t.Errorf("%s:\n got %s\nwant %s", c.name, got, c.want)
 		}

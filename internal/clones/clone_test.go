@@ -409,6 +409,117 @@ func TestRenameKeepsTheFolderAndItsSettingsTogether(t *testing.T) {
 	}
 }
 
+// The person's git config has a rule for the whole address, which no setting of the clone can win: nothing is cloned,
+// fetched or renamed, wherever the rule applies.
+func TestAnAddressThatIsRewrittenIsNotUsed(t *testing.T) {
+	const url = "https://github.com/acme/"
+	rule := func(name string) string {
+		return "[url \"https://elsewhere.invalid/" + name + "\"]\n\tinsteadOf = " + url + name + ".git\n"
+	}
+	isOther := func(t *testing.T, err error) {
+		t.Helper()
+		var failed *Error
+		if !errors.As(err, &failed) || failed.Reason != ReasonOther {
+			t.Errorf("err = %v, want other", err)
+		}
+	}
+	start := func(t *testing.T) (*githubtest.Server, Cloner, *Gate) {
+		gh := githubtest.New(t)
+		gh.Commit("acme/api", "main", "a.txt", "1")
+		return gh, cloner(t, gh), gateFor(&config.CloneRepos{All: true}, "acme/api")
+	}
+	t.Run("before the clone", func(t *testing.T) {
+		gh, c, g := start(t)
+		gh.GlobalConfig(rule("api"))
+		_, err := c.Clone(context.Background(), allowed(t, g))
+		isOther(t, err)
+		for _, call := range gh.Calls() {
+			if strings.HasPrefix(call.Args, "clone") {
+				t.Errorf("ran %+v", call)
+			}
+		}
+		nothingServed(t, c, allowed(t, g))
+	})
+	t.Run("only inside the clone", func(t *testing.T) {
+		gh, c, g := start(t)
+		only := filepath.Join(t.TempDir(), "only")
+		if err := os.WriteFile(only, []byte(rule("api")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		gh.GlobalConfig("[includeIf \"gitdir:**/clone/.git\"]\n\tpath = " + only + "\n")
+		_, err := c.Clone(context.Background(), allowed(t, g))
+		if err == nil {
+			t.Error("cloned")
+		}
+		nothingServed(t, c, allowed(t, g))
+	})
+	t.Run("before a session", func(t *testing.T) {
+		gh, c, g := start(t)
+		dir := mustClone(t, c, allowed(t, g))
+		gh.GlobalConfig(rule("api"))
+		gh.ForgetCalls()
+		_, err := Fetch(context.Background(), dir, "")
+		isOther(t, err)
+		for _, call := range gh.Calls() {
+			if !strings.HasPrefix(call.Args, "remote get-url") {
+				t.Errorf("ran %+v", call)
+			}
+		}
+	})
+	t.Run("pushes only", func(t *testing.T) {
+		gh, c, g := start(t)
+		dir := mustClone(t, c, allowed(t, g))
+		gh.Git(dir, "remote", "set-url", "--push", "origin", "https://elsewhere.invalid/api")
+		_, err := Fetch(context.Background(), dir, "")
+		isOther(t, err)
+	})
+	t.Run("at a rename", func(t *testing.T) {
+		gh, c, g := start(t)
+		dir := mustClone(t, c, allowed(t, g))
+		before, _ := os.ReadFile(filepath.Join(dir, ".git", "config"))
+		gh.GlobalConfig(rule("server"))
+		g.SetCodebases([]machine.Codebase{{CodebaseID: 1, RepoFullName: "acme/server"}})
+		if renamed, err := c.Store.Rename(context.Background(), "acme/api", allowed(t, g)); err == nil || renamed {
+			t.Errorf("rename = %v, %v", renamed, err)
+		}
+		if after, _ := os.ReadFile(filepath.Join(dir, ".git", "config")); string(after) != string(before) || c.Store.Find("acme/server") != "" {
+			t.Errorf("config = %s", after)
+		}
+	})
+}
+
+// gh gives no login and the clone over SSH fails: what passes by itself is tried again, and otherwise the person hears
+// about the login. A second try clones.
+func TestAFailedCloneOverSSHSaysWhy(t *testing.T) {
+	for _, tc := range []struct{ name, ssh, reason string }{
+		{"cut", "echo 'Connection closed by 140.82.121.4 port 22' >&2; exit 128", ReasonNetwork},
+		{"killed", "kill -9 $$", ReasonInterrupted},
+		{"silent", "exec sleep 60", ReasonTimeout},
+		{"full disk", "echo 'fatal: write error: No space left on device' >&2; exit 128", ReasonNoDisk},
+		{"no key", "echo 'git@github.com: Permission denied (publickey).' >&2; exit 128", ReasonNoGhLogin},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gh := githubtest.New(t)
+			gh.Commit("acme/api", "main", "a.txt", "1")
+			c := cloner(t, gh)
+			c.Stall = 2 * time.Second
+			repo := allowed(t, gateFor(&config.CloneRepos{All: true}, "acme/api"))
+			https := "case \"$*\" in *'-- https'*) echo 'fatal: could not read Username' >&2; exit 128;; esac\n"
+			gh.InClone(https + tc.ssh + "\n")
+			gh.NoLogin()
+			var failed *Error
+			if _, err := c.Clone(context.Background(), repo); !errors.As(err, &failed) || failed.Reason != tc.reason {
+				t.Errorf("err = %v, want %s", err, tc.reason)
+			}
+			nothingServed(t, c, repo)
+			// What git does over SSH once the connection is back.
+			gh.InClone(https + "for last; do :; done\n" + gh.RealGit() + " clone --quiet --origin origin '" + gh.Bare("acme/api") + "' \"$last\" && cd \"$last\" && " +
+				gh.RealGit() + " remote set-url origin " + repo.sshURL() + "\n")
+			mustClone(t, c, repo)
+		})
+	}
+}
+
 // A clone someone deletes is not served from memory.
 func TestADeletedCloneIsForgotten(t *testing.T) {
 	gh := githubtest.New(t)

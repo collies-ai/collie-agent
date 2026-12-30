@@ -137,7 +137,7 @@ func cloneHelp(c config.CloneState) string {
 	case clones.ReasonTimeout:
 		why = "GitHub, git or gh took too long to answer."
 	case clones.ReasonOther:
-		why = "git could not clone it, or it has no commits yet."
+		why = "git could not clone it, or it has no commits yet, or a url.*.insteadOf in this machine's git config sends its address elsewhere."
 	default:
 		why = accessHelp(c.Reason)
 	}

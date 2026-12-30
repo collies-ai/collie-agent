@@ -156,6 +156,10 @@ type Runner struct {
 	// CheckBrowser checks the browser of the QA sessions (discovery.Browser.Check): with it, the runner checks it in the
 	// background and reports it in the heartbeat's browser. Nil leaves the field out.
 	CheckBrowser func(ctx context.Context, limit time.Duration) discovery.BrowserCheck
+	// OwnChrome says whether this machine's owner lets QA sessions use their own Chrome now (config.Profile.OwnChrome).
+	OwnChrome func() bool
+	// HoldChrome takes that Chrome for one session, among all the profiles' (discovery.HoldChrome).
+	HoldChrome func() (release func(), err error)
 	// Updater replaces this binary with the release collie asks for (see update.go). Nil: the agent tells collie it
 	// cannot update itself.
 	Updater Updater
@@ -766,7 +770,7 @@ func (r *Runner) allowed() bindings.Allowed {
 		r.exactMu.Unlock()
 	}
 	if r.Clones != nil {
-		a.Own = r.Clones.Folders()
+		a.Own, a.Store = r.Clones.Folders(), r.Clones.Dir
 	}
 	return a
 }
