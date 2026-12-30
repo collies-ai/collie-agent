@@ -60,6 +60,7 @@ type Browser struct {
 // BrowserCheck is what one check of the QA browser found. Reason is "" when it opened a page and took a screenshot.
 // Message says more, for this machine's log and `status` only: it can name local paths, so it is never sent.
 type BrowserCheck struct {
+	Engine  string // BrowserChrome, or "" and BrowserPlaywright for the browser poimo-agent installs
 	Reason  string
 	Message string
 	Version string // the browser's version, when it works
@@ -296,6 +297,8 @@ func BrowserReasonText(reason string) string {
 		return "the system blocks the browser's sandbox"
 	case BrowserTimeout:
 		return "the browser did not answer in time"
+	case BrowserChromeUnavailable:
+		return "the person's Chrome cannot be used"
 	}
 	return "the browser does not start"
 }
@@ -316,6 +319,8 @@ func (b Browser) BrowserHint(c BrowserCheck, program string) string {
 		return fmt.Sprintf("sudo %s %s install-deps chromium-headless-shell", shellQuote(node), shellQuote(filepath.Join(b.Root(), "node_modules", "playwright-core", "cli.js")))
 	case BrowserSandboxBlocked:
 		return fmt.Sprintf("%s apparmor | sudo tee /etc/apparmor.d/%s >/dev/null && sudo apparmor_parser -r /etc/apparmor.d/%s (lets this browser, and nothing else, use its sandbox)", program, b.Name, b.Name)
+	case BrowserChromeUnavailable:
+		return "open Chrome on this machine, with the Claude extension signed in to the same claude.ai account as Claude Code and no other computer's Chrome connected; or stop using it: " + program + " chrome off"
 	case BrowserTimeout:
 		return "try again when the machine is less busy: " + program + " check"
 	}
