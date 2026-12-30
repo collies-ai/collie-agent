@@ -49,12 +49,8 @@ func (q QAAccount) Validate() error {
 	if q.Project == "" {
 		return errors.New("the test account needs a project")
 	}
-	u, err := url.Parse(q.AppURL)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return errors.New("the app's address must be an http or https URL, e.g. https://staging.example.com")
-	}
-	if u.User != nil {
-		return errors.New("the app's address must not have a user or a password in it")
+	if err := q.ValidateAppURL(); err != nil {
+		return err
 	}
 	if q.Username == "" {
 		return errors.New("the test account needs a user")
@@ -68,30 +64,60 @@ func (q QAAccount) Validate() error {
 	return nil
 }
 
-// QAChrome says when the person confirmed, after the warning, that QA sessions may use their own Chrome.
-type QAChrome struct {
+// ValidateAppURL says what is wrong with the app's address, never quoting it.
+func (q QAAccount) ValidateAppURL() error {
+	u, err := url.Parse(q.AppURL)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return errors.New("the app's address must be an http or https URL, e.g. https://staging.example.com")
+	}
+	if u.User != nil {
+		return errors.New("the app's address must not have a user or a password in it")
+	}
+	return nil
+}
+
+// ownChrome is what qa-chrome.json holds: when the person confirmed, after the warning, that QA sessions may use their
+// own Chrome. It has a file of its own so that nothing that saves other settings, maybe read before the person took it
+// back, can write it again.
+type ownChrome struct {
 	ConfirmedAt time.Time `json:"confirmed_at"`
 }
 
-// OwnChrome says whether QA sessions use the person's own Chrome. It is read from this machine's config.json every
-// time, so a change needs no restart, and nothing the server sends is part of it. Without a confirmation, or with a
-// config that cannot be read, they do not.
+// OwnChromeSince is when the person let QA sessions use their own Chrome, or zero when they did not: also without a
+// confirmation. It is read every time, so a change needs no restart, and nothing the server sends is part of it.
+func (p Profile) OwnChromeSince() (time.Time, error) {
+	b, err := os.ReadFile(p.OwnChromePath())
+	if errors.Is(err, os.ErrNotExist) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	var c ownChrome
+	if err := json.Unmarshal(b, &c); err != nil {
+		return time.Time{}, fmt.Errorf("reading %s: %w", p.OwnChromePath(), err)
+	}
+	return c.ConfirmedAt, nil
+}
+
+// OwnChrome says whether QA sessions use the person's own Chrome. With a file that cannot be read they do not.
 func (p Profile) OwnChrome() bool {
-	s, err := p.LoadSettings()
-	return err == nil && s.QAChrome != nil && !s.QAChrome.ConfirmedAt.IsZero()
+	since, err := p.OwnChromeSince()
+	return err == nil && !since.IsZero()
 }
 
 // SetOwnChrome turns that on, as confirmed at a time, or off with the zero time.
 func (p Profile) SetOwnChrome(confirmed time.Time) error {
-	s, err := p.LoadSettings()
-	if err != nil {
+	if confirmed.IsZero() {
+		if err := os.Remove(p.OwnChromePath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if err := p.EnsureDir(); err != nil {
 		return err
 	}
-	s.QAChrome = nil
-	if !confirmed.IsZero() {
-		s.QAChrome = &QAChrome{ConfirmedAt: confirmed.UTC().Truncate(time.Second)}
-	}
-	return p.SaveSettings(s)
+	return writePrivate(p.OwnChromePath(), ownChrome{ConfirmedAt: confirmed.UTC().Truncate(time.Second)})
 }
 
 // LoadQAAccounts reads the test accounts; a missing file is none.

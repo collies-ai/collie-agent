@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/collies-ai/collie-agent/internal/bindings"
@@ -40,10 +39,9 @@ type QA struct {
 	// Server is the server this machine is paired with: a screenshot goes only there.
 	Server string
 	// OwnChrome says whether this machine's owner lets QA sessions use their own Chrome now (config.Profile.OwnChrome).
-	// Nothing else can: not the binding, not the dispatch. Nil is no.
+	// Nothing else can: not the binding, not the dispatch. Nil is no. A session uses it only when its offer was checked
+	// with it too (dispatch.Session.Chrome).
 	OwnChrome func() bool
-	// ChromeLock is the file a session in that Chrome locks, so one runs at a time on the machine.
-	ChromeLock string
 }
 
 // QAMCPCommand is the poimo-agent command, not for people, that runs a QA session's MCP servers: `browser` and `upload`.
@@ -209,34 +207,17 @@ func (m *Manager) canRunQA(agent, binary string) error {
 	return nil
 }
 
-// holdChrome decides whether a QA session about to start runs in the person's own Chrome and, if so, holds it for that
-// session alone. release is nil when it does not.
-func (q *QA) holdChrome() (release func(), err error) {
-	if q.OwnChrome == nil || !q.OwnChrome() {
-		return nil, nil
-	}
-	if err := os.MkdirAll(filepath.Dir(q.ChromeLock), 0o700); err != nil {
-		return nil, fmt.Errorf("the person's Chrome cannot be held for a session: %w", err)
-	}
-	f, err := os.OpenFile(q.ChromeLock, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("the person's Chrome cannot be held for a session: %w", err)
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		f.Close()
-		return nil, errors.New("another QA session is using the person's Chrome: one runs at a time")
-	}
-	return func() { f.Close() }, nil
-}
-
 // prepareQA finds the browser and the test account of a QA session, and writes the account where only the browser's MCP
 // server reads it. From here on both values are redacted from all the session sends or logs.
 //
 // A session in the person's Chrome gets no account: it uses the app as that Chrome is signed in to it.
 func (m *Manager) prepareQA(ctx context.Context, s dispatch.Session, dir, work string) (*QALaunch, error) {
-	m.mu.Lock()
-	_, chrome := m.qaChrome[s.ID]
-	m.mu.Unlock()
+	// One accepted with the separate browser stays in it, whatever the person turned on since: nobody checked which Chrome
+	// it would get.
+	chrome := s.Chrome
+	if chrome && (m.QA.OwnChrome == nil || !m.QA.OwnChrome()) {
+		return nil, errors.New("the person turned off QA in their own Chrome before the session started")
+	}
 	q := &QALaunch{Program: m.QA.Program, Chrome: chrome, Shots: work, Origin: originOf(m.QA.Server), Alias: originOf(mcpURL(s))}
 	if !chrome {
 		b := m.QA.Browser
@@ -270,6 +251,9 @@ func (m *Manager) prepareQA(ctx context.Context, s dispatch.Session, dir, work s
 	m.qaSecrets[s.ID] = []string{acct.Username, acct.Password}
 	m.mu.Unlock()
 	if chrome {
+		if err := acct.ValidateAppURL(); err != nil {
+			return nil, fmt.Errorf("the test account on this machine is not valid: %w", err)
+		}
 		q.AppURL = acct.AppURL
 		return q, nil
 	}

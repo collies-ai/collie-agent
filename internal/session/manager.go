@@ -158,7 +158,6 @@ type Manager struct {
 	// agentSessions are the agent session ids running coordinator sessions hold, so two never run one at once.
 	agentSessions map[string]bool
 	qaSecrets     map[int64][]string    // running QA sessions' test account
-	qaChrome      map[int64]func()      // running QA sessions in the person's own Chrome, and what lets go of it
 	blocks        map[string]agentBlock // agents this machine must not run for now (block)
 	onRevoked     func(error)
 	onAuth        func(agent, message string)
@@ -805,19 +804,6 @@ func (m *Manager) start(ctx context.Context, s dispatch.Session, done func()) er
 		m.mu.Unlock()
 		return fmt.Errorf("at capacity (%d sessions)", m.MaxConcurrency)
 	}
-	if s.Dispatch.Purpose == bindings.QAPurpose {
-		release, err := m.QA.holdChrome()
-		if err != nil {
-			m.mu.Unlock()
-			return err
-		}
-		if release != nil {
-			if m.qaChrome == nil {
-				m.qaChrome = map[int64]func(){}
-			}
-			m.qaChrome[s.ID] = release
-		}
-	}
 	m.running[s.ID] = capped
 	m.mu.Unlock()
 	m.launch(s.ID, done, func() { m.run(ctx, s, a, path, nil) })
@@ -837,10 +823,6 @@ func (m *Manager) launch(id int64, done func(), f func()) {
 			delete(m.stopping, id)
 			delete(m.stops, id)
 			delete(m.qaSecrets, id)
-			if release := m.qaChrome[id]; release != nil {
-				release()
-				delete(m.qaChrome, id)
-			}
 			m.mu.Unlock()
 			if done != nil {
 				done()

@@ -25,6 +25,21 @@ type Session struct {
 	// can run it and the local pin allows it, otherwise the binding's agent for the purpose.
 	Agent    string
 	Accepted machine.Accepted
+	// Chrome is a QA session whose offer was accepted with the person's own Chrome, checked and held for it.
+	Chrome bool
+}
+
+// QABrowser is the browser an offer was checked with, and the only one its session may use.
+type QABrowser struct {
+	Chrome bool // the person's own
+	// Release, when set, lets go of it. It is called once: when the session ended, or did not come to be.
+	Release func()
+}
+
+func (b QABrowser) release() {
+	if b.Release != nil {
+		b.Release()
+	}
 }
 
 // Sessions runs accepted sessions (step 9: a worktree and an agent process per session). Start must not block for
@@ -63,11 +78,9 @@ type Dispatcher struct {
 	Log      *log.Logger
 	// MaxConcurrency is the machine-wide limit of sessions at once.
 	MaxConcurrency int
-	// BrowserReady opens the QA browser and says why it does not work. It is asked before every QA offer is accepted;
-	// without it none is.
-	BrowserReady func(ctx context.Context) error
-	// OneQA says whether QA sessions run one at a time now: they do in the person's own Chrome.
-	OneQA func() bool
+	// BrowserReady checks the browser QA sessions use now, and says why one cannot run. It is asked before every QA offer
+	// is accepted; without it none is.
+	BrowserReady func(ctx context.Context) (QABrowser, error)
 	// QAEnded, when set, is called after each QA session: its browser may be what failed.
 	QAEnded func()
 
@@ -238,8 +251,10 @@ func (d *Dispatcher) Handle(ctx context.Context, m machine.Dispatch) error {
 	}
 
 	// The browser may have broken since its last check: collie offers the work elsewhere instead of losing an attempt.
+	var browser QABrowser
 	if m.Purpose == bindings.QAPurpose {
-		if err := d.browserReady(ctx); err != nil {
+		var err error
+		if browser, err = d.browserReady(ctx); err != nil {
 			d.release(key)
 			if ctx.Err() != nil {
 				d.forget(key) // shutting down says nothing about the browser
@@ -252,6 +267,7 @@ func (d *Dispatcher) Handle(ctx context.Context, m machine.Dispatch) error {
 	acc, err := d.API.Ack(ctx, m.DispatchID, true, "", agent)
 	if err != nil {
 		d.release(key)
+		browser.release()
 		if errors.Is(err, machine.ErrRevoked) {
 			return err
 		}
@@ -268,13 +284,14 @@ func (d *Dispatcher) Handle(ctx context.Context, m machine.Dispatch) error {
 		sid = m.SessionID
 	}
 	d.promote(key, sid, b.RunnerID)
-	s := Session{ID: sid, Dispatch: m, Binding: b, Agent: agent, Accepted: *acc}
+	s := Session{ID: sid, Dispatch: m, Binding: b, Agent: agent, Accepted: *acc, Chrome: browser.Chrome}
 	where := b.Folder
 	if where == "" {
 		where = "a scratch dir"
 	}
 	d.logf("accepted dispatch %d (%s %s) as session %d with %s in %s", m.DispatchID, m.Kind, m.Reference, sid, agent, where)
 	done := func() {
+		browser.release()
 		d.finish(sid)
 		if m.Purpose == bindings.QAPurpose && d.QAEnded != nil {
 			d.QAEnded()
@@ -282,14 +299,15 @@ func (d *Dispatcher) Handle(ctx context.Context, m machine.Dispatch) error {
 	}
 	if err := d.Sessions.Start(ctx, s, done); err != nil {
 		d.logf("session %d did not start: %v", sid, err)
+		browser.release()
 		d.finish(sid)
 	}
 	return nil
 }
 
-func (d *Dispatcher) browserReady(ctx context.Context) error {
+func (d *Dispatcher) browserReady(ctx context.Context) (QABrowser, error) {
 	if d.BrowserReady == nil {
-		return errors.New("this poimo-agent has no QA browser to check")
+		return QABrowser{}, errors.New("this poimo-agent has no QA browser to check")
 	}
 	return d.BrowserReady(ctx)
 }
@@ -361,8 +379,7 @@ func (d *Dispatcher) reserve(key int64, m machine.Dispatch) (string, bindings.Bi
 		d.logf("dispatch %d names %s, running %s instead: %s", m.DispatchID, m.Agent, agent, why)
 	}
 	uncapped := Uncapped(m.Purpose)
-	qa := m.Purpose == bindings.QAPurpose
-	busy, busyRunner, busyQA := 0, 0, false
+	busy, busyRunner := 0, 0
 	for _, slots := range []map[int64]slot{d.running, d.reserved} {
 		for _, s := range slots {
 			if !s.uncapped {
@@ -371,7 +388,6 @@ func (d *Dispatcher) reserve(key int64, m machine.Dispatch) (string, bindings.Bi
 			if s.runner == b.RunnerID {
 				busyRunner++
 			}
-			busyQA = busyQA || s.qa
 		}
 	}
 	if max := d.MaxConcurrency; max > 0 && !uncapped && busy >= max {
@@ -380,10 +396,7 @@ func (d *Dispatcher) reserve(key int64, m machine.Dispatch) (string, bindings.Bi
 	if busyRunner >= b.MaxConcurrency {
 		return fmt.Sprintf("binding at capacity (%d of %d sessions)", busyRunner, b.MaxConcurrency), b, ""
 	}
-	if qa && busyQA && d.OneQA != nil && d.OneQA() {
-		return "this machine runs one QA session at a time: they share the person's Chrome", b, ""
-	}
-	d.reserved[key] = slot{runner: b.RunnerID, uncapped: uncapped, qa: qa}
+	d.reserved[key] = slot{runner: b.RunnerID, uncapped: uncapped}
 	return "", b, agent
 }
 
@@ -391,7 +404,6 @@ func (d *Dispatcher) reserve(key int64, m machine.Dispatch) (string, bindings.Bi
 type slot struct {
 	runner   int64
 	uncapped bool
-	qa       bool
 }
 
 // uncappedPurposes are the purposes whose sessions neither count against the machine-wide MaxConcurrency nor wait for

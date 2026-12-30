@@ -121,9 +121,6 @@ const chromeWarning = `QA sessions will use your own Chrome on this machine inst
 func (a *App) browserChrome(p config.Profile, arg string) int {
 	switch arg {
 	case "on":
-		if _, err := p.LoadSettings(); err != nil {
-			return a.fail(err)
-		}
 		if p.OwnChrome() {
 			fmt.Fprintln(a.Stdout, "QA sessions already use your own Chrome.")
 			return exitOK
@@ -144,20 +141,20 @@ func (a *App) browserChrome(p config.Profile, arg string) int {
 		return exitOK
 	case "off":
 		if err := p.SetOwnChrome(time.Time{}); err != nil {
-			return a.fail(fmt.Errorf("%w (QA sessions do not use your Chrome while this file cannot be read)", err))
+			return a.fail(err)
 		}
 		fmt.Fprintln(a.Stdout, "Off: the QA sessions that start from now on use the browser poimo-agent installs, never your Chrome. One that is running goes on as it started.")
 		return exitOK
 	case "status":
-		s, err := p.LoadSettings()
+		since, err := p.OwnChromeSince()
 		if err != nil {
 			return a.fail(fmt.Errorf("%w (QA sessions do not use your Chrome while this file cannot be read)", err))
 		}
-		if !p.OwnChrome() {
+		if since.IsZero() {
 			fmt.Fprintln(a.Stdout, "Off: QA sessions never use your Chrome.")
 			return exitOK
 		}
-		fmt.Fprintf(a.Stdout, "On since %s: QA sessions use your own Chrome.\n", s.QAChrome.ConfirmedAt.Local().Format(time.RFC3339))
+		fmt.Fprintf(a.Stdout, "On since %s: QA sessions use your own Chrome.\n", since.Local().Format(time.RFC3339))
 		return exitOK
 	}
 	fmt.Fprintf(a.Stderr, "poimo-agent: unknown browser chrome command %q (on, off or status)\n", arg)

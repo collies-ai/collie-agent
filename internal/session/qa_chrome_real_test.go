@@ -100,7 +100,7 @@ func TestRealQASessionInChrome(t *testing.T) {
 		poimo              *qaPoimo
 		ended              time.Time
 	}
-	// start returns once the session's launch is decided.
+	// start returns once the session's browser is decided. The one in Chrome needs it still on when it launches.
 	start := func(name string, id int64) <-chan result {
 		t.Helper()
 		page, p, logs := newLocalPage(t), newQAPoimo(t), &syncBuffer{}
@@ -108,11 +108,12 @@ func TestRealQASessionInChrome(t *testing.T) {
 "lease_token": "lease-1", "runner_rules": ["Close with report_progress: kind done, verify_result, verify_steps, verify_observed and image_ids. Then end."]}`, page.URL+"/")
 		m := &Manager{API: machine.NewClient(p.URL, "cm_machine", "test"), Dir: filepath.Join(base, name), MaxConcurrency: 1, KillGrace: 5 * time.Second,
 			Log: log.New(logs, "", 0), LookPath: func(string) (string, error) { return claude, nil },
-			QA: &QA{Browser: browser, Program: program, Server: p.URL, Accounts: profile.LoadQAAccounts, OwnChrome: profile.OwnChrome, ChromeLock: filepath.Join(base, "chrome.lock")}}
+			QA: &QA{Browser: browser, Program: program, Server: p.URL, Accounts: profile.LoadQAAccounts, OwnChrome: profile.OwnChrome}}
 		s := dispatch.Session{ID: id, Agent: "claude",
 			Dispatch: machine.Dispatch{DispatchID: id, SessionID: id, Kind: "verify", Purpose: "qa-browser", Reference: "5", Project: "shop", Codebase: "web"},
 			Accepted: machine.Accepted{SessionID: id, SessionToken: "cms_secret", MCPURL: p.URL + "/mcp", ExpiresAt: time.Now().Add(time.Hour)}}
 		s.Binding.Purpose = "qa-browser"
+		s.Chrome = profile.OwnChrome() // as the offer's check found it
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(func() { cancel(); m.Wait() })
 		done := make(chan struct{})
@@ -144,11 +145,11 @@ func TestRealQASessionInChrome(t *testing.T) {
 
 	before := start("before", 1)
 	chrome("on")
-	during := start("during", 2)
+	during := <-start("during", 2)
 	chrome("off")
 	after := start("after", 3)
 
-	for _, r := range []result{<-before, <-during, <-after} {
+	for _, r := range []result{<-before, during, <-after} {
 		var init struct {
 			Tools []string `json:"tools"`
 		}

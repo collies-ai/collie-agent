@@ -2,23 +2,26 @@ package session
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/collies-ai/collie-agent/internal/config"
+	"github.com/collies-ai/collie-agent/internal/dispatch"
 )
 
-// In the person's Chrome a session has the same limits, no account and no Playwright, and runs alone on the machine.
+// In the person's Chrome a session has the same limits, no account and no Playwright, whatever the owner switches after it starts.
 func TestAQASessionInThePersonsChrome(t *testing.T) {
 	m, _, out, _ := qaEnv(t)
 	m.QA.Browser.Dir += "-gone" // not needed
-	m.QA.ChromeLock = filepath.Join(t.TempDir(), "config", "chrome.lock")
 	on := true
 	m.QA.OwnChrome = func() bool { return on }
 	m.MaxConcurrency = 3
 	t.Setenv("FAKE_STAY", "1")
-	if err := m.Start(context.Background(), qaSession(1, "shop", "web", "web"), nil); err != nil {
+	if err := m.Start(context.Background(), inChrome(qaSession(1, "shop", "web", "web")), nil); err != nil {
 		t.Fatal(err)
 	}
 	fakeBrowserPid(t, out, "1")
@@ -58,22 +61,54 @@ func TestAQASessionInThePersonsChrome(t *testing.T) {
 		t.Errorf("environment:\n%s", environ)
 	}
 
-	// Another one waits its turn, also from another profile's poimo-agent; turning it off does not touch the first.
-	if err := m.Start(context.Background(), qaSession(2, "shop", "web", "web"), nil); err == nil || !strings.Contains(err.Error(), "one runs at a time") {
-		t.Errorf("a second session: %v", err)
-	}
-	if _, err := (&QA{OwnChrome: m.QA.OwnChrome, ChromeLock: m.QA.ChromeLock}).holdChrome(); err == nil {
-		t.Error("another profile took the same Chrome")
-	}
+	// Turning it off does not touch the one that runs.
 	on = false
 	m.Stop(1, "enough")
 	m.Wait()
-	on = true
-	release, err := m.QA.holdChrome()
-	if err != nil {
-		t.Fatalf("the first session did not let go of Chrome: %v", err)
+}
+
+// inChrome is a session whose offer was checked with the person's Chrome.
+func inChrome(s dispatch.Session) dispatch.Session {
+	s.Chrome = true
+	return s
+}
+
+// The browser is the one the offer was checked with, and the person's Chrome only while they still let it.
+func TestTheOwnerSwitchesAfterTheOfferWasChecked(t *testing.T) {
+	m, _, out, logs := qaEnv(t)
+	m.QA.OwnChrome = func() bool { return true }
+	run(t, m, qaSession(1, "shop", "web", "web"))
+	if args := strings.Split(read(t, filepath.Join(out, "1", "args")), "\n"); !slices.Contains(args, "--no-chrome") || slices.Contains(args, "--chrome") {
+		t.Errorf("turned on after the check: arguments %q", args)
 	}
-	release()
+	for id, own := range map[int64]func() bool{2: func() bool { return false }, 3: nil} {
+		m.QA.OwnChrome = own
+		run(t, m, inChrome(qaSession(id, "shop", "web", "web")))
+		if _, err := os.Stat(filepath.Join(out, fmt.Sprint(id), "args")); err == nil {
+			t.Error("turned off after the check: the agent was started")
+		}
+	}
+	if !strings.Contains(logs.String(), "turned off QA in their own Chrome") {
+		t.Errorf("log:\n%s", logs)
+	}
+}
+
+// The app's address goes to the model, so one written by hand in qa.json with a password in it does not.
+func TestAnAddressWithAPasswordIsNotGivenToASessionInChrome(t *testing.T) {
+	for _, address := range []string{"https://ana:s3cret-pw@web.example.com", "file:///etc/passwd", "javascript:alert(1)"} {
+		m, _, out, logs := qaEnv(t)
+		m.QA.OwnChrome = func() bool { return true }
+		m.QA.Accounts = func() ([]config.QAAccount, error) {
+			return []config.QAAccount{{Project: "shop", AppURL: address, Username: qaUser, Password: qaPassword}}, nil
+		}
+		run(t, m, inChrome(qaSession(1, "shop", "web", "web")))
+		if _, err := os.Stat(filepath.Join(out, "1", "args")); err == nil {
+			t.Errorf("%s: the agent was started", address)
+		}
+		if strings.Contains(logs.String(), address) || !strings.Contains(logs.String(), "the app's address must") {
+			t.Errorf("%s: log:\n%s", address, logs)
+		}
+	}
 }
 
 func TestScreenshotsChromeSaved(t *testing.T) {

@@ -594,6 +594,12 @@ func (a *App) run(p config.Profile, args []string) int {
 		return a.checkBrowser(ctx, p, limit)
 	}
 	r.OwnChrome = p.OwnChrome
+	chromeLock, err := config.ChromeLockPath()
+	if err != nil {
+		logger.Print(err)
+		return exitError
+	}
+	r.HoldChrome = func() (func(), error) { return discovery.HoldChrome(chromeLock) }
 	if exe != "" {
 		r.Updater = a.updater(exe)
 	} else {
@@ -609,14 +615,9 @@ func (a *App) run(p config.Profile, args []string) int {
 		if max <= 0 {
 			max = agent.DefaultMaxConcurrency
 		}
-		chromeLock, err := config.ChromeLockPath()
-		if err != nil {
-			logger.Print(err)
-			return exitError
-		}
 		r.Sessions = &session.Manager{API: sapi, Dir: filepath.Join(p.Dir, "sessions"), Log: logger, MaxConcurrency: max, Setup: settings.SessionSetup, RepoSetup: settings.RepoSetup, PhoneNotifications: settings.PhoneNotifications,
 			RemoteControl: settings.RemoteControl, Secrets: []string{creds.MachineToken},
-			QA: &session.QA{Browser: a.qaBrowser(p), Accounts: p.LoadQAAccounts, Program: exe, Server: creds.Server, OwnChrome: p.OwnChrome, ChromeLock: chromeLock}}
+			QA: &session.QA{Browser: a.qaBrowser(p), Accounts: p.LoadQAAccounts, Program: exe, Server: creds.Server, OwnChrome: p.OwnChrome}}
 	}
 	logger.Printf("poimo-agent %s running as machine #%s with %s (profile %q, %d root folders, discovery %v)", version.Version, creds.MachineID, creds.Server, p.Name, len(settings.RootFolders), settings.DiscoverFrom())
 	if err := r.Loop(a.ctx()); err != nil {

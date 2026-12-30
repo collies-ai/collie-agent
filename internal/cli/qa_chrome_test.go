@@ -56,10 +56,12 @@ type chromeCollie struct {
 	offers     []int
 	acks       map[string]string
 	heartbeats []string
+	finished   map[string]string // the body, by session
+	onAck      func() // runs while an offer is being acked
 }
 
 func newChromeCollie(t *testing.T) *chromeCollie {
-	c := &chromeCollie{acks: map[string]string{}}
+	c := &chromeCollie{acks: map[string]string{}, finished: map[string]string{}}
 	c.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		c.mu.Lock()
@@ -86,12 +88,20 @@ func newChromeCollie(t *testing.T) *chromeCollie {
 			fmt.Fprintf(w, `{"dispatches":[%s]}`, strings.Join(out, ","))
 		case strings.HasSuffix(path, "/ack"):
 			id := strings.Split(path, "/")[1]
+			if c.onAck != nil {
+				c.onAck()
+			}
 			c.acks[id] = string(body)
 			fmt.Fprintf(w, `{"session_id":%s,"dispatch_id":%s,"session_token":"cms_x","mcp_url":%q,"expires_at":%q,%s}`, id, id, c.URL+"/mcp", time.Now().Add(time.Hour).Format(time.RFC3339), asksForChrome)
 		case strings.HasSuffix(path, "/transcript"):
 			var batch struct{ Seq int }
 			_ = json.Unmarshal(body, &batch)
 			fmt.Fprintf(w, `{"acked_seq":%d}`, batch.Seq)
+		case strings.HasSuffix(path, "/events"):
+			if strings.Contains(string(body), `"event":"finished"`) {
+				c.finished[strings.Split(path, "/")[1]] = string(body)
+			}
+			fmt.Fprint(w, `{}`)
 		case r.URL.Path == "/cable":
 			w.WriteHeader(http.StatusServiceUnavailable)
 		default:
@@ -112,7 +122,7 @@ func waitUntil(t *testing.T, what string, ok func() bool) {
 }
 
 // G544 C4, with one service that never restarts and a server that asks for the person's Chrome in everything it says:
-// a session gets that Chrome only while the person's own confirmation is in this machine's config.
+// a session gets that Chrome only while the person's own confirmation is on this machine.
 func TestOnlyThisMachinesOwnerPutsQAInTheirChrome(t *testing.T) {
 	h := newHarness(t, "linux")
 	bin, out := t.TempDir(), t.TempDir()
@@ -190,8 +200,8 @@ func TestOnlyThisMachinesOwnerPutsQAInTheirChrome(t *testing.T) {
 		// It ended and let go of Chrome before the next one.
 		waitUntil(t, "end of the session "+when, func() bool { _, err := os.Stat(filepath.Join(p.Dir, "sessions", id)); return os.IsNotExist(err) })
 	}
-	config := func(text string) {
-		if err := os.WriteFile(p.SettingsPath(), []byte(text), 0o600); err != nil {
+	write := func(path, text string) {
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -212,16 +222,20 @@ func TestOnlyThisMachinesOwnerPutsQAInTheirChrome(t *testing.T) {
 
 	started("with no setting", false)
 	for name, text := range map[string]string{
-		"not confirmed":   `{"root_folders":[],"qa_chrome":{}}`,
-		"on by hand":      `{"root_folders":[],"qa_chrome":{"on":true}}`,
-		"null":            `{"root_folders":[],"qa_chrome":null}`,
-		"unreadable":      `{"root_folders":[],"qa_chrome":{"confirmed_at":"2026-01-01T00:00:00Z"}`,
-		"of another type": `{"root_folders":[],"qa_chrome":true}`,
+		"not confirmed":   `{}`,
+		"on by hand":      `{"on":true}`,
+		"null":            `null`,
+		"unreadable":      `{"confirmed_at":"2026-01-01T00:00:00Z"`,
+		"of another type": `true`,
 	} {
-		config(text)
+		write(p.OwnChromePath(), text)
 		started(name, false)
 	}
-	config(`{"root_folders":[]}`)
+	if err := os.Remove(p.OwnChromePath()); err != nil {
+		t.Fatal(err)
+	}
+	write(p.SettingsPath(), `{"root_folders":[],"qa_chrome":{"confirmed_at":"2026-01-01T00:00:00Z"}}`)
+	started("in another file", false)
 	h.app.IsTerminal = func() bool { return true }
 	h.app.Stdin = strings.NewReader("no\n")
 	if code := h.run("browser", "chrome", "on"); code != exitError {
@@ -246,6 +260,30 @@ func TestOnlyThisMachinesOwnerPutsQAInTheirChrome(t *testing.T) {
 		lastEngine("failed", "chrome")
 	}
 	browsers(chromeHere)
+
+	// The owner switches while the offer is being accepted: never a Chrome nobody checked, nor one they took back.
+	during := func(confirmed time.Time) {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		srv.onAck = func() {
+			if err := p.SetOwnChrome(confirmed); err != nil {
+				t.Error(err)
+			}
+			srv.onAck = nil
+		}
+	}
+	during(time.Time{})
+	gone := offer()
+	if ack := ackOf(gone); !strings.Contains(ack, `"accepted":true`) {
+		t.Errorf("turned off during the ack: %s", ack)
+	}
+	waitUntil(t, "end of the session turned off during its ack", func() bool { srv.mu.Lock(); defer srv.mu.Unlock(); return srv.finished[gone] != "" })
+	if _, err := os.Stat(filepath.Join(out, gone+".args")); err == nil {
+		t.Error("turned off during the ack: the agent was started")
+	}
+	during(time.Now())
+	started("turned on during its ack", false)
+	started("turned on before", true)
 
 	if code := h.run("browser", "chrome", "off"); code != exitOK {
 		t.Errorf("browser chrome off = %d: %s", code, h.err)
@@ -308,3 +346,32 @@ func TestBrowserChromeCommand(t *testing.T) {
 		}
 	}
 }
+
+// A question left open while the person takes Chrome back: answering it saves the settings read before, and only those.
+func TestSavingOldSettingsDoesNotTurnChromeOnAgain(t *testing.T) {
+	h := newHarness(t, "linux")
+	p, _ := config.Resolve("")
+	if err := p.SetOwnChrome(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	h.app.IsTerminal = func() bool { return true }
+	h.app.Stdin = readerFunc(func(b []byte) (int, error) {
+		if err := p.SetOwnChrome(time.Time{}); err != nil {
+			t.Error(err)
+		}
+		return copy(b, "y\n"), nil
+	})
+	if err := h.app.askDiscover(p, nil); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := p.LoadSettings(); err != nil || s.Discover == nil {
+		t.Fatalf("the answer was not saved: %+v, %v", s, err)
+	}
+	if p.OwnChrome() {
+		t.Error("QA sessions use the person's Chrome again")
+	}
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(b []byte) (int, error) { return f(b) }

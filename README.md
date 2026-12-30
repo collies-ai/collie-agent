@@ -1236,10 +1236,11 @@ Before you turn it on:
 - A session closes its tabs when it ends. One that is stopped midway (a task cancelled, poimo-agent restarted) can leave
   them open: close them yourself.
 
-It is off until you turn it on, and only you can, at a terminal of this machine: it is `qa_chrome.confirmed_at` in this
-profile's `config.json`, and nothing poimo sends (a binding, a dispatch, a heartbeat's answer) is ever read for it. With
-that missing, or a `config.json` that cannot be read, every QA session starts with `--no-chrome`. A change needs no
-restart and applies to the sessions that start after it.
+It is off until you turn it on, and only you can, at a terminal of this machine: it is `confirmed_at` in this profile's
+`qa-chrome.json`, a file nothing else writes, and nothing poimo sends (a binding, a dispatch, a heartbeat's answer) is
+ever read for it. With that missing, or a file that cannot be read, every QA session starts with `--no-chrome`. A change
+needs no restart and applies to the checks poimo-agent takes after it. One it was just taking when you turned it on stays
+in the separate browser; one that was about to start in your Chrome when you turned it off ends without starting.
 
 With it on, a QA session has the same limits (no shell, no writing of files) and these differences:
 

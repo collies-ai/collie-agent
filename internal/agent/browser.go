@@ -9,6 +9,7 @@ import (
 	"github.com/collies-ai/collie-agent/internal/bindings"
 	"github.com/collies-ai/collie-agent/internal/config"
 	"github.com/collies-ai/collie-agent/internal/discovery"
+	"github.com/collies-ai/collie-agent/internal/dispatch"
 	"github.com/collies-ai/collie-agent/internal/machine"
 )
 
@@ -136,24 +137,43 @@ func (r *Runner) browserLoop(ctx context.Context) error {
 	}
 }
 
-// browserReady opens the QA browser before a QA offer is accepted and says why it does not work, in words that name
-// nothing of this machine: they go to collie. A failure is in the next heartbeat, sent now, and the browser is checked
-// again as after any failed check.
-func (r *Runner) browserReady(ctx context.Context) error {
+// browserReady checks the browser QA sessions use now before a QA offer is accepted, and says why it does not work, in
+// words that name nothing of this machine: they go to collie. A failure is in the next heartbeat, sent now, and the
+// browser is checked again as after any failed check. The person's Chrome is taken before it is checked, so the session
+// that gets it is the one it was checked for.
+func (r *Runner) browserReady(ctx context.Context) (dispatch.QABrowser, error) {
+	none := dispatch.QABrowser{}
 	if r.CheckBrowser == nil {
-		return errors.New("this poimo-agent has no QA browser to check")
+		return none, errors.New("this poimo-agent has no QA browser to check")
+	}
+	b := dispatch.QABrowser{Chrome: r.engine() == discovery.BrowserChrome, Release: func() {}}
+	if b.Chrome {
+		if r.HoldChrome == nil {
+			return none, errors.New("the person's Chrome cannot be reserved for a session")
+		}
+		release, err := r.HoldChrome()
+		if err != nil {
+			return none, err
+		}
+		b.Release = release
 	}
 	c := r.CheckBrowser(ctx, BrowserOfferLimit)
 	if ctx.Err() != nil {
-		return ctx.Err()
+		b.Release()
+		return none, ctx.Err()
 	}
 	r.browserChecked(c)
-	if c.OK() {
-		return nil
+	if !c.OK() {
+		b.Release()
+		r.signalBeat()
+		time.AfterFunc(BrowserRecheckFailed, r.kickBrowser)
+		return none, errors.New("the QA browser does not work: " + discovery.BrowserReasonText(c.Reason))
 	}
-	r.signalBeat()
-	time.AfterFunc(BrowserRecheckFailed, r.kickBrowser)
-	return errors.New("the QA browser does not work: " + discovery.BrowserReasonText(c.Reason))
+	if b.Chrome != (c.Engine == discovery.BrowserChrome) {
+		b.Release()
+		return none, errors.New("the person switched the QA browser while it was being checked")
+	}
+	return b, nil
 }
 
 // browserChecked records a check for the heartbeat and `status`. collie hears of a change now, not at the next

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -32,7 +33,7 @@ func TestABrowserThatBrokeSinceItsLastCheckDeclinesTheOffer(t *testing.T) {
 	sess := &recSessions{}
 	r.dispatcher = &dispatch.Dispatcher{API: remote, Sessions: sess, MaxConcurrency: 5, BrowserReady: r.browserReady}
 	r.dispatcher.SetBindings([]bindings.Binding{{Binding: machine.Binding{RunnerID: 1, Purpose: "qa-browser", MaxConcurrency: 1, Agents: map[string]string{"qa-browser": "claude"}}}}, bindings.Allowed{})
-	err := r.browserReady(context.Background())
+	_, err := r.browserReady(context.Background())
 	if err == nil || err.Error() != "the QA browser does not work: the browser does not start" {
 		t.Errorf("browserReady = %v", err)
 	}
@@ -61,7 +62,7 @@ func TestABrowserThatBrokeSinceItsLastCheckDeclinesTheOffer(t *testing.T) {
 // Once the owner switches browsers, the last check says nothing about the one sessions use now.
 func TestSwitchingToChromeChecksItAgain(t *testing.T) {
 	own := false
-	r := &Runner{Profile: testProfile(t, ""), state: &config.State{}, OwnChrome: func() bool { return own }}
+	r := &Runner{Profile: testProfile(t, ""), state: &config.State{}, OwnChrome: func() bool { return own }, HoldChrome: freeChrome}
 	r.CheckBrowser = func(context.Context, time.Duration) discovery.BrowserCheck {
 		return discovery.BrowserCheck{Engine: discovery.BrowserChrome, Reason: discovery.BrowserChromeUnavailable}
 	}
@@ -74,7 +75,7 @@ func TestSwitchingToChromeChecksItAgain(t *testing.T) {
 	if st := r.browserStatus(); st.Status != machine.BrowserChecking || st.Engine != "chrome" || len(r.browser.kick) != 1 {
 		t.Errorf("switched: %+v", st)
 	}
-	if err := r.browserReady(context.Background()); err == nil || err.Error() != "the QA browser does not work: the person's Chrome cannot be used" {
+	if _, err := r.browserReady(context.Background()); err == nil || err.Error() != "the QA browser does not work: the person's Chrome cannot be used" {
 		t.Errorf("browserReady = %v", err)
 	}
 	if st := r.browserStatus(); st.Status != machine.BrowserFailed || st.Engine != "chrome" || *st.Reason != "chrome_unavailable" {
@@ -111,14 +112,14 @@ func TestAnOfferIsDeclinedUnlessTheOneChromeIsHere(t *testing.T) {
 				t.Fatal(err)
 			}
 			discovery.LookPath = func(string) (string, error) { return claude, nil }
-			r := &Runner{Profile: testProfile(t, ""), state: &config.State{}, beat: make(chan struct{}, 1), OwnChrome: func() bool { return true },
+			r := &Runner{Profile: testProfile(t, ""), state: &config.State{}, beat: make(chan struct{}, 1), OwnChrome: func() bool { return true }, HoldChrome: freeChrome,
 				CheckBrowser: func(ctx context.Context, limit time.Duration) discovery.BrowserCheck {
 					if name == "timeout" {
 						limit = time.Second
 					}
 					return discovery.CheckChrome(ctx, limit)
 				}}
-			r.dispatcher = &dispatch.Dispatcher{API: &flakyRemote{}, Sessions: &recSessions{}, MaxConcurrency: 5, BrowserReady: r.browserReady, OneQA: r.OwnChrome}
+			r.dispatcher = &dispatch.Dispatcher{API: &flakyRemote{}, Sessions: &recSessions{}, MaxConcurrency: 5, BrowserReady: r.browserReady}
 			r.dispatcher.SetBindings([]bindings.Binding{{Binding: machine.Binding{RunnerID: 1, Purpose: "qa-browser", MaxConcurrency: 1, Agents: map[string]string{"qa-browser": "claude"}}}}, bindings.Allowed{})
 			_ = r.dispatcher.Handle(context.Background(), machine.Dispatch{DispatchID: 1, SessionID: 1, RunnerID: 1, Kind: "verify", Purpose: "qa-browser"})
 			if got := len(r.dispatcher.Running()) == 1; got != c.accepted {
@@ -130,4 +131,76 @@ func TestAnOfferIsDeclinedUnlessTheOneChromeIsHere(t *testing.T) {
 			}
 		})
 	}
+}
+
+func freeChrome() (func(), error) { return func() {}, nil }
+
+// A switch while the browser is being checked: the check says nothing about the one the session would use.
+func TestASwitchDuringTheCheckDeclinesTheOffer(t *testing.T) {
+	for _, own := range []bool{false, true} {
+		released := 0
+		r := &Runner{Profile: testProfile(t, ""), state: &config.State{}, OwnChrome: func() bool { return own },
+			HoldChrome: func() (func(), error) { return func() { released++ }, nil },
+			CheckBrowser: func(context.Context, time.Duration) discovery.BrowserCheck {
+				return discovery.BrowserCheck{Engine: BrowserEngine(!own)}
+			}}
+		if _, err := r.browserReady(context.Background()); err == nil || (released == 1) != own {
+			t.Errorf("own Chrome %v: %v, released %d", own, err, released)
+		}
+	}
+}
+
+// Two profiles' agents share the person's Chrome: while one checks it for an offer or runs a session in it, the other
+// declines, and its own offers wait too.
+func TestTwoProfilesShareOneChrome(t *testing.T) {
+	lock := filepath.Join(t.TempDir(), "config", "chrome.lock")
+	entered, checked := make(chan struct{}, 9), make(chan struct{})
+	profile := func(sess dispatch.Sessions) (*dispatch.Dispatcher, *flakyRemote) {
+		remote := &flakyRemote{}
+		r := &Runner{Profile: testProfile(t, ""), state: &config.State{}, OwnChrome: func() bool { return true },
+			HoldChrome: func() (func(), error) { return discovery.HoldChrome(lock) },
+			CheckBrowser: func(context.Context, time.Duration) discovery.BrowserCheck {
+				entered <- struct{}{}
+				<-checked
+				return discovery.BrowserCheck{Engine: discovery.BrowserChrome}
+			}}
+		d := &dispatch.Dispatcher{API: remote, Sessions: sess, MaxConcurrency: 5, BrowserReady: r.browserReady}
+		d.SetBindings([]bindings.Binding{{Binding: machine.Binding{RunnerID: 1, Purpose: "qa-browser", MaxConcurrency: 5, Agents: map[string]string{"qa-browser": "claude"}}}}, bindings.Allowed{})
+		return d, remote
+	}
+	offer := func(d *dispatch.Dispatcher, id int64) {
+		_ = d.Handle(context.Background(), machine.Dispatch{DispatchID: id, SessionID: id, RunnerID: 1, Kind: "verify", Purpose: "qa-browser"})
+	}
+	endable := &endableSessions{}
+	a, acksA := profile(endable)
+	b, acksB := profile(&recSessions{})
+	first := make(chan struct{})
+	go func() { offer(a, 1); close(first) }()
+	<-entered
+	offer(b, 2) // the first is not accepted yet
+	close(checked)
+	<-first
+	offer(b, 3)
+	offer(a, 4)
+	if want := []bool{true, false}; !slices.Equal(acksA.acks, want) {
+		t.Errorf("the first profile answered %v, want %v", acksA.acks, want)
+	}
+	if want := []bool{false, false}; !slices.Equal(acksB.acks, want) {
+		t.Errorf("the second profile answered %v, want %v", acksB.acks, want)
+	}
+	endable.done()
+	offer(b, 5)
+	if !acksB.acks[2] {
+		t.Error("the session ended and the other profile still cannot use Chrome")
+	}
+}
+
+type endableSessions struct {
+	recSessions
+	done func()
+}
+
+func (s *endableSessions) Start(_ context.Context, _ dispatch.Session, done func()) error {
+	s.done = done
+	return nil
 }

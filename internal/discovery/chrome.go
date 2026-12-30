@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -140,4 +142,21 @@ func rpcResult(lines *bufio.Reader, id int) (json.RawMessage, error) {
 			return nil, fmt.Errorf("it ended without an answer")
 		}
 	}
+}
+
+// HoldChrome takes the person's Chrome for one QA session: lock is a file every profile of this user shares, and
+// release lets go of it. The error is told to collie, so it names nothing of this machine.
+func HoldChrome(lock string) (release func(), err error) {
+	if err := os.MkdirAll(filepath.Dir(lock), 0o700); err != nil {
+		return nil, errors.New("the person's Chrome cannot be reserved for a session")
+	}
+	f, err := os.OpenFile(lock, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, errors.New("the person's Chrome cannot be reserved for a session")
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, errors.New("this machine runs one QA session at a time: they share the person's Chrome")
+	}
+	return func() { f.Close() }, nil
 }
