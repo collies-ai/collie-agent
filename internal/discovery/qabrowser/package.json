@@ -1,0 +1,7 @@
+{
+  "name": "poimo-agent-qa-browser",
+  "private": true,
+  "dependencies": {
+    "@playwright/mcp": "0.0.88"
+  }
+}
