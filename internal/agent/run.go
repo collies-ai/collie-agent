@@ -22,6 +22,7 @@ import (
 
 	"github.com/collies-ai/collie-agent/internal/bindings"
 	"github.com/collies-ai/collie-agent/internal/cable"
+	"github.com/collies-ai/collie-agent/internal/clones"
 	"github.com/collies-ai/collie-agent/internal/config"
 	"github.com/collies-ai/collie-agent/internal/discovery"
 	"github.com/collies-ai/collie-agent/internal/dispatch"
@@ -146,6 +147,8 @@ type Runner struct {
 	// ReadAccounts reads the account each named agent is signed in to (discovery.ReadAccounts when nil): the
 	// heartbeat hashes it into agent_accounts once collie sent an account_key_salt.
 	ReadAccounts func(agents []string) []discovery.Account
+	// Access finds out what this machine can do in a shared repository, where config.json's clone_repos allows it.
+	Access clones.Checker
 	// CheckBrowser checks the browser of the QA sessions (discovery.Browser.Check): with it, the runner checks it in the
 	// background and reports it in the heartbeat's browser. Nil leaves the field out.
 	CheckBrowser func(ctx context.Context) discovery.BrowserCheck
@@ -204,6 +207,8 @@ type Runner struct {
 	usage usageWatch
 	// accounts is the account key salt collie sent and the keys last reported (heartbeat loop only).
 	accounts accountState
+	// access is what this machine can do in the shared repositories.
+	access repoAccess
 	// browser is the QA browser as last checked.
 	browser browserWatch
 }
@@ -296,7 +301,7 @@ func (r *Runner) settings() *config.Settings {
 }
 
 // reloadSettings rereads config.json and applies what changed: root folders and discovery (the allowed folders, a
-// rescan and a bindings sync), and the pinned bindings and permission mode (a bindings sync). max_concurrency,
+// rescan and a bindings sync), the pinned bindings and permission mode (a bindings sync), and clone_repos. max_concurrency,
 // session_setup, repo_setup, phone_notifications and remote_control are wired into the sessions at start: they keep
 // their start values, and a change to them is logged once with a hint to restart. A config.json that does not load keeps the settings in use.
 func (r *Runner) reloadSettings() {
@@ -324,6 +329,10 @@ func (r *Runner) reloadSettings() {
 	next.RemoteControl, next.RepoSetup = prev.RemoteControl, prev.RepoSetup
 	if reflect.DeepEqual(prev, next) {
 		return
+	}
+	if !reflect.DeepEqual(prev.CloneRepos, next.CloneRepos) {
+		r.logger().Printf("config.json changed clone_repos: %s", next.CloneRepos)
+		r.setCloneRepos(next.CloneRepos)
 	}
 	where := !slices.Equal(prev.RootFolders, next.RootFolders) || !slices.Equal(prev.DiscoverFrom(), next.DiscoverFrom())
 	r.settingsMu.Lock()
@@ -399,6 +408,7 @@ func (r *Runner) Loop(ctx context.Context) error {
 	st.Git = nil
 	st.Skipped = nil
 	st.Agents = nil
+	st.RepoAccess = nil
 	st.Browser = nil
 	r.state = st
 	r.updateState(func(*config.State) {})
@@ -409,6 +419,8 @@ func (r *Runner) Loop(ctx context.Context) error {
 	}
 	r.rescan = make(chan struct{}, 1)
 	r.beat = make(chan struct{}, 1)
+	r.access.kick = make(chan struct{}, 1)
+	r.setCloneRepos(r.settings().CloneRepos)
 	r.sessions = sessions
 	r.dispatcher = &dispatch.Dispatcher{API: r.Remote, Sessions: sessions, Log: r.logger(), MaxConcurrency: r.maxConcurrency()}
 
@@ -486,6 +498,7 @@ func (r *Runner) Loop(ctx context.Context) error {
 	}
 	if r.Remote != nil {
 		start(r.inventoryLoop)
+		start(r.accessLoop)
 		start(func(ctx context.Context) error {
 			// Offers before the first bindings sync would all be declined: wait for it.
 			select {
@@ -641,6 +654,7 @@ func (r *Runner) heartbeatLoop(ctx context.Context, bound chan struct{}) error {
 		hb.AgentLimits = r.limits.snapshot(r.now())
 		hb.AgentUsage = r.usageSnapshot(r.now())
 		hb.AgentAccounts = r.agentAccounts(accts)
+		hb.ManagedClones, hb.RepoAccess = r.heartbeatAccess()
 		hb.Browser = r.browserStatus()
 		resp, err := r.API.Heartbeat(ctx, hb)
 		switch {
@@ -886,8 +900,13 @@ func (r *Runner) reportInventory(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	changed := r.setCodebases(codebases)
 	inv := discovery.Inventory(discovery.Match(repos, codebases))
-	if err := r.Remote.PutInventory(ctx, inv); err != nil {
+	err = r.Remote.PutInventory(ctx, inv)
+	if changed || err == nil { // not at every retry of a report that fails
+		r.access.signal()
+	}
+	if err != nil {
 		return err
 	}
 	r.updateState(func(st *config.State) { st.Repos = len(inv) })
