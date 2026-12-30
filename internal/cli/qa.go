@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/collies-ai/collie-agent/internal/agent"
+	"github.com/collies-ai/collie-agent/internal/bindings"
 	"github.com/collies-ai/collie-agent/internal/config"
 	"github.com/collies-ai/collie-agent/internal/discovery"
 	"github.com/collies-ai/collie-agent/internal/machine"
@@ -232,7 +234,7 @@ func (a *App) qa(p config.Profile, args []string) int {
 		args = []string{"list"}
 	}
 	fs := a.newFlagSet("qa " + args[0])
-	project := fs.String("project", "", "the project's name in poimo")
+	project := fs.String("project", "", "the project's slug in poimo, as in its address: poimo.ai/p/<slug>")
 	codebase := fs.String("codebase", "", "only for this codebase (default: the whole project); it wins over the project's account")
 	var appURL, user *string
 	switch args[0] {
@@ -259,7 +261,7 @@ func (a *App) qa(p config.Profile, args []string) int {
 		return exitUsage
 	}
 	if *project == "" {
-		fmt.Fprintf(a.Stderr, "poimo-agent qa %s needs --project\n", args[0])
+		fmt.Fprintf(a.Stderr, "poimo-agent qa %s needs --project, the project's slug in poimo\n", args[0])
 		return exitUsage
 	}
 	account := config.QAAccount{Project: *project, Codebase: *codebase}
@@ -282,7 +284,59 @@ func (a *App) qa(p config.Profile, args []string) int {
 		return a.fail(err)
 	}
 	fmt.Fprintf(a.Stdout, "Saved the test account of %s in %s. It stays on this machine.\n", account, p.QAPath())
+	a.warnUnusedQAAccount(p, account)
 	return exitOK
+}
+
+// warnUnusedQAAccount says when no QA use this machine knows would sign in with the account just stored, as when it has
+// the project's name instead of its slug. It is only a warning: the use may be added later.
+func (a *App) warnUnusedQAAccount(p config.Profile, account config.QAAccount) {
+	uses := knownQAUses(p)
+	if len(uses) == 0 {
+		fmt.Fprintf(a.Stderr, "note: %s could not be compared with a QA use, because this machine knows none yet. --project must be the project's slug in poimo, as in poimo.ai/p/<slug>.\n", quoteQA(account))
+		return
+	}
+	var names []string
+	for _, use := range uses {
+		if account.Serves(use.Project, use.Codebase) {
+			return
+		}
+		if name := (config.QAAccount{Project: use.Project, Codebase: use.Codebase}).String(); !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	fmt.Fprintf(a.Stderr, `warning: %s matches no QA use this machine knows, so no check will sign in with this account.
+  QA uses it knows, by project slug: %s
+  If you meant one of those, run qa set again with its slug in --project (and its codebase in --codebase, if any) and
+  forget this account with qa remove. If you are about to add the use in poimo, there is nothing to do.
+`, quoteQA(account), strings.Join(names, ", "))
+}
+
+// quoteQA is the project and codebase as they were given.
+func quoteQA(q config.QAAccount) string {
+	if q.Codebase == "" {
+		return fmt.Sprintf("--project %q", q.Project)
+	}
+	return fmt.Sprintf("--project %q --codebase %q", q.Project, q.Codebase)
+}
+
+// knownQAUses are the QA uses the agent last got from poimo for this pairing, whether it runs now or not.
+func knownQAUses(p config.Profile) []config.BindingState {
+	creds, err := p.LoadCredentials()
+	if err != nil {
+		return nil
+	}
+	st, err := p.LoadState()
+	if err != nil || st.MachineID != creds.MachineID {
+		return nil
+	}
+	var uses []config.BindingState
+	for _, b := range st.Bindings {
+		if b.Purpose == bindings.QAPurpose {
+			uses = append(uses, b)
+		}
+	}
+	return uses
 }
 
 func (a *App) qaList(p config.Profile) int {
@@ -291,7 +345,7 @@ func (a *App) qaList(p config.Profile) int {
 		return a.fail(err)
 	}
 	if len(accounts) == 0 {
-		fmt.Fprintln(a.Stdout, "No test accounts. Add one with `poimo-agent qa set --project <name>`.")
+		fmt.Fprintln(a.Stdout, "No test accounts. Add one with `poimo-agent qa set --project <slug>`.")
 		return exitOK
 	}
 	for _, acc := range accounts {

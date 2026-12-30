@@ -183,6 +183,12 @@ func (p Profile) RemoveQAAccount(project, codebase string) (bool, error) {
 	return false, nil
 }
 
+// Serves says whether checks of a QA use can sign in with the account. A use with no codebase takes checks of any codebase
+// of its project, so an account of one codebase serves it too.
+func (q QAAccount) Serves(project, codebase string) bool {
+	return q.Project == project && (q.Codebase == "" || codebase == "" || q.Codebase == codebase)
+}
+
 // QAAccountFor is the account to test a codebase of a project with: the codebase's own, or else the project's.
 func QAAccountFor(accounts []QAAccount, project, codebase string) (QAAccount, bool) {
 	var whole QAAccount
