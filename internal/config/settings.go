@@ -34,6 +34,9 @@ type Settings struct {
 	// in a session's worktree after SessionSetup and before the agent starts. It is the repo's code, run as this user
 	// outside the agent's sandbox, so it is off until the machine's owner turns it on here.
 	RepoSetup RepoSetup `json:"repo_setup,omitzero"`
+	// CloneRepos lets poimo-agent use this machine's GitHub login on the repositories poimo shares with it, all of them or
+	// those of some owners. nil (absent) is off. Only commands the owner runs here write it, never an update.
+	CloneRepos *CloneRepos `json:"clone_repos,omitempty"`
 	// PhoneNotifications lets Claude Code sessions push to the person's phone (Remote Control). Off by default: every
 	// session collie starts would otherwise notify, and the person follows them in collie.
 	PhoneNotifications bool `json:"phone_notifications,omitempty"`

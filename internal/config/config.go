@@ -297,6 +297,8 @@ type State struct {
 	Gh *GhState `json:"gh,omitempty"`
 	// Agents are the agent CLIs this version can run, as the running agent last saw each one.
 	Agents []AgentState `json:"agents,omitempty"`
+	// RepoAccess is what the running agent last found it can do in each shared repository, for `clones`.
+	RepoAccess []RepoAccessState `json:"repo_access,omitempty"`
 	// Running are the sessions running now.
 	Running []string `json:"running,omitempty"`
 	// Resumed are the sessions the last run left that this one resumed, or could not.
@@ -336,6 +338,19 @@ type AgentState struct {
 	Login     string `json:"login,omitempty"`
 	Message   string `json:"message,omitempty"`
 	Blocked   string `json:"blocked,omitempty"`
+}
+
+// RepoAccessState is one shared repository in the state file: Read and Push are yes, no or unknown, and Reason why one of
+// them is not yes. SSOLink, GitHub's link to authorize the login for the organization, works for one hour and is only for
+// the person at this machine: it is never sent to poimo.
+type RepoAccessState struct {
+	CodebaseID int64     `json:"codebase_id"`
+	Repo       string    `json:"repo"`
+	Read       string    `json:"read"`
+	Push       string    `json:"push"`
+	Reason     string    `json:"reason,omitempty"`
+	CheckedAt  time.Time `json:"checked_at"`
+	SSOLink    string    `json:"sso_link,omitempty"`
 }
 
 // ResumedSession is a session found at startup: Status is resuming, resumed or failed (with the Reason).

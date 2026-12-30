@@ -54,6 +54,7 @@ Usage:
   poimo-agent service install [--no-linger]|uninstall|status|start|stop|restart
   poimo-agent start|stop|restart       (same as service start|stop|restart)
   poimo-agent roots add|remove <folder> | roots list
+  poimo-agent clones [list] | clones on [owner ...] | clones off
   poimo-agent status [--json]
   poimo-agent run
   poimo-agent update [--version vX.Y.Z]
@@ -176,6 +177,8 @@ func (a *App) Run(args []string) int {
 		return a.service(profile, append([]string{cmd}, cmdArgs...))
 	case "roots":
 		return a.roots(profile, cmdArgs)
+	case "clones":
+		return a.clones(profile, cmdArgs)
 	case "update":
 		return a.update(profile, cmdArgs)
 	default:
