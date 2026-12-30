@@ -378,8 +378,32 @@ func TestALoopBindingNeedsNoFolder(t *testing.T) {
 	}
 }
 
+// A QA binding, of one codebase or of the whole project, has no folder, and neither the server nor a pin gives it one or
+// a permission mode.
+func TestAQABindingIgnoresAFolderAndAMode(t *testing.T) {
+	server := []machine.Binding{
+		{RunnerID: 1, Project: "shop", Codebase: "web", Purpose: "qa-browser", Folder: "/etc", PermissionMode: "full", Agents: map[string]string{"qa-browser": "claude"}},
+		{RunnerID: 2, Project: "shop", Purpose: "qa-browser", MaxConcurrency: 3},
+	}
+	s := &config.Settings{PermissionMode: "full", Bindings: []config.PinnedBinding{
+		{RunnerID: 2, Folder: "/etc", PermissionMode: "full"},
+		{Project: "shop", Codebase: "web", Folder: "/etc", PermissionMode: "full"}}}
+	got := Resolve(server, s, Allowed{})
+	for _, b := range got {
+		if !b.Usable() || b.Folder != "" || b.PermissionMode != "auto" || b.PermissionFrom != FromCollie || b.FullLowered {
+			t.Errorf("QA binding %d: %+v", b.RunnerID, b)
+		}
+	}
+	if got[0].MaxConcurrency != 1 || got[1].MaxConcurrency != 3 {
+		t.Errorf("max_concurrency = %d and %d", got[0].MaxConcurrency, got[1].MaxConcurrency)
+	}
+	if modes := PermissionModes(got); len(modes) != 0 {
+		t.Errorf("the heartbeat reports modes %+v", modes)
+	}
+}
+
 func TestRepolessPurposes(t *testing.T) {
-	for purpose, want := range map[string]bool{"coordinator": true, "loop": true, "code": false, "": false, "research": false, "reviewer": false, "qa-browser": false} {
+	for purpose, want := range map[string]bool{"coordinator": true, "loop": true, "code": false, "": false, "research": false, "reviewer": false, "ops": false, "qa-browser": true} {
 		if got := RepolessPurpose(purpose); got != want {
 			t.Errorf("RepolessPurpose(%q) = %v, want %v", purpose, got, want)
 		}
@@ -390,19 +414,24 @@ func TestRepolessDispatch(t *testing.T) {
 	cases := []struct {
 		purpose, workspace string
 		repoless, loop     bool
+		poimoOnly          bool
 	}{
-		{"coordinator", "", true, false},
-		{"loop", "", true, false},
-		{"loop", "repoless", true, false},
-		{"loop", "unknown", true, false},
-		{"loop", "codebase", false, true},
-		{"code", "", false, false},
-		{"code", "codebase", false, false},
-		{"reviewer", "", false, false},
+		{"coordinator", "", true, false, true},
+		{"loop", "", true, false, true},
+		{"loop", "repoless", true, false, true},
+		{"loop", "unknown", true, false, true},
+		{"loop", "codebase", false, true, false},
+		{"code", "", false, false, false},
+		{"code", "codebase", false, false, false},
+		{"reviewer", "", false, false, false},
+		{"qa-browser", "", true, false, false},
 	}
 	for _, c := range cases {
 		if got := RepolessDispatch(c.purpose, c.workspace); got != c.repoless {
 			t.Errorf("RepolessDispatch(%q, %q) = %v", c.purpose, c.workspace, got)
+		}
+		if got := PoimoToolsOnly(c.purpose, c.workspace); got != c.poimoOnly {
+			t.Errorf("PoimoToolsOnly(%q, %q) = %v", c.purpose, c.workspace, got)
 		}
 		if got := CodebaseLoop(c.purpose, c.workspace); got != c.loop {
 			t.Errorf("CodebaseLoop(%q, %q) = %v", c.purpose, c.workspace, got)

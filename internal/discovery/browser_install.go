@@ -70,7 +70,7 @@ func (b Browser) Install(ctx context.Context, out io.Writer) error {
 			return err
 		}
 	}
-	env := append(browserEnv(os.Environ()), "PATH="+filepath.Dir(node)+string(os.PathListSeparator)+os.Getenv("PATH"),
+	env := append(BrowserEnv(os.Environ()), "PATH="+filepath.Dir(node)+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"PLAYWRIGHT_BROWSERS_PATH="+filepath.Join(staging, "browsers"))
 	run := func(what, program string, args ...string) error {
 		cmd := exec.CommandContext(ctx, program, args...)

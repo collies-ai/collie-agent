@@ -211,6 +211,7 @@ func TestAManagedUseIsClonedServedAndThenReady(t *testing.T) {
 	if got := a.reported(1); len(got) != 1 || a.cloned() != 0 {
 		t.Errorf("after a restart: %q, cloned %d times", got, a.cloned())
 	}
+	a.stop() // state.json is written right after the heartbeat hears it
 	st, _ := a.p.LoadState()
 	if len(st.Clones) != 2 || st.Clones[0].Folder != dir {
 		t.Errorf("state = %+v", st.Clones)
@@ -344,6 +345,7 @@ func TestARenamedRepositoryKeepsItsClone(t *testing.T) {
 	a.gh.Rename("acme/api", "acme/server")
 	a.use([]machine.Codebase{{CodebaseID: 1, RepoFullName: "acme/server", FormerRepoFullNames: []string{"acme/api"}}}, managedUse(11, 1, 1, "acme/server"))
 	a.waitReported(1, "ready 1 acme/server")
+	a.stop() // state.json is written right after the heartbeat hears it
 	st, _ := a.p.LoadState()
 	if a.cloned() != 1 || len(st.Clones) != 1 || !strings.HasSuffix(st.Clones[0].Folder, "/acme/api") || !slices.Equal(st.Clones[0].Former, []string{"acme/api"}) {
 		t.Errorf("cloned %d times, state = %+v", a.cloned(), st.Clones)

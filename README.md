@@ -154,7 +154,7 @@ In collie, **Settings → Machines** shows when a machine runs an older poimo-ag
 **Update** button for its owner. collie asks the agent in the heartbeat answer (and nudges it over the cable to send a
 heartbeat right away). The agent then:
 
-1. refuses, and changes nothing, while sessions that cannot be suspended are running (coordinator and loop sessions,
+1. refuses, and changes nothing, while sessions that cannot be suspended are running (coordinator, loop and QA sessions,
    or sessions whose agent has not recorded its session yet): try again when they end;
 2. downloads `poimo-agent_<os>_<arch>.tar.gz` and `checksums.txt` of exactly the requested tag, checks the SHA-256,
    writes the binary next to the running one and checks that it prints the expected version;
@@ -376,7 +376,7 @@ instead.
     with the usual prompt, and the reason is logged: the session never fails for it. A Grok Build review is the
     exception: it fails with the reason (see **Grok Build sessions**);
   - the agent CLI runs there with collie's runner prompt for the binding's purpose (worker, `qa-browser` or
-    `reviewer`, `ops`; a coordinator or a loop targeted at the machine runs outside any repo, see **Coordinator** and **Loops** above) and the job reference appended in `<routine-fire-payload>`;
+    `reviewer`, `ops`; a coordinator, a loop targeted at the machine or a QA session runs outside any repo, see **Coordinator** and **Loops** above and [QA browser and test account](#qa-browser-and-test-account)) and the job reference appended in `<routine-fire-payload>`;
   - it reaches collie's MCP server with a short-lived session token (1 hour, renewed 10 minutes before it expires)
     passed only in the `POIMO_SESSION_TOKEN` environment variable (also set as `COLLIE_SESSION_TOKEN`): Claude Code
     gets an MCP config that references the variable, Codex `bearer_token_env_var`. The server is named `poimo_agent`
@@ -586,7 +586,7 @@ A purpose with no pin runs whatever agent collie names. The heartbeat tells coll
 the `finished` event, so collie shows the right one.
 
 `session_setup` runs a command in each session's worktree before its agent starts, by the dispatch's purpose (`code`,
-`research`, `reviewer`, `qa-browser`, `ops`, `coordinator` and `loop`; a coordinator's or a machine loop's scratch dir), with `POIMO_SESSION_ID`, `POIMO_PURPOSE`, `POIMO_PROJECT`, `POIMO_CODEBASE`
+`research`, `reviewer`, `qa-browser`, `ops`, `coordinator` and `loop`; a coordinator's, a machine loop's or a QA session's scratch dir), with `POIMO_SESSION_ID`, `POIMO_PURPOSE`, `POIMO_PROJECT`, `POIMO_CODEBASE`
 and `POIMO_ENVIRONMENT` (the environment an ops session acts on; empty for the other purposes) (each also as its `COLLIE_*` name)
 set: for example, a script of yours that gives the reviewer its own git and GitHub identity in that worktree, or one
 that gives an ops session the access it needs to the environment in `POIMO_ENVIRONMENT`. Its output
@@ -616,7 +616,8 @@ repo says how in `.poimo/agent.json`, on its default branch:
   token;
 - `timeout_seconds` is how long it may take, from 1 to 900 (300 when missing);
 - `purposes` are the sessions it runs for: any of `code`, `research`, `qa-browser` and `ops`, or only `code` when missing.
-  It never runs for a review, a coordinator or a loop, whatever the file says;
+  It never runs for a review, a coordinator or a loop, whatever the file says, nor for `qa-browser`, whose sessions have
+  no worktree;
 - any other key is ignored: the file cannot change what an agent may do.
 
 The command is the repo's code and runs as your user, outside the agent's sandbox: it can read what you can. So it is off
@@ -811,7 +812,10 @@ lock), `service` (launchd and systemd), `browser`, `version`, `clones` (which re
 can do in them, poimo-agent's own clones; `clones/githubtest` is a stand-in github.com for tests with real git).
 
 The QA browser's tests use stand-ins for node and the browser. CI's `browser` job runs `browser install` and
-`browser check` for real; locally, run them with `POIMO_AGENT_CONFIG_DIR` set to a scratch folder. To change the pinned
+`browser check` for real; locally, run them with `POIMO_AGENT_CONFIG_DIR` set to a scratch folder. With that browser,
+`POIMO_TEST_QA_BROWSER="<profile dir>/browser" go test ./internal/session -run TestRealQA -v` drives it behind
+poimo-agent's guard and, with `POIMO_TEST_REAL_CLAUDE=1`, runs a whole check with your signed-in Claude Code against a
+stand-in poimo and a sign-in page. To change the pinned
 version, change `PlaywrightMCPVersion` and, in `internal/discovery/qabrowser`, `package.json`, then run
 `npm install --package-lock-only` there.
 
@@ -1175,8 +1179,9 @@ machine of the same owner signed in to the same account.
 
 ### QA browser and test account
 
-Sessions that verify a change in the running app need a browser and an account to sign in with. This version installs
-and checks the browser and stores the account; it does not run those sessions yet.
+A machine can verify a change in the running app: poimo offers it `verify` tasks (purpose `qa-browser`), and the session
+opens the app in a browser, signs in with a test account and sends back its steps and screenshots. It needs the browser
+and, for an app with a sign-in, the account:
 
 ```sh
 poimo-agent browser install
@@ -1190,7 +1195,9 @@ that fails leaves the browser that was there. After an update of poimo-agent tha
 browser is `not_installed` until you run it again. To remove it, delete that folder.
 
 poimo-agent starts that browser, opens a page and takes a screenshot (20-second limit): at start, when a QA use appears,
-every 30 minutes while it works and every 3 minutes while it does not, apart from the heartbeat. With nothing installed
+after each QA session, every 30 minutes while it works and every 3 minutes while it does not, apart from the heartbeat.
+It also opens it before it accepts each check (10-second limit): if that fails, it declines the offer with the reason and
+reports the browser failed at once. With nothing installed
 it starts nothing. A last good check older than 45 minutes counts as `checking`. It looks for node every time, in its
 `PATH` and then where nvm, fnm, Volta, mise, asdf and Homebrew keep it, so a removed nvm version does not break it.
 `status` shows the running agent's last check; `browser check` makes one from your terminal. When it fails, the reason is:
@@ -1219,8 +1226,36 @@ which it does not show; from a script, pass the first two as flags and the passw
 printf %s "$PASSWORD" | poimo-agent qa set --project shop --codebase web --url https://staging.example.com --user qa@example.com
 ```
 
-It is stored in `<profile dir>/qa.json` (0600), apart from `config.json`. poimo-agent sends none of it to the server,
-and neither `status` nor the log shows it; `qa list` shows the address and the user, not the password.
+It is stored in `<profile dir>/qa.json` (0600), apart from `config.json`. poimo-agent sends none of it to the server as
+configuration or state, and neither `status` nor the log shows it; `qa list` shows the address and the user, not the
+password. A QA session's prompt has the address, so it shows in its transcript.
+
+**The use** is a binding with the purpose `qa-browser`, for one codebase or the whole project. It has no folder and needs
+no root folders; a `folder` or a permission mode set for it, in poimo or in a pin, is ignored. It takes only checks, and
+no other binding takes them. Checks count against `max_concurrency`, the machine's and the binding's. A pin for a
+whole-project use must name its `runner_id`.
+
+**The session** runs only with Claude Code (one that has the `dontAsk` permission mode); an offer for another agent is
+declined. It is headless, starts in an empty folder (`<profile dir>/sessions/<id>/work`), with no checkout, and is cut
+off from your own Claude Code setup like a coordinator. It has:
+
+- poimo's MCP server; poimo decides which of its tools a check may use;
+- the QA browser, with nothing kept from one session to the next, and never your Chrome (`--no-chrome`);
+- `upload_screenshot`, which sends an image from the session's folder to an upload address of the poimo server this
+  machine is paired with, and nothing else to nowhere else;
+- `Read`, only for its own folder and for the tool results Claude Code saved for it.
+
+It has no shell and cannot write files, but for its screenshots. `poimo-agent qa-mcp`, which the session starts and is
+not for you to run, stands between it and the browser: no scripts in pages (`browser_evaluate`,
+`browser_run_code_unsafe`, `javascript:` and `data:` addresses), no `file:` addresses, no files named by the agent.
+
+**The password** never reaches the model. The session types the words `QA_USERNAME` and `QA_PASSWORD`, and the browser
+puts the values in their place, from a file (0600) in the session's private folder that goes away with it. `QA_*`
+variables of poimo-agent's own environment are not passed on. The browser takes both values out of what it answers, and
+poimo-agent out of the transcript, the log and the reason a session ends with. What a page shows in another form (a
+script that spells the password backwards) is beyond that: test your own apps, with an account made for it.
+
+When poimo-agent stops or restarts, a running check ends with that reason and is not resumed: poimo offers it again.
 
 ## Stream a session without pairing: `ship`
 
@@ -1268,7 +1303,7 @@ poimo-agent talks to collie over HTTPS:
   `POST /oauth/token` with `grant_type=urn:ietf:params:oauth:grant-type:device_code` until collie answers
   `{machine_id, machine_token}`. It waits `interval` seconds between polls and 5 more after every `slow_down`.
 - `POST /machine/v1/heartbeat` with `Authorization: Bearer <machine_token>` and
-  `{version, os, max_concurrency, agents, supported_agents, agent_purposes, running, busy_sessions, agent_auth, agent_limits, roots_count, self_update: {supported, reason}, capabilities: {dispatch_agent, managed_clones}, allowed_agents, permission_modes, agent_usage, agent_accounts, managed_clones, repo_access, clones, browser}` every 30 seconds (backing off up to 5 minutes on
+  `{version, os, max_concurrency, agents, supported_agents, agent_purposes, running, busy_sessions, agent_auth, agent_limits, roots_count, self_update: {supported, reason}, capabilities: {dispatch_agent, qa_browser, managed_clones}, allowed_agents, permission_modes, agent_usage, agent_accounts, managed_clones, repo_access, clones, browser}` every 30 seconds (backing off up to 5 minutes on
   errors). `supported_agents` (always sent, `["claude","codex","grok","agy"]`) lists the agents this version can run: one in it
   and not in `agents` is not installed here. `agent_purposes` (always sent, `{"agy": ["code", "research", "reviewer"], "grok": ["code", "research", "reviewer"]}`)
   lists the purposes of each agent this version does not run for all of them, by the same rule that declines an offer. `busy_sessions` (`[{session_id, since}]`, always sent, `[]` for none) lists the running sessions whose agent
@@ -1286,7 +1321,7 @@ poimo-agent talks to collie over HTTPS:
   code binding, research and loops that run on the code agent follow the code pin. collie then names only those.
   `permission_modes` (`[{runner_id, mode: "auto"|"full"|"plan", from: "collie"|"machine"|"pin"}]`, always sent, `[]` for
   none) is the mode a new session of each binding this machine serves runs in, after its local config, and where it comes
-  from; `full` never comes from `collie`. Refused, coordinator and loop bindings are left out. A change is sent right after it is applied.
+  from; `full` never comes from `collie`. Refused, coordinator, loop and QA bindings are left out. A change is sent right after it is applied.
   `agent_usage` (`[{agent, state: "plan"|"near_limit"|"on_credit", billing: "subscription"|"api", windows: [{name,
   used_percent, resets_at}], until, source: "session"|"probe"|"peer", at}]`, always sent, `[]` when nothing is known)
   is each agent's usage state (see **Agent usage and billing**).
