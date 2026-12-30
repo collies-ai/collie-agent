@@ -182,14 +182,11 @@ fi
 if [ "$name" = claude ]; then
   if [ ! -t 0 ] || [ ! -t 1 ]; then echo "claude: Remote Control needs a terminal" >&2; exit 9; fi
   sdir=""
+  sid=""
   prev=""
   for a in "$@"; do
     if [ "$prev" = "--settings" ]; then sdir=$(dirname "$a"); fi
-    if [ "$prev" = "--session-id" ] && [ -n "$CLAUDE_CONFIG_DIR" ]; then
-      mkdir -p "$CLAUDE_CONFIG_DIR/projects/p"; echo '{}' > "$CLAUDE_CONFIG_DIR/projects/p/$a.jsonl"
-      # FAKE_TRANSCRIPT is a transcript line to write, with TOKEN replaced by the session token.
-      if [ -n "$FAKE_TRANSCRIPT" ]; then printf '%s\n' "$FAKE_TRANSCRIPT" | sed "s/TOKEN/$COLLIE_SESSION_TOKEN/" >> "$CLAUDE_CONFIG_DIR/projects/p/$a.jsonl"; fi
-    fi
+    if [ "$prev" = "--session-id" ]; then sid="$a"; fi
     prev="$a"
   done
   if [ "$FAKE_TRUST" = screen ]; then
@@ -209,6 +206,11 @@ if [ "$name" = claude ]; then
     printf ' Enter\033[1Cto\033[1Cconfirm\033[1C·\033[1CEsc\033[1Cto\033[1Ccancel\r\n'
     read -r answer
     if [ "$answer" != "$(printf '\033[B')" ]; then echo "refused: $answer" > "$out/trusted"; exit 7; fi
+  fi
+  if [ -n "$sid" ] && [ -n "$CLAUDE_CONFIG_DIR" ]; then
+    mkdir -p "$CLAUDE_CONFIG_DIR/projects/p"; echo '{}' > "$CLAUDE_CONFIG_DIR/projects/p/$sid.jsonl"
+    # FAKE_TRANSCRIPT is a transcript line to write, with TOKEN replaced by the session token.
+    if [ -n "$FAKE_TRANSCRIPT" ]; then printf '%s\n' "$FAKE_TRANSCRIPT" | sed "s/TOKEN/$COLLIE_SESSION_TOKEN/" >> "$CLAUDE_CONFIG_DIR/projects/p/$sid.jsonl"; fi
   fi
   echo trusted > "$out/trusted"
   printf '%s\n%s' "$POIMO_REVIEW_FILE" "$POIMO_REVIEW_SCHEMA" > "$out/review_env"

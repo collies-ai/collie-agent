@@ -250,8 +250,10 @@ func fakeAnthropic(t *testing.T) *httptest.Server {
 	return srv
 }
 
-// G526 C1: in a repo Claude Code never opened, the session answers the trust question by itself and claims its task.
-func TestRealClaudeStartsInARepoItNeverOpened(t *testing.T) {
+// offlineClaude is a manager that runs the machine's own Claude Code with no sign-in: its config folder, home and API are
+// the test's. approved says that Claude Code already knows the made-up API key and does not ask about it.
+func offlineClaude(t *testing.T, approved bool) (m *Manager, api *fakeAPI, repo, config, version string) {
+	t.Helper()
 	if os.Getenv("POIMO_TEST_REAL_CLAUDE") == "" {
 		t.Skip("set POIMO_TEST_REAL_CLAUDE=1 to run the real Claude Code CLI")
 	}
@@ -263,17 +265,22 @@ func TestRealClaudeStartsInARepoItNeverOpened(t *testing.T) {
 		t.Fatal(err)
 	}
 	cleanClaudeEnv(t, "CLAUDE", "ANTHROPIC_")
-	m, _, repo, _ := env(t)
+	m, api, repo, _ = env(t)
 	m.LookPath = func(string) (string, error) { return claude, nil }
 	base := filepath.Dir(repo)
-	config, home := filepath.Join(base, "claude-config"), filepath.Join(base, "home")
+	config = filepath.Join(base, "claude-config")
+	home := filepath.Join(base, "home")
 	for _, d := range []string{config, home} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	const key = "not-a-key-0123456789" // 20 characters: Claude Code remembers a key by its last 20
-	b, _ := json.Marshal(map[string]any{"hasCompletedOnboarding": true, "theme": "dark", "customApiKeyResponses": map[string]any{"approved": []string{key}, "rejected": []string{}}})
+	keys := map[string][]string{"approved": {}, "rejected": {}}
+	if approved {
+		keys["approved"] = []string{key}
+	}
+	b, _ := json.Marshal(map[string]any{"hasCompletedOnboarding": true, "theme": "dark", "customApiKeyResponses": keys})
 	if err := os.WriteFile(filepath.Join(config, ".claude.json"), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -287,12 +294,17 @@ func TestRealClaudeStartsInARepoItNeverOpened(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", key)
 	t.Setenv("ANTHROPIC_BASE_URL", fakeAnthropic(t).URL)
 	t.Setenv("DISABLE_AUTOUPDATER", "1")
-	version, _ := exec.Command(claude, "--version").Output()
-
-	logs := &syncBuffer{}
-	m.Log = log.New(logs, "", 0)
+	v, _ := exec.Command(claude, "--version").Output()
 	m.KillGrace = 5 * time.Second
 	m.AnswerSettle, m.AnswerKeyGap = 0, 0 // the real dialog needs the real waits
+	return m, api, repo, config, strings.TrimSpace(string(v))
+}
+
+// G526 C1: in a repo Claude Code never opened, the session answers the trust question by itself and claims its task.
+func TestRealClaudeStartsInARepoItNeverOpened(t *testing.T) {
+	m, _, repo, config, version := offlineClaude(t, true)
+	logs := &syncBuffer{}
+	m.Log = log.New(logs, "", 0)
 	p := newPoimoServer(t)
 	s := session(7, "claude", repo, "auto")
 	s.Accepted.MCPURL = p.URL + "/mcp"
@@ -309,7 +321,7 @@ func TestRealClaudeStartsInARepoItNeverOpened(t *testing.T) {
 			screen = b
 		}
 		if finishesWithin(done, 50*time.Millisecond) || time.Since(begun) > 45*time.Second {
-			t.Fatalf("Claude Code %s claimed no task; log:\n%s\nits screen:\n%s", strings.TrimSpace(string(version)), logs.String(), screen)
+			t.Fatalf("Claude Code %s claimed no task; log:\n%s\nits screen:\n%s", version, logs.String(), screen)
 		}
 	}
 	took := time.Since(begun)
@@ -321,9 +333,43 @@ func TestRealClaudeStartsInARepoItNeverOpened(t *testing.T) {
 			Trusted bool `json:"hasTrustDialogAccepted"`
 		} `json:"projects"`
 	}
-	b, _ = os.ReadFile(filepath.Join(config, ".claude.json"))
+	b, _ := os.ReadFile(filepath.Join(config, ".claude.json"))
 	if err := json.Unmarshal(b, &saved); err != nil || !saved.Projects[repo].Trusted {
 		t.Errorf("the main checkout is not the one trusted (%v): %+v", err, saved.Projects)
 	}
-	t.Logf("Claude Code %s claimed the task %v after the start; log:\n%s\nits screen:\n%s", strings.TrimSpace(string(version)), took.Round(time.Millisecond), logs.String(), screen)
+	t.Logf("Claude Code %s claimed the task %v after the start; log:\n%s\nits screen:\n%s", version, took.Round(time.Millisecond), logs.String(), screen)
+}
+
+// G526 C2 and C3: stopped at a question poimo-agent does not answer (Claude Code's about an API key it finds in the
+// environment), the session ends within 3 minutes, with the real waits, and nothing is typed.
+func TestRealClaudeStoppedAtAQuestionEnds(t *testing.T) {
+	m, api, repo, config, version := offlineClaude(t, false)
+	logs := &syncBuffer{}
+	m.Log = log.New(logs, "", 0)
+	done := make(chan struct{})
+	begun := time.Now()
+	if err := m.Start(t.Context(), session(8, "claude", repo, "auto"), func() { close(done) }); err != nil {
+		t.Fatal(err)
+	}
+	if !finishesWithin(done, 3*time.Minute) {
+		t.Fatalf("Claude Code %s still runs after 3 minutes; log:\n%s", version, logs.String())
+	}
+	took := time.Since(begun)
+	finished, reasons, _, _ := finishedEvents(api)
+	if len(finished) != 1 || finished[0] == 0 || api.failures[0] != nil {
+		t.Errorf("finished = %v with failure %+v, want a non-zero exit code and none", finished, api.failures)
+	}
+	if !strings.HasPrefix(reasons[0], "Claude Code stopped at a startup question: ") || !strings.Contains(reasons[0], "API key") || strings.Contains(reasons[0], "0123456789") {
+		t.Errorf("reason = %q", reasons[0])
+	}
+	var saved struct {
+		Keys struct {
+			Approved, Rejected []string
+		} `json:"customApiKeyResponses"`
+	}
+	b, _ := os.ReadFile(filepath.Join(config, ".claude.json"))
+	if err := json.Unmarshal(b, &saved); err != nil || len(saved.Keys.Approved)+len(saved.Keys.Rejected) != 0 {
+		t.Errorf("the question was answered (%v): %+v", err, saved.Keys)
+	}
+	t.Logf("Claude Code %s ended %v after the start, exit code %d, reason %q; log:\n%s", version, took.Round(time.Millisecond), finished[0], reasons[0], logs.String())
 }

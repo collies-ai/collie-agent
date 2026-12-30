@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestUnauthorizedIsRevokedEvenWhenTheBodyFails(t *testing.T) {
@@ -180,6 +181,15 @@ func TestSessionFinishedSendsTheReason(t *testing.T) {
 	}
 	if got, _ := bodies[2]["reason"].(string); len(got) != FinishedReasonMax {
 		t.Errorf("long reason sent with %d bytes, want %d", len(got), FinishedReasonMax)
+	}
+}
+
+func TestAReasonIsNeverCutInTheMiddleOfACharacter(t *testing.T) {
+	for pad := range 4 {
+		got := CutReason(strings.Repeat("x", pad) + strings.Repeat("語", FinishedReasonMax))
+		if len(got) > FinishedReasonMax || len(got) < FinishedReasonMax-2 || !utf8.ValidString(got) {
+			t.Errorf("cut to %d bytes, valid %v", len(got), utf8.ValidString(got))
+		}
 	}
 }
 
