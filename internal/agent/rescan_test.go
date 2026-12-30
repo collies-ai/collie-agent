@@ -203,7 +203,7 @@ func TestARootAddedWhileRunningIsPickedUp(t *testing.T) {
 		}
 		return roots, len(f.inventory), last
 	}
-	waitFor(t, "an empty first report", func() bool { _, n, _ := state(); return n == 1 })
+	waitFor(t, "a heartbeat and an empty first report", func() bool { roots, n, _ := state(); return roots >= 0 && n == 1 })
 	if roots, _, inv := state(); roots != 0 || len(inv) != 0 {
 		t.Fatalf("before the root: roots_count %d, inventory %v", roots, inv)
 	}
