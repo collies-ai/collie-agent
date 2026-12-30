@@ -61,11 +61,18 @@ func (s *screen) lastWrite() time.Time {
 // screenLines is how many lines of the screen are told: more than any startup question takes.
 const screenLines = 40
 
+// screenCleared are the control sequences that leave the whole screen blank: clear it, clear from its top corner to the
+// end, reset the terminal, and change to or from its other screen.
+var screenCleared = regexp.MustCompile(`\x1b\[2J|\x1b\[(?:1?(?:;1?)?)H(?:\x1b\[[0-9;]*m)*\x1b\[0?J|\x1bc|\x1b\[\?1049[hl]`)
+
 // lines are the lines with something to read, without frames. One drawn again counts once, where it was drawn last.
 func (s *screen) lines() []string {
 	s.mu.Lock()
 	raw := string(s.raw)
 	s.mu.Unlock()
+	if clears := screenCleared.FindAllStringIndex(raw, -1); len(clears) > 0 {
+		raw = raw[clears[len(clears)-1][1]:] // what was erased is not on the screen
+	}
 	var out []string
 	for _, line := range strings.FieldsFunc(raw, func(r rune) bool { return r == '\r' || r == '\n' }) {
 		line = strings.ToValidUTF8(stripEscapes(line), "")

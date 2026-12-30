@@ -131,6 +131,37 @@ func TestTheStartupReasonIsReadableAndHidesWhatIsPrivate(t *testing.T) {
 	}
 }
 
+// Text the agent erased is not on the screen.
+func TestAClearedScreenHasNoText(t *testing.T) {
+	start := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	for name, clear := range map[string]string{
+		"clear, home":             "\x1b[2J\x1b[H",
+		"clear, scrollback, home": "\x1b[2J\x1b[3J\x1b[H",
+		"home, clear to the end":  "\x1b[H\x1b[J",
+		"home 1;1, reset colors":  "\x1b[1;1H\x1b[0m\x1b[0J",
+		"reset":                   "\x1bc",
+		"another screen":          "\x1b[?1049h",
+	} {
+		scr := newScreen(start)
+		_, _ = scr.Write([]byte("Starting...\r\n" + clear))
+		scr.last = start.Add(time.Second)
+		if (&Manager{}).stuck(start.Add(135*time.Second), start, false, scr) {
+			t.Errorf("%s: a blank screen is taken for a question: %q", name, scr.lines())
+		}
+		_, _ = scr.Write([]byte("Pick a color scheme?\r\n"))
+		scr.last = start.Add(2 * time.Second)
+		if got := strings.Join(scr.lines(), "|"); got != "Pick a color scheme?" || !(&Manager{}).stuck(start.Add(135*time.Second), start, false, scr) {
+			t.Errorf("%s: a question drawn after it reads %q", name, got)
+		}
+	}
+	// Clearing the rest of the screen below the text, or a line, leaves the text.
+	scr := newScreen(start)
+	_, _ = scr.Write([]byte("Pick a color scheme?\r\n\x1b[J\x1b[2K\x1b[3J"))
+	if got := strings.Join(scr.lines(), "|"); got != "Pick a color scheme?" {
+		t.Errorf("lines = %q", got)
+	}
+}
+
 // What was on the screen before the last answer is not what the session is stopped at.
 func TestTheScreenForgetsAnAnsweredDialog(t *testing.T) {
 	scr := newScreen(time.Now())

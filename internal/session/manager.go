@@ -1642,8 +1642,11 @@ loop:
 			// idle timeout: it can do nothing more, so it is ended now.
 			// One at its usage limit would wait there for the reset (hours, or days for a weekly limit) while its task's
 			// lease lapses: it is ended too, so collie gives the task to another runner at once.
+			// None of it before this run began to work: the idle file may be a question's notification, and the transcript's
+			// last error a resumed session's earlier run's.
+			began := starts.began()
 			noLogin, limited, gaveUp := "", false, false
-			if stopped := turnStoppedAt(dir); !idle && !stopped.IsZero() && !stopped.Equal(authLooked) {
+			if stopped := turnStoppedAt(dir); began && !idle && !stopped.IsZero() && !stopped.Equal(authLooked) {
 				authLooked = stopped
 				noLogin = authFailureOf(a, dir, Observed{}, -1)
 				if noLogin == "" {
@@ -1677,7 +1680,6 @@ loop:
 			}
 			// An agent that never began to work may be stopped at a question nobody knows, where any key is an answer:
 			// whatever ends it, nothing is typed.
-			began := starts.began()
 			if !idle && !began {
 				idle = m.stuck(time.Now(), started, began, shown)
 			}
