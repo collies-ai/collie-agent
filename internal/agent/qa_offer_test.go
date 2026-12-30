@@ -55,3 +55,27 @@ func TestABrowserThatBrokeSinceItsLastCheckDeclinesTheOffer(t *testing.T) {
 		t.Errorf("a working browser: running %v", got)
 	}
 }
+
+// Once the owner switches browsers, the last check says nothing about the one sessions use now.
+func TestSwitchingToChromeChecksItAgain(t *testing.T) {
+	own := false
+	r := &Runner{Profile: testProfile(t, ""), state: &config.State{}, OwnChrome: func() bool { return own }}
+	r.CheckBrowser = func(context.Context, time.Duration) discovery.BrowserCheck {
+		return discovery.BrowserCheck{Engine: discovery.BrowserChrome, Reason: discovery.BrowserChromeUnavailable}
+	}
+	r.browser.kick = make(chan struct{}, 1)
+	r.browser.last = &config.BrowserState{Engine: "playwright", CheckedAt: r.now()}
+	if st := r.browserStatus(); st.Status != machine.BrowserOK || st.Engine != "playwright" || len(r.browser.kick) != 0 {
+		t.Fatalf("before: %+v", st)
+	}
+	own = true
+	if st := r.browserStatus(); st.Status != machine.BrowserChecking || st.Engine != "chrome" || len(r.browser.kick) != 1 {
+		t.Errorf("switched: %+v", st)
+	}
+	if err := r.browserReady(context.Background()); err == nil || err.Error() != "the QA browser does not work: the person's Chrome cannot be used" {
+		t.Errorf("browserReady = %v", err)
+	}
+	if st := r.browserStatus(); st.Status != machine.BrowserFailed || st.Engine != "chrome" || *st.Reason != "chrome_unavailable" {
+		t.Errorf("checked: %+v", st)
+	}
+}

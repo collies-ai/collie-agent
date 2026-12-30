@@ -24,7 +24,18 @@ func (a *App) checkBrowser(ctx context.Context, p config.Profile, limit time.Dur
 	if a.CheckBrowser != nil {
 		return a.CheckBrowser(ctx)
 	}
+	if p.OwnChrome() {
+		return discovery.CheckChrome(ctx, limit)
+	}
 	return a.qaBrowser(p).Check(ctx, limit)
+}
+
+// checkInstalled checks the browser `install` puts here, whichever one sessions use.
+func (a *App) checkInstalled(ctx context.Context, p config.Profile) discovery.BrowserCheck {
+	if a.CheckBrowser != nil {
+		return a.CheckBrowser(ctx)
+	}
+	return a.qaBrowser(p).Check(ctx, discovery.BrowserProbeLimit)
 }
 
 // browserCommand is how to call `poimo-agent browser` for this profile, in hints.
@@ -37,15 +48,18 @@ func browserCommand(p config.Profile) string {
 
 // browser installs and checks the browser QA sessions use.
 func (a *App) browser(p config.Profile, args []string) int {
-	if len(args) != 1 {
-		fmt.Fprintln(a.Stderr, "usage: poimo-agent browser install|check|apparmor")
+	if len(args) == 2 && args[0] == "chrome" {
+		return a.browserChrome(p, args[1])
+	}
+	if len(args) != 1 || args[0] == "chrome" {
+		fmt.Fprintln(a.Stderr, "usage: poimo-agent browser install|check|apparmor | browser chrome on|off|status")
 		return exitUsage
 	}
 	b := a.qaBrowser(p)
 	switch args[0] {
 	case "install":
 		// One that starts but is kept from working by the system does not get better by downloading it again.
-		c := a.checkBrowser(a.ctx(), p, discovery.BrowserProbeLimit)
+		c := a.checkInstalled(a.ctx(), p)
 		switch c.Reason {
 		case "", discovery.BrowserSandboxBlocked, discovery.BrowserLibsMissing:
 			fmt.Fprintf(a.Stdout, "Playwright MCP %s and its browser are already installed in %s.\n", discovery.PlaywrightMCPVersion, b.Root())
@@ -59,7 +73,7 @@ func (a *App) browser(p config.Profile, args []string) int {
 		if err := install(a.ctx(), a.Stdout); err != nil {
 			return a.fail(err)
 		}
-		return a.printBrowser(p, a.checkBrowser(a.ctx(), p, discovery.BrowserProbeLimit))
+		return a.printBrowser(p, a.checkInstalled(a.ctx(), p))
 	case "check":
 		return a.printBrowser(p, a.checkBrowser(a.ctx(), p, discovery.BrowserProbeLimit))
 	case "apparmor":
@@ -70,13 +84,17 @@ func (a *App) browser(p config.Profile, args []string) int {
 		fmt.Fprint(a.Stdout, profile)
 		return exitOK
 	default:
-		fmt.Fprintf(a.Stderr, "poimo-agent: unknown browser command %q (install, check or apparmor)\n", args[0])
+		fmt.Fprintf(a.Stderr, "poimo-agent: unknown browser command %q (install, check, apparmor or chrome)\n", args[0])
 		return exitUsage
 	}
 }
 
 // printBrowser tells what a check found: exit 0 when the browser works, 1 with the reason and what to do otherwise.
 func (a *App) printBrowser(p config.Profile, c discovery.BrowserCheck) int {
+	if c.OK() && c.Engine == discovery.BrowserChrome {
+		fmt.Fprintln(a.Stdout, "QA sessions use your own Chrome, and it is connected (no page was opened).")
+		return exitOK
+	}
 	if c.OK() {
 		fmt.Fprintf(a.Stdout, "The QA browser works: it opened a page and took a screenshot (Chrome Headless Shell %s, with %s).\n", c.Version, c.Node)
 		return exitOK
@@ -86,6 +104,64 @@ func (a *App) printBrowser(p config.Profile, c discovery.BrowserCheck) int {
 		fmt.Fprintf(a.Stderr, "  fix: %s\n", hint)
 	}
 	return exitError
+}
+
+// chromeWarning is what the person agrees to with `browser chrome on`. The README says the same.
+const chromeWarning = `QA sessions will use your own Chrome on this machine instead of a separate browser:
+
+  - They act with your real accounts: whatever that Chrome is signed in to, a session can open and use.
+  - A window may appear or take the focus while you work.
+  - The content of the pages they open passes through Anthropic's bridge, which connects Claude Code to Chrome.
+  - Chrome must be open, with the Claude extension signed in to the same claude.ai account as Claude Code.
+  - A session that is stopped midway can leave its tabs open.
+`
+
+// browserChrome lets QA sessions use the person's own Chrome, or not, on this machine only. Only somebody who answers
+// at a terminal turns it on: there is no flag that skips the question.
+func (a *App) browserChrome(p config.Profile, arg string) int {
+	switch arg {
+	case "on":
+		if _, err := p.LoadSettings(); err != nil {
+			return a.fail(err)
+		}
+		if p.OwnChrome() {
+			fmt.Fprintln(a.Stdout, "QA sessions already use your own Chrome.")
+			return exitOK
+		}
+		if a.IsTerminal == nil || !a.IsTerminal() {
+			return a.fail(errors.New("browser chrome on asks for your confirmation: run it yourself in a terminal"))
+		}
+		fmt.Fprint(a.Stdout, chromeWarning+"\n")
+		answer, err := a.readLine(bufio.NewReader(a.Stdin), "Type yes to let QA sessions use your Chrome: ")
+		if err != nil || !strings.EqualFold(strings.TrimSpace(answer), "yes") {
+			return a.fail(errors.New("not confirmed: nothing was changed"))
+		}
+		if err := p.SetOwnChrome(time.Now()); err != nil {
+			return a.fail(err)
+		}
+		fmt.Fprintf(a.Stdout, "On, for the QA sessions that start from now on. Turn it off with `%s chrome off`.\n", browserCommand(p))
+		a.printBrowser(p, a.checkBrowser(a.ctx(), p, discovery.BrowserProbeLimit)) // it is on, whatever this finds
+		return exitOK
+	case "off":
+		if err := p.SetOwnChrome(time.Time{}); err != nil {
+			return a.fail(fmt.Errorf("%w (QA sessions do not use your Chrome while this file cannot be read)", err))
+		}
+		fmt.Fprintln(a.Stdout, "Off: the QA sessions that start from now on use the browser poimo-agent installs, never your Chrome. One that is running goes on as it started.")
+		return exitOK
+	case "status":
+		s, err := p.LoadSettings()
+		if err != nil {
+			return a.fail(fmt.Errorf("%w (QA sessions do not use your Chrome while this file cannot be read)", err))
+		}
+		if !p.OwnChrome() {
+			fmt.Fprintln(a.Stdout, "Off: QA sessions never use your Chrome.")
+			return exitOK
+		}
+		fmt.Fprintf(a.Stdout, "On since %s: QA sessions use your own Chrome.\n", s.QAChrome.ConfirmedAt.Local().Format(time.RFC3339))
+		return exitOK
+	}
+	fmt.Fprintf(a.Stderr, "poimo-agent: unknown browser chrome command %q (on, off or status)\n", arg)
+	return exitUsage
 }
 
 func browserProblem(reason, message string) string {
@@ -102,7 +178,7 @@ func (a *App) browserState(p config.Profile, running bool, st *config.State) (la
 		return st.Browser, true
 	}
 	c := a.checkBrowser(a.ctx(), p, discovery.BrowserProbeLimit)
-	return &config.BrowserState{Reason: c.Reason, Message: c.Message, Engine: discovery.BrowserPlaywright, Version: c.Version, Node: c.Node, CheckedAt: time.Now()}, false
+	return agent.BrowserStateOf(c, time.Now()), false
 }
 
 func (a *App) statusBrowser(w io.Writer, p config.Profile, running bool, st *config.State) {
@@ -111,8 +187,16 @@ func (a *App) statusBrowser(w io.Writer, p config.Profile, running bool, st *con
 	if seen && last != nil {
 		from = fmt.Sprintf("checked by the running agent %s ago", time.Since(last.CheckedAt).Round(time.Second))
 	}
-	switch agent.BrowserStatusOf(last, time.Now()).Status {
+	engine := agent.BrowserEngine(p.OwnChrome())
+	if engine == discovery.BrowserChrome {
+		fmt.Fprintf(w, "QA sessions: use your own Chrome, with your accounts (%s chrome off)\n", browserCommand(p))
+	}
+	switch agent.BrowserStatusOf(last, engine, time.Now()).Status {
 	case machine.BrowserOK:
+		if engine == discovery.BrowserChrome {
+			fmt.Fprintf(w, "QA browser:  your Chrome is connected (%s)\n", from)
+			return
+		}
 		fmt.Fprintf(w, "QA browser:  works, %s (%s)\n", last.Version, from)
 	case machine.BrowserChecking:
 		fmt.Fprintln(w, "QA browser:  being checked")

@@ -66,6 +66,8 @@ type Dispatcher struct {
 	// BrowserReady opens the QA browser and says why it does not work. It is asked before every QA offer is accepted;
 	// without it none is.
 	BrowserReady func(ctx context.Context) error
+	// OneQA says whether QA sessions run one at a time now: they do in the person's own Chrome.
+	OneQA func() bool
 	// QAEnded, when set, is called after each QA session: its browser may be what failed.
 	QAEnded func()
 
@@ -359,7 +361,8 @@ func (d *Dispatcher) reserve(key int64, m machine.Dispatch) (string, bindings.Bi
 		d.logf("dispatch %d names %s, running %s instead: %s", m.DispatchID, m.Agent, agent, why)
 	}
 	uncapped := Uncapped(m.Purpose)
-	busy, busyRunner := 0, 0
+	qa := m.Purpose == bindings.QAPurpose
+	busy, busyRunner, busyQA := 0, 0, false
 	for _, slots := range []map[int64]slot{d.running, d.reserved} {
 		for _, s := range slots {
 			if !s.uncapped {
@@ -368,6 +371,7 @@ func (d *Dispatcher) reserve(key int64, m machine.Dispatch) (string, bindings.Bi
 			if s.runner == b.RunnerID {
 				busyRunner++
 			}
+			busyQA = busyQA || s.qa
 		}
 	}
 	if max := d.MaxConcurrency; max > 0 && !uncapped && busy >= max {
@@ -376,7 +380,10 @@ func (d *Dispatcher) reserve(key int64, m machine.Dispatch) (string, bindings.Bi
 	if busyRunner >= b.MaxConcurrency {
 		return fmt.Sprintf("binding at capacity (%d of %d sessions)", busyRunner, b.MaxConcurrency), b, ""
 	}
-	d.reserved[key] = slot{runner: b.RunnerID, uncapped: uncapped}
+	if qa && busyQA && d.OneQA != nil && d.OneQA() {
+		return "this machine runs one QA session at a time: they share the person's Chrome", b, ""
+	}
+	d.reserved[key] = slot{runner: b.RunnerID, uncapped: uncapped, qa: qa}
 	return "", b, agent
 }
 
@@ -384,6 +391,7 @@ func (d *Dispatcher) reserve(key int64, m machine.Dispatch) (string, bindings.Bi
 type slot struct {
 	runner   int64
 	uncapped bool
+	qa       bool
 }
 
 // uncappedPurposes are the purposes whose sessions neither count against the machine-wide MaxConcurrency nor wait for

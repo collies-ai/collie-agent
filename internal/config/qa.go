@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 )
 
 // QAAccount is the test account QA sessions sign in to an app with: of one codebase, or of the whole project when
@@ -65,6 +66,32 @@ func (q QAAccount) Validate() error {
 		return errors.New("the user and the password must be one line each")
 	}
 	return nil
+}
+
+// QAChrome says when the person confirmed, after the warning, that QA sessions may use their own Chrome.
+type QAChrome struct {
+	ConfirmedAt time.Time `json:"confirmed_at"`
+}
+
+// OwnChrome says whether QA sessions use the person's own Chrome. It is read from this machine's config.json every
+// time, so a change needs no restart, and nothing the server sends is part of it. Without a confirmation, or with a
+// config that cannot be read, they do not.
+func (p Profile) OwnChrome() bool {
+	s, err := p.LoadSettings()
+	return err == nil && s.QAChrome != nil && !s.QAChrome.ConfirmedAt.IsZero()
+}
+
+// SetOwnChrome turns that on, as confirmed at a time, or off with the zero time.
+func (p Profile) SetOwnChrome(confirmed time.Time) error {
+	s, err := p.LoadSettings()
+	if err != nil {
+		return err
+	}
+	s.QAChrome = nil
+	if !confirmed.IsZero() {
+		s.QAChrome = &QAChrome{ConfirmedAt: confirmed.UTC().Truncate(time.Second)}
+	}
+	return p.SaveSettings(s)
 }
 
 // LoadQAAccounts reads the test accounts; a missing file is none.

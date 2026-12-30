@@ -125,7 +125,7 @@ func (a *App) statusJSON(p config.Profile) int {
 		out.QAAccounts = append(out.QAAccounts, q)
 	}
 	bst, _ := a.browserState(p, out.Running, st)
-	bs := agent.BrowserStatusOf(bst, time.Now())
+	bs := agent.BrowserStatusOf(bst, agent.BrowserEngine(p.OwnChrome()), time.Now())
 	out.Browser = &statusBrowser{Status: bs.Status, Reason: bs.Reason, Engine: bs.Engine, CheckedAt: bs.CheckedAt}
 	if bst != nil {
 		out.Browser.Message = bst.Message

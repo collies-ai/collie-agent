@@ -43,6 +43,9 @@ type Settings struct {
 	// RemoteControl starts Claude Code sessions with Remote Control (--remote-control), so they show in
 	// claude.ai/code and the mobile app and collie gets each session's link. Off by default.
 	RemoteControl bool `json:"remote_control,omitempty"`
+	// QAChrome is the person's consent to QA sessions in their own Chrome, given with `browser chrome on` on this
+	// machine. Only OwnChrome reads it.
+	QAChrome *QAChrome `json:"qa_chrome,omitempty"`
 	// Bindings pins or overrides collie's bindings, matched by runner_id or by project + codebase (+ purpose).
 	Bindings []PinnedBinding `json:"bindings,omitempty"`
 }

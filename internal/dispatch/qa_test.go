@@ -141,3 +141,27 @@ func TestAQAOfferIsDeclinedWhenTheBrowserBroke(t *testing.T) {
 		t.Error("a QA offer was accepted with no browser check")
 	}
 }
+
+// In the person's own Chrome checks run one at a time, also when two offers come at once.
+func TestQAOneAtATime(t *testing.T) {
+	api, sess := &fakeAPI{}, &fakeSessions{}
+	one := true
+	entered, both := make(chan struct{}, 2), make(chan struct{})
+	d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 9, OneQA: func() bool { return one },
+		BrowserReady: func(context.Context) error { entered <- struct{}{}; <-both; return nil }}
+	d.SetBindings([]bindings.Binding{qaBinding(1, "", 5), qaBinding(2, "web", 5)}, bindings.Allowed{})
+	first := make(chan error, 1)
+	go func() { first <- d.Handle(context.Background(), qaOffer(1, 1, "web")) }()
+	<-entered // its browser is being checked: it is not accepted yet
+	_ = d.Handle(context.Background(), qaOffer(2, 2, "web"))
+	close(both)
+	<-first
+	if len(api.acks) != 2 || api.acks[0].Accept || !strings.Contains(api.acks[0].Reason, "one QA session at a time") || !api.acks[1].Accept {
+		t.Fatalf("acks %+v", api.acks)
+	}
+	one = false
+	_ = d.Handle(context.Background(), qaOffer(3, 2, "web"))
+	if len(sess.started) != 2 {
+		t.Errorf("with the setting off: acks %+v", api.acks)
+	}
+}

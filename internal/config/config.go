@@ -100,6 +100,15 @@ func (p Profile) QAPath() string { return filepath.Join(p.Dir, qaFile) }
 // BrowserDir is where `browser install` puts the QA browser.
 func (p Profile) BrowserDir() string { return filepath.Join(p.Dir, browserDir) }
 
+// ChromeLockPath is the file a QA session in the person's Chrome locks: there is one Chrome for every profile.
+func ChromeLockPath() (string, error) {
+	base, err := baseDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, ".poimo-agent-chrome.lock"), nil
+}
+
 // Resolve returns the profile's paths. The base directory is $POIMO_AGENT_CONFIG_DIR (or $COLLIE_AGENT_CONFIG_DIR)
 // when set, otherwise $XDG_CONFIG_HOME or ~/.config. The default profile lives in <base>/poimo-agent, another in
 // <base>/poimo-agent-<name>. A profile collie-agent made before the rename (<base>/collie-agent[-<name>]) stays where
