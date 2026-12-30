@@ -2476,7 +2476,7 @@ func (m *Manager) setup(ctx context.Context, s dispatch.Session, worktree string
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 	cmd.Dir = worktree
-	cmd.Env = append(os.Environ(), sessionEnv(s)...)
+	cmd.Env = append(inheritedEnv(s), sessionEnv(s)...)
 	out, err := cmd.CombinedOutput()
 	m.logf("session %d: session_setup (%s): %s", s.ID, s.Dispatch.Purpose, strings.TrimSpace(string(out)))
 	if err != nil {
@@ -2508,7 +2508,7 @@ func (m *Manager) githubLogin(ctx context.Context, s dispatch.Session, worktree 
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "gh", githubLoginQuery...)
 		cmd.Dir = worktree
-		cmd.Env = append(os.Environ(), sessionEnv(s)...)
+		cmd.Env = append(inheritedEnv(s), sessionEnv(s)...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		// A timeout kills gh and whatever it ran, and a leftover that still holds its output open does not hold the answer.
 		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }

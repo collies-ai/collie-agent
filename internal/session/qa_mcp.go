@@ -182,11 +182,12 @@ func withoutDeniedTools(line []byte) []byte {
 	return b
 }
 
-// QAUploadServer has one tool: it sends an image of Dir to an upload address on one of Origins.
+// QAUploadServer has one tool: it sends an image of Dir to an upload address of Origin, and nowhere else. A
+// link may name Alias, another domain of the same server: it is sent to Origin all the same.
 type QAUploadServer struct {
-	Dir     string
-	Origins []string
-	Client  *http.Client // tests replace it
+	Dir           string
+	Origin, Alias string
+	Client        *http.Client // tests replace it
 }
 
 // Serve answers the tool's calls until in ends or ctx does.
@@ -244,7 +245,8 @@ var uploadPath = regexp.MustCompile(`^/uploads/[A-Za-z0-9_-]+$`)
 
 func (q QAUploadServer) upload(ctx context.Context, name, to string) (string, error) {
 	u, err := url.Parse(to)
-	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || !uploadPath.MatchString(u.Path) || !slices.Contains(q.Origins, originOf(to)) {
+	named := originOf(to)
+	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || !uploadPath.MatchString(u.Path) || q.Origin == "" || named == "" || (named != q.Origin && named != q.Alias) {
 		return "", errors.New("upload_url is not one create_upload_url returned: nothing was sent")
 	}
 	image, kind, err := q.screenshot(name)
@@ -261,7 +263,7 @@ func (q QAUploadServer) upload(ctx context.Context, name, to string) (string, er
 	_ = form.Close()
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), &body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, q.Origin+u.Path, &body)
 	if err != nil {
 		return "", errors.New("upload_url is not valid: nothing was sent")
 	}

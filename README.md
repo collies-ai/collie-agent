@@ -1158,7 +1158,7 @@ off from your own Claude Code setup like a coordinator. It has:
 - poimo's MCP server; poimo decides which of its tools a check may use;
 - the QA browser, with nothing kept from one session to the next, and never your Chrome (`--no-chrome`);
 - `upload_screenshot`, which sends an image from the session's folder to an upload address of the poimo server this
-  machine is paired with (or the domain that server gives for its MCP address), and nothing else to nowhere else;
+  machine is paired with, and nothing else to nowhere else;
 - `Read`, only for its own folder and for the tool results Claude Code saved for it.
 
 It has no shell and cannot write files, but for its screenshots. `poimo-agent qa-mcp`, which the session starts and is

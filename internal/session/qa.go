@@ -66,7 +66,10 @@ type QALaunch struct {
 	// Secrets is the file with the test account, "" when this machine has none for the project.
 	Secrets string
 	AppURL  string
-	Origins []string // where a screenshot may go
+	Origin  string // the paired server's: the only place a screenshot is sent to
+	// Alias is the origin of the session's MCP address. collie can serve one instance on two domains and writes its
+	// links with that one: an upload link that names it is sent to Origin.
+	Alias string
 }
 
 // addServers adds the session's own MCP servers. Their arguments, which anyone on the machine can read, are paths and
@@ -76,9 +79,9 @@ func (q QALaunch) addServers(servers map[string]any) {
 	if q.Secrets != "" {
 		browser = append(browser, "--secrets", q.Secrets)
 	}
-	upload := []string{QAMCPCommand, "upload", "--dir", q.Shots}
-	for _, o := range q.Origins {
-		upload = append(upload, "--origin", o)
+	upload := []string{QAMCPCommand, "upload", "--dir", q.Shots, "--origin", q.Origin}
+	if q.Alias != "" && q.Alias != q.Origin {
+		upload = append(upload, "--alias", q.Alias)
 	}
 	servers[qaBrowserServer] = map[string]any{"type": "stdio", "command": q.Program, "args": browser}
 	servers[qaUploadServer] = map[string]any{"type": "stdio", "command": q.Program, "args": upload}
@@ -129,8 +132,19 @@ func claudeQA(l Launch, mcpPath, settingsPath string, env []string) Command {
 
 // withoutQAVars is base without a test account somebody put in the environment, which the agent would see, and without
 // what would change the browser.
-func withoutQAVars(base []string) []string {
-	return slices.DeleteFunc(discovery.BrowserEnv(base), func(kv string) bool { return strings.HasPrefix(kv, "QA_") })
+func withoutQAVars(base []string) []string { return withoutAccount(discovery.BrowserEnv(base)) }
+
+func withoutAccount(base []string) []string {
+	return slices.DeleteFunc(slices.Clone(base), func(kv string) bool { return strings.HasPrefix(kv, "QA_") })
+}
+
+// inheritedEnv is the environment of what runs for a session before its agent: a QA session's never has a test account
+// somebody put in poimo-agent's, since what a setup command prints is logged and can reach poimo.
+func inheritedEnv(s dispatch.Session) []string {
+	if s.Dispatch.Purpose == bindings.QAPurpose {
+		return withoutAccount(os.Environ())
+	}
+	return os.Environ()
 }
 
 // canRunQA says why this machine cannot run a QA session on the agent, whose CLI is at binary.
@@ -159,14 +173,8 @@ func (m *Manager) prepareQA(ctx context.Context, s dispatch.Session, dir, work s
 	if bad != nil {
 		return nil, errors.New("the QA browser does not work: " + discovery.BrowserReasonText(bad.Reason))
 	}
-	q := &QALaunch{Program: m.QA.Program, Node: node, MCPServer: b.MCPServer(), Executable: b.Executable(), Shots: work}
-	// collie can serve one instance on two domains: the one this machine paired with, and the one its links use, which it
-	// names in the session's MCP address.
-	for _, u := range []string{m.QA.Server, mcpURL(s)} {
-		if o := originOf(u); o != "" && !slices.Contains(q.Origins, o) {
-			q.Origins = append(q.Origins, o)
-		}
-	}
+	q := &QALaunch{Program: m.QA.Program, Node: node, MCPServer: b.MCPServer(), Executable: b.Executable(), Shots: work,
+		Origin: originOf(m.QA.Server), Alias: originOf(mcpURL(s))}
 	accounts, err := m.QA.Accounts()
 	if err != nil {
 		return nil, errors.New("the test accounts of this machine cannot be read") // the error names a local path

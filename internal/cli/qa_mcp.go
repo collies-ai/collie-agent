@@ -21,7 +21,8 @@ func (a *App) qaMCP(args []string) int {
 	fs.StringVar(&b.Executable, "executable", "", "")
 	fs.StringVar(&b.Secrets, "secrets", "", "")
 	fs.StringVar(&b.Dir, "dir", "", "")
-	fs.Func("origin", "", func(o string) error { u.Origins = append(u.Origins, o); return nil })
+	fs.StringVar(&u.Origin, "origin", "", "")
+	fs.StringVar(&u.Alias, "alias", "", "")
 	if len(args) == 0 || fs.Parse(args[1:]) != nil || fs.NArg() > 0 || b.Dir == "" {
 		fmt.Fprintln(a.Stderr, "poimo-agent: this command is run by a QA session")
 		return exitUsage

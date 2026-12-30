@@ -84,6 +84,40 @@ func TestOnlyAQABindingTakesQA(t *testing.T) {
 	}
 }
 
+// Only a check is QA work, and the agent it names is not replaced by another: both are declined before the browser opens.
+func TestAQAOfferOfOtherWorkOrAnotherAgentIsDeclined(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(*machine.Dispatch)
+		reason string
+	}{
+		"a goal's work": {func(m *machine.Dispatch) { m.Kind = "work_goal" }, `a QA session only verifies: it does not take a "work_goal" dispatch`},
+		"no kind":       {func(m *machine.Dispatch) { m.Kind = "" }, `a QA session only verifies: it does not take a "" dispatch`},
+		"codex":         {func(m *machine.Dispatch) { m.Agent = "codex" }, "codex is not installed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api, sess := &fakeAPI{}, &fakeSessions{refuse: "codex"}
+			d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 1, BrowserReady: func(context.Context) error { t.Error("the browser was opened"); return nil }}
+			b := qaBinding(1, "web", 1)
+			b.AgentOrder = map[string][]string{"qa-browser": {"claude", "codex"}}
+			pinned := qaBinding(2, "web", 1)
+			d.SetBindings([]bindings.Binding{b, pinned}, bindings.Allowed{})
+			for runner := int64(1); runner <= 2; runner++ {
+				o := qaOffer(runner, runner, "web")
+				c.change(&o)
+				_ = d.Handle(context.Background(), o)
+			}
+			for _, a := range api.acks {
+				if a.Accept || a.Reason != c.reason {
+					t.Errorf("ack %+v, want %q", a, c.reason)
+				}
+			}
+			if len(api.acks) != 2 || len(sess.started) != 0 {
+				t.Errorf("%d acks, %d sessions", len(api.acks), len(sess.started))
+			}
+		})
+	}
+}
+
 // The browser is asked right before accepting: the offer is declined with why, and holds no slot.
 func TestAQAOfferIsDeclinedWhenTheBrowserBroke(t *testing.T) {
 	api, sess := &fakeAPI{}, &fakeSessions{}

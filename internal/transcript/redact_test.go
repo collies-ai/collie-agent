@@ -418,3 +418,23 @@ func TestAddExactRedactsShortSecrets(t *testing.T) {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 }
+
+// Values that also appear in an event's own fields do not break them, and are redacted in what the event carries.
+func TestPrepareKeepsTheEnvelopeWithShortSecrets(t *testing.T) {
+	r := NewRedactor()
+	for _, v := range []string{"user", "1234", "started", "toolu", "2026"} {
+		r.AddExact(v)
+	}
+	ts := time.Date(2026, 12, 30, 12, 34, 56, 123400000, time.UTC)
+	e := r.Prepare(NewEvent(UserMessage, ts, map[string]any{"text": "sign in as user with 1234"}))
+	if e.Type() != UserMessage || e["ts"] != "2026-12-30T12:34:56.1234Z" || e["text"] != "sign in as [REDACTED] with [REDACTED]" {
+		t.Errorf("message %v", e)
+	}
+	e = r.Prepare(NewEvent(ToolCall, ts, map[string]any{"call_id": "toolu_1234", "name": "x", "input": map[string]any{"text": "1234", "type": "user"}}))
+	if e["call_id"] != "toolu_1234" || fmt.Sprint(e["input"]) != "map[text:[REDACTED] type:[REDACTED]]" {
+		t.Errorf("call %v", e)
+	}
+	if e = r.Prepare(NewEvent(Lifecycle, ts, map[string]any{"state": "started"})); e["state"] != "started" {
+		t.Errorf("lifecycle %v", e)
+	}
+}

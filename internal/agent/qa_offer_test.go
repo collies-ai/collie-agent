@@ -34,7 +34,7 @@ func TestABrowserThatBrokeSinceItsLastCheckDeclinesTheOffer(t *testing.T) {
 	if err == nil || err.Error() != "the QA browser does not work: the browser does not start" {
 		t.Errorf("browserReady = %v", err)
 	}
-	_ = r.dispatcher.Handle(context.Background(), machine.Dispatch{DispatchID: 1, SessionID: 1, RunnerID: 1, Purpose: "qa-browser"})
+	_ = r.dispatcher.Handle(context.Background(), machine.Dispatch{DispatchID: 1, SessionID: 1, RunnerID: 1, Kind: "verify", Purpose: "qa-browser"})
 	if got := r.dispatcher.Running(); len(got) != 0 {
 		t.Errorf("running %v", got)
 	}
@@ -50,7 +50,7 @@ func TestABrowserThatBrokeSinceItsLastCheckDeclinesTheOffer(t *testing.T) {
 		t.Errorf("limits = %v", limits)
 	}
 	reason = ""
-	_ = r.dispatcher.Handle(context.Background(), machine.Dispatch{DispatchID: 2, SessionID: 2, RunnerID: 1, Purpose: "qa-browser"})
+	_ = r.dispatcher.Handle(context.Background(), machine.Dispatch{DispatchID: 2, SessionID: 2, RunnerID: 1, Kind: "verify", Purpose: "qa-browser"})
 	if got := r.dispatcher.Running(); len(got) != 1 {
 		t.Errorf("a working browser: running %v", got)
 	}

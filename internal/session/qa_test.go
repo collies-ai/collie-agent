@@ -140,7 +140,7 @@ func TestAQASessionGetsTheBrowserAndNothingElse(t *testing.T) {
 	if want := []string{"qa-mcp", "browser", "--node", mcp.Servers["playwright"].Args[3], "--server", b.MCPServer(), "--executable", b.Executable(), "--dir", work, "--secrets", secrets}; !slices.Equal(mcp.Servers["playwright"].Args, want) {
 		t.Errorf("playwright %q\nwant %q", mcp.Servers["playwright"].Args, want)
 	}
-	if want := []string{"qa-mcp", "upload", "--dir", work, "--origin", "https://collies.test", "--origin", "https://poimo.test"}; !slices.Equal(mcp.Servers["poimo_screenshots"].Args, want) {
+	if want := []string{"qa-mcp", "upload", "--dir", work, "--origin", "https://collies.test", "--alias", "https://poimo.test"}; !slices.Equal(mcp.Servers["poimo_screenshots"].Args, want) {
 		t.Errorf("upload %q\nwant %q", mcp.Servers["poimo_screenshots"].Args, want)
 	}
 
@@ -349,6 +349,22 @@ func TestAQASessionsReasonIsRedacted(t *testing.T) {
 	}
 }
 
+// A setup command runs before the agent and what it prints is logged and told to poimo: it never sees an account somebody
+// put in poimo-agent's environment.
+func TestAQASetupDoesNotSeeAnInheritedAccount(t *testing.T) {
+	m, api, _, logs := qaEnv(t)
+	t.Setenv("QA_USERNAME", "inherited-user")
+	t.Setenv("QA_PASSWORD", "inherited-pass")
+	m.Setup = map[string]string{"qa-browser": `echo "setup saw [$QA_USERNAME$QA_PASSWORD] for $POIMO_PURPOSE"; exit 3`}
+	run(t, m, qaSession(1, "shop", "web", "web"))
+	if len(api.reasons) != 1 || !strings.Contains(api.reasons[0], "setup saw [] for qa-browser") {
+		t.Errorf("reasons %q", api.reasons)
+	}
+	if strings.Contains(fmt.Sprint(api.reasons)+logs.String(), "inherited-") {
+		t.Errorf("the account was told: %q\n%s", api.reasons, logs.String())
+	}
+}
+
 func TestDotenvValue(t *testing.T) {
 	for v, want := range map[string]string{
 		"plain": "'plain'", "a#b": "'a#b'", " lead ": "' lead '", "it's": "`it's`", "it's `x`": "\"it's `x`\"", `a\`: `a\`, `a'b"c` + "`d": `a'b"c` + "`d",
@@ -470,14 +486,18 @@ func TestTheUploadToolSendsOnlyThisSessionsImagesToPoimo(t *testing.T) {
 	poimo, other := httptest.NewServer(handler("poimo")), httptest.NewServer(handler("other"))
 	defer poimo.Close()
 	defer other.Close()
+	// Another domain of the same server: links may name it, and nothing is ever sent to it.
+	alias := httptest.NewServer(handler("alias"))
+	defer alias.Close()
 	t.Setenv("OTHER", other.URL)
-	q := QAUploadServer{Dir: dir, Origins: []string{originOf(poimo.URL)}}
+	q := QAUploadServer{Dir: dir, Origin: originOf(poimo.URL), Alias: originOf(alias.URL)}
 	good := poimo.URL + "/uploads/Hk3_-"
 	host := strings.TrimPrefix(poimo.URL, "http://")
 	for _, c := range []struct{ name, to, want string }{
 		{"shot.png", good, `{"attachment_id":7}`},
 		{"./shot.png", good, `{"attachment_id":7}`},
 		{filepath.Join(dir, "shot.png"), good, `{"attachment_id":7}`},
+		{"shot.png", alias.URL + "/uploads/named-by-alias", `{"attachment_id":7}`},
 		{"../secret.png", good, "only a screenshot"},
 		{filepath.Join(base, "secret.png"), good, "only a screenshot"},
 		{"sub/deep.png", good, "only a screenshot"},
@@ -508,7 +528,7 @@ func TestTheUploadToolSendsOnlyThisSessionsImagesToPoimo(t *testing.T) {
 			t.Errorf("%q to %q: %q, %v, want %q", c.name, c.to, text, err, c.want)
 		}
 	}
-	want := []string{"poimo /uploads/Hk3_- screenshot.png 12", "poimo /uploads/Hk3_- screenshot.png 12", "poimo /uploads/Hk3_- screenshot.png 12", "poimo /uploads/used screenshot.png 12", "poimo /uploads/moved screenshot.png 12"}
+	want := []string{"poimo /uploads/Hk3_- screenshot.png 12", "poimo /uploads/Hk3_- screenshot.png 12", "poimo /uploads/Hk3_- screenshot.png 12", "poimo /uploads/named-by-alias screenshot.png 12", "poimo /uploads/used screenshot.png 12", "poimo /uploads/moved screenshot.png 12"}
 	if !slices.Equal(got, want) {
 		t.Errorf("requests %q", got)
 	}

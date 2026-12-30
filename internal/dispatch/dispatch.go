@@ -345,6 +345,9 @@ func (d *Dispatcher) reserve(key int64, m machine.Dispatch) (string, bindings.Bi
 	if !takes(b.Purpose, m.Purpose) {
 		return fmt.Sprintf("runner %d is a %s binding and does not take %q dispatches", m.RunnerID, purposeName(b.Purpose), m.Purpose), b, ""
 	}
+	if m.Purpose == bindings.QAPurpose && m.Kind != qaKind {
+		return fmt.Sprintf("a QA session only verifies: it does not take a %q dispatch", m.Kind), b, ""
+	}
 	agent, why := d.chooseAgent(b, m)
 	if agent == "" {
 		return fmt.Sprintf("no agent configured for purpose %q", m.Purpose), b, ""
@@ -393,6 +396,9 @@ var uncappedPurposes = map[string]bool{"reviewer": true, bindings.CoordinatorPur
 // asks it too, so the limit is counted the same way when the offer is acked and when the session starts.
 func Uncapped(purpose string) bool { return uncappedPurposes[purpose] }
 
+// qaKind is the only kind of work a QA session does.
+const qaKind = "verify"
+
 // takes says whether a binding of one purpose takes dispatches of another. A coordinator binding takes coordinator
 // dispatches only, and only a coordinator binding takes them; QA the same. A loop binding takes loop dispatches only; loops are
 // also taken by code bindings, where collie sends a loop targeted at a codebase (RunnerPool). The other bindings have
@@ -419,6 +425,10 @@ func (d *Dispatcher) chooseAgent(b bindings.Binding, m machine.Dispatch) (agent,
 	fallback := agentFor(b, m.Purpose)
 	if m.Agent == "" || m.Agent == fallback {
 		return fallback, ""
+	}
+	// Another agent never stands in for the one a check names: the offer is declined with why it cannot run here.
+	if m.Purpose == bindings.QAPurpose && d.Sessions.CanRun(m.Agent, m.Purpose, b.PermissionMode) != nil {
+		return m.Agent, ""
 	}
 	if pin, ok := b.PinnedAgents(m.Purpose); ok && !slices.Contains(pin, m.Agent) {
 		return fallback, "the local config pins " + strings.Join(pin, ", ")

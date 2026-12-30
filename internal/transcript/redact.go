@@ -252,6 +252,10 @@ func (r *Redactor) Prepare(e Event) Event {
 	}
 	out := Event{}
 	for k, v := range norm {
+		if envelopeKeys[k] {
+			out[k] = v
+			continue
+		}
 		out[k] = r.value(v)
 	}
 	if out.Type() == ToolResult {
@@ -264,6 +268,10 @@ func (r *Redactor) Prepare(e Event) Event {
 	}
 	return bound(out)
 }
+
+// envelopeKeys are written by poimo-agent and by the agent's API, never by the model, a tool or a page. They are not
+// redacted: a short secret (AddExact) would match a part of an event's type or of its time.
+var envelopeKeys = map[string]bool{"v": true, "ts": true, "type": true, "state": true, "call_id": true, "message_id": true}
 
 // eventKeys are kept whole by bound: what the event is and what it belongs to.
 var eventKeys = map[string]bool{"v": true, "ts": true, "type": true, "call_id": true, "name": true, "message_id": true,
