@@ -147,8 +147,12 @@ func TestACloneCutByARestartIsNeverServed(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 	for _, call := range gh.Calls() {
-		if pid, _ := strconv.Atoi(call.PID); strings.HasPrefix(call.Args, "clone") && syscall.Kill(-pid, 0) == nil {
-			t.Error("git still runs")
+		pid, _ := strconv.Atoi(call.PID)
+		for n := 0; strings.HasPrefix(call.Args, "clone") && syscall.Kill(-pid, 0) == nil; n++ {
+			if n == 100 { // a killed process is there until the system collects it
+				t.Fatal("git still runs")
+			}
+			time.Sleep(20 * time.Millisecond)
 		}
 	}
 	nothingServed(t, c, repo)
@@ -228,6 +232,29 @@ func TestAReallyFullDiskIsNeverServed(t *testing.T) {
 		t.Errorf("err = %v, want no_disk", err)
 	}
 	nothingServed(t, c, repo)
+}
+
+// git ends by itself and leaves a helper behind: the helper is stopped too.
+func TestAHelperGitLeavesBehindIsStopped(t *testing.T) {
+	gh := githubtest.New(t)
+	left := filepath.Join(t.TempDir(), "pid")
+	gh.InClone("sleep 60 &\necho $! > '" + left + "'\nexit 128\n")
+	c := cloner(t, gh)
+	if _, err := c.Clone(context.Background(), allowed(t, gateFor(&config.CloneRepos{All: true}, "acme/api"))); err == nil {
+		t.Fatal("cloned")
+	}
+	b, _ := os.ReadFile(left)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for n := 0; syscall.Kill(pid, 0) == nil; n++ {
+		if n == 100 {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatal("the helper still runs")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 func TestWhyACloneFailed(t *testing.T) {

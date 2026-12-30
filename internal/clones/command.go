@@ -91,6 +91,7 @@ func (c command) run(ctx context.Context, name string, args ...string) (string, 
 	go func() { waited <- cmd.Wait() }()
 	select {
 	case err := <-waited:
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // a helper git left behind when it failed
 		return stdout.String(), err
 	case <-ctx.Done():
 	}

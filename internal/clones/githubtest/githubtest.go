@@ -125,8 +125,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	hang := s.hang && strings.HasSuffix(r.URL.Path, "/git-upload-pack")
 	s.mu.Unlock()
 	if hang {
+		// Only the start of an answer: git gives up at once on a wrong one, instead of waiting for the rest.
 		w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
-		_, _ = io.WriteString(w, "0008NAK\n")
 		w.(http.Flusher).Flush()
 		s.stuck <- struct{}{}
 		<-r.Context().Done()
