@@ -119,12 +119,13 @@ func (f *fakeCollie) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if fail {
 			f.failCodebases--
 		}
+		codebases := f.codebases
 		f.mu.Unlock()
 		if fail {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(f.codebases)
+		_ = json.NewEncoder(w).Encode(codebases)
 	case r.Method == http.MethodPut && r.URL.Path == "/machine/v1/inventory":
 		var body struct {
 			Repos []machine.InventoryRepo `json:"repos"`

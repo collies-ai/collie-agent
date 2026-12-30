@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"io"
 	"strings"
 	"time"
 	"unicode"
@@ -9,6 +10,7 @@ import (
 	"github.com/collies-ai/collie-agent/internal/agent"
 	"github.com/collies-ai/collie-agent/internal/clones"
 	"github.com/collies-ai/collie-agent/internal/config"
+	"github.com/collies-ai/collie-agent/internal/machine"
 )
 
 // ssoLinkLife is how long GitHub's link to authorize a login for an organization works.
@@ -50,6 +52,9 @@ func (a *App) clones(p config.Profile, args []string) int {
 	fmt.Fprintf(a.Stdout, "Repository access: %s\n", &setting)
 	if setting.Enabled() {
 		fmt.Fprintln(a.Stdout, "poimo-agent uses this machine's GitHub login to check which of the repositories poimo shares with it can be read and pushed to.")
+		fmt.Fprintf(a.Stdout, "It clones the ones you start in poimo without a folder of yours into %s.\n", p.ReposDir)
+	} else {
+		fmt.Fprintln(a.Stdout, "No new session starts in the clones poimo-agent already has. They are not deleted.")
 	}
 	fmt.Fprintln(a.Stdout, "A running agent picks this up within a minute; `poimo-agent clones` shows what it finds.")
 	return exitOK
@@ -68,6 +73,17 @@ func (a *App) clonesList(p config.Profile) int {
 	st, err := p.LoadState()
 	if err != nil {
 		return a.fail(err)
+	}
+	for _, c := range st.Clones {
+		fmt.Fprintf(w, "\n%s\n", cloneLine(c))
+		if c.State != machine.CloneReady {
+			if why := cloneHelp(c); why != "" {
+				fmt.Fprintf(w, "  %s\n", why)
+			}
+		}
+	}
+	if len(st.Clones) > 0 {
+		fmt.Fprintln(w)
 	}
 	running := agent.IsLocked(p)
 	switch {
@@ -88,6 +104,122 @@ func (a *App) clonesList(p config.Profile) int {
 		}
 	}
 	return exitOK
+}
+
+// cloneLine is one of poimo-agent's own clones in a line.
+func cloneLine(c config.CloneState) string {
+	line := "Clone of " + printable(c.Repo) + ": " + c.State
+	switch {
+	case c.State == machine.CloneReady:
+		line += " in " + printable(c.Folder)
+	case c.Reason != "":
+		line += " (" + c.Reason + ")"
+	}
+	return line
+}
+
+// cloneHelp is what to do about a clone that is not ready, "" for nothing.
+func cloneHelp(c config.CloneState) string {
+	if c.State == machine.CloneCloning {
+		if c.Reason == "" {
+			return ""
+		}
+		return "The last try was cut short. poimo-agent tries again on its own."
+	}
+	why := ""
+	switch c.Reason {
+	case clones.ReasonOwnerNotAllowed:
+		why = "Its owner is not in clone_repos (poimo-agent clones on <owner> ...)."
+	case clones.ReasonNetwork:
+		why = "GitHub could not be reached. Check this machine's connection."
+	case clones.ReasonTimeout:
+		why = "GitHub, git or gh took too long to answer."
+	case clones.ReasonOther:
+		why = "git could not clone it, or it has no commits yet."
+	default:
+		why = accessHelp(c.Reason)
+	}
+	return why + " Then try again in poimo: this one is not repeated on its own."
+}
+
+// tellCloning says, before a pairing is approved, what it lets poimo-agent do with this machine's GitHub login.
+func (a *App) tellCloning(p config.Profile, flag *config.CloneRepos) error {
+	s, err := p.LoadSettings()
+	if err != nil {
+		return err
+	}
+	setting := cloning(s, flag)
+	if !setting.Enabled() {
+		fmt.Fprintf(a.Stdout, "poimo-agent will not clone repositories on this machine: it is off. `poimo-agent clones on` turns it on.\n\n")
+		return nil
+	}
+	of := ""
+	if !setting.All {
+		of = " of " + strings.Join(setting.Owners, ", ")
+	}
+	fmt.Fprintf(a.Stdout, "Once paired, poimo-agent clones the repositories%s that you start in poimo, with this machine's GitHub login, into\n\n    %s\n\n"+
+		"It asks nothing else here. To pair without it, stop and run `poimo-agent pair --clone off`. To turn it off later: `poimo-agent clones off`.\n\n", of, p.ReposDir)
+	return nil
+}
+
+// cloning is what clone_repos is after a pairing: the flag, what config.json has, or on. Pairing is the owner's yes, so
+// this is the one place that turns it on without being named.
+func cloning(s *config.Settings, flag *config.CloneRepos) *config.CloneRepos {
+	switch {
+	case flag != nil:
+		return flag
+	case s.CloneRepos != nil:
+		return s.CloneRepos
+	}
+	return &config.CloneRepos{All: true}
+}
+
+// saveCloning writes clone_repos after a pairing, only when the flag set it or config.json has none.
+func saveCloning(p config.Profile, flag *config.CloneRepos) error {
+	s, err := p.LoadSettings()
+	if err != nil {
+		return err
+	}
+	if flag == nil && s.CloneRepos != nil {
+		return nil
+	}
+	s.CloneRepos = cloning(s, flag)
+	return p.SaveSettings(s)
+}
+
+// statusClones lists poimo-agent's own clones, and the repo_setup entries a rename on GitHub left behind.
+func (a *App) statusClones(w io.Writer, p config.Profile, st *config.State) {
+	s, err := p.LoadSettings()
+	if err != nil {
+		return // status says so already
+	}
+	fmt.Fprintf(w, "Cloning:     %s\n", s.CloneRepos)
+	if st == nil {
+		return
+	}
+	for _, c := range st.Clones {
+		fmt.Fprintf(w, "Clone:       %s\n", strings.TrimPrefix(cloneLine(c), "Clone of "))
+		if c.State == machine.CloneFailed {
+			fmt.Fprintf(w, "             fix: %s\n", cloneHelp(c))
+		}
+		if old := staleRepoSetup(s, c); old != "" {
+			fmt.Fprintf(w, "             repo_setup has %s, its name before it was renamed on GitHub: its setup command does not run until you change that to %s\n", printable(old), printable(c.Repo))
+		}
+	}
+}
+
+// staleRepoSetup is the repo_setup entry with an earlier name of a cloned repository, "" for none. It is never taken for
+// the new name: someone else may have the old one by now.
+func staleRepoSetup(s *config.Settings, c config.CloneState) string {
+	if s.RepoSetup.For(c.Repo) {
+		return ""
+	}
+	for _, old := range c.Former {
+		if s.RepoSetup.For(old) {
+			return old
+		}
+	}
+	return ""
 }
 
 // printable is text from outside without the characters that could drive the terminal.
@@ -122,6 +254,10 @@ func accessHelp(reason string) string {
 		return "It is archived on GitHub, so nobody can push to it."
 	case clones.ReasonSSORequired:
 		return "Its organization wants this login authorized for single sign-on."
+	case clones.ReasonNoDisk:
+		return "This machine's disk is full. Free some space."
+	case clones.ReasonInterrupted:
+		return "It was stopped before it finished."
 	case clones.ReasonNetwork:
 		return "GitHub could not be reached. Check this machine's connection; it is tried again on its own."
 	case clones.ReasonTimeout:

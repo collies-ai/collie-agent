@@ -1122,6 +1122,10 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 				return -1, Observed{}, ending{reason: err.Error()}, notStarted{err}
 			}
 			if err := addWorktreeAt(ctx, s.Binding.Folder, dir, worktree, branch, base, commit); err != nil {
+				var stale staleClone
+				if errors.As(err, &stale) {
+					return -1, Observed{}, ending{reason: stale.Error()}, notStarted{err}
+				}
 				return fail(fmt.Errorf("creating the worktree: %w", err))
 			}
 			dropFetchRef(ctx, s.Binding.Folder, dir)

@@ -24,7 +24,10 @@ type statusReport struct {
 	LastHeartbeat *time.Time `json:"last_heartbeat"`
 	Roots         []string   `json:"roots"`
 	// Repos is how many repos matching a codebase the last inventory reported.
-	Repos   int            `json:"repos"`
+	Repos int `json:"repos"`
+	// Cloning is whether clone_repos lets poimo-agent clone repositories, and Clones its own clones.
+	Cloning bool           `json:"cloning"`
+	Clones  []statusClone  `json:"clones"`
 	Agents  []statusAgent  `json:"agents"`
 	Browser *statusBrowser `json:"browser"`
 	// QAAccounts says which projects and codebases have a test account, never the account.
@@ -36,6 +39,18 @@ type statusMachine struct {
 	// ID is collie's machine id: a number, as collie sends it.
 	ID   any    `json:"id"`
 	Name string `json:"name"`
+}
+
+// statusClone is one of poimo-agent's own clones: State is cloning, ready or failed, Reason why it failed or is being
+// tried again, and Folder where it is once ready.
+type statusClone struct {
+	Repo   string    `json:"repo"`
+	State  string    `json:"state"`
+	Reason *string   `json:"reason"`
+	Folder *string   `json:"folder"`
+	At     time.Time `json:"at"`
+	// RepoSetupUnder is the earlier name config.json's repo_setup still has for it, null when there is none.
+	RepoSetupUnder *string `json:"repo_setup_under"`
 }
 
 type statusAgent struct {
@@ -85,7 +100,7 @@ func (a *App) statusJSON(p config.Profile) int {
 	if err != nil {
 		return a.fail(err)
 	}
-	out := statusReport{Version: version.Version, Running: agent.IsLocked(p), Roots: settings.RootFolders, Agents: []statusAgent{}}
+	out := statusReport{Version: version.Version, Running: agent.IsLocked(p), Roots: settings.RootFolders, Agents: []statusAgent{}, Cloning: settings.CloneRepos.Enabled(), Clones: []statusClone{}}
 	if out.Roots == nil {
 		out.Roots = []string{}
 	}
@@ -98,6 +113,15 @@ func (a *App) statusJSON(p config.Profile) int {
 		// The state file outlives a pairing: what it says about an earlier machine is not about this one.
 		if st.MachineID == creds.MachineID {
 			out.Revoked, out.Repos = st.Revoked, st.Repos
+			orNull := func(s string) *string {
+				if s == "" {
+					return nil
+				}
+				return &s
+			}
+			for _, c := range st.Clones {
+				out.Clones = append(out.Clones, statusClone{Repo: c.Repo, State: c.State, Reason: orNull(c.Reason), Folder: orNull(c.Folder), At: c.At.UTC(), RepoSetupUnder: orNull(staleRepoSetup(settings, c))})
+			}
 			if !st.LastHeartbeatAt.IsZero() {
 				at := st.LastHeartbeatAt.UTC()
 				out.LastHeartbeat = &at

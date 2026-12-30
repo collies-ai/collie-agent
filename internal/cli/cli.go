@@ -23,6 +23,7 @@ import (
 	"github.com/collies-ai/collie-agent/internal/bindings"
 	"github.com/collies-ai/collie-agent/internal/browser"
 	"github.com/collies-ai/collie-agent/internal/cable"
+	"github.com/collies-ai/collie-agent/internal/clones"
 	"github.com/collies-ai/collie-agent/internal/config"
 	"github.com/collies-ai/collie-agent/internal/discovery"
 	"github.com/collies-ai/collie-agent/internal/machine"
@@ -49,7 +50,7 @@ const usage = `poimo-agent connects this machine to collie, so collie can wake c
 
 Usage:
   poimo-agent pair [--server URL] [--name NAME] [--no-browser] [--force] [--discover claude,codex|none]
-                   [--timeout DURATION]
+                   [--clone on|off|OWNER,...] [--timeout DURATION]
   poimo-agent unpair
   poimo-agent service install [--no-linger]|uninstall|status|start|stop|restart
   poimo-agent start|stop|restart       (same as service start|stop|restart)
@@ -252,6 +253,7 @@ func (a *App) pair(p config.Profile, args []string) int {
 	noBrowser := fs.Bool("no-browser", false, "do not open the browser, only print the URL")
 	force := fs.Bool("force", false, "pair again even if this profile is already paired")
 	discoverFlag := fs.String("discover", "", "where else to find repos: claude,codex (the folders they trust) or none; asked when not given")
+	cloneFlag := fs.String("clone", "", "whether poimo-agent clones the repositories you start in poimo: on, off, or only for these GitHub owners, e.g. acme,you (default: what config.json says, on when it says nothing)")
 	timeout := fs.Duration("timeout", 0, "stop waiting for the approval after this long, e.g. 90s, with exit code 3; run pair again to go on with the same link (default: wait until the code expires)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
@@ -270,6 +272,15 @@ func (a *App) pair(p config.Profile, args []string) int {
 			return exitUsage
 		}
 		discover = d
+	}
+	var clone *config.CloneRepos
+	if *cloneFlag != "" {
+		c, err := config.ParseCloneRepos(*cloneFlag)
+		if err != nil {
+			fmt.Fprintln(a.Stderr, "poimo-agent:", err)
+			return exitUsage
+		}
+		clone = &c
 	}
 	existing, err := p.LoadCredentials()
 	if err != nil && !errors.Is(err, config.ErrNotPaired) {
@@ -298,6 +309,10 @@ func (a *App) pair(p config.Profile, args []string) int {
 		return a.fail(errors.New("cannot tell this machine's hostname: pass --name"))
 	}
 
+	// Told before the link is shown: approving it is a yes to this too. A config.json that cannot be read stops here.
+	if err := a.tellCloning(p, clone); err != nil {
+		return a.fail(err)
+	}
 	ctx := a.ctx()
 	var stopAt time.Time
 	if *timeout > 0 {
@@ -325,6 +340,9 @@ func (a *App) pair(p config.Profile, args []string) int {
 		}
 	}
 	fmt.Fprintf(a.Stdout, "Paired as machine #%s. Credentials saved to %s.\n", creds.MachineID, p.CredentialsPath())
+	if err := saveCloning(p, clone); err != nil {
+		return a.fail(fmt.Errorf("paired, but could not save whether to clone repositories (poimo-agent clones on|off sets it): %w", err))
+	}
 	if err := a.askDiscover(p, discover); err != nil {
 		return a.fail(fmt.Errorf("paired, but could not save the discovery answer: %w", err))
 	}
@@ -585,6 +603,9 @@ func (a *App) run(p config.Profile, args []string) int {
 		return discovery.DiscoverAll(a.Home, sources, roots)
 	}
 	r.ReloadSettings = p.LoadSettings
+	if p.ReposDir != "" {
+		r.Clones = &clones.Store{Dir: p.ReposDir}
+	}
 	r.CheckLogin = discovery.CheckLogin
 	r.ProbeUsage = session.ProbeClaudeUsage
 	r.CheckBrowser = func(ctx context.Context) discovery.BrowserCheck { return a.checkBrowser(ctx, p) }
@@ -749,7 +770,7 @@ func (a *App) status(p config.Profile, args []string) int {
 		fmt.Fprintf(w, "Config:      unreadable: %v\n", err)
 	} else {
 		if len(settings.RootFolders) == 0 {
-			fmt.Fprintln(w, "Roots:       none (poimo-agent roots add <folder>)")
+			fmt.Fprintln(w, "Roots:       none (only a use that works in a folder of yours needs one: poimo-agent roots add <folder>)")
 		} else {
 			fmt.Fprintf(w, "Roots:       %s\n", strings.Join(settings.RootFolders, ", "))
 		}
@@ -764,13 +785,14 @@ func (a *App) status(p config.Profile, args []string) int {
 	}
 	if st != nil && st.Repos > 0 {
 		fmt.Fprintf(w, "Repos:       %d matching a codebase\n", st.Repos)
-	} else if running && st != nil && st.Git != nil {
-		// The agent has scanned at least once (it checks git before every scan).
+	} else if running && st != nil && st.Git != nil && len(st.Clones) == 0 {
+		// The agent has scanned at least once (it checks git before every scan). Uses in poimo-agent's own clones need none.
 		fmt.Fprintln(w, "Repos:       none matching a codebase (are the repos under a root folder, with a github.com remote of a codebase collie granted this machine?)")
 	}
 	if running && st != nil {
 		a.statusSkipped(w, st.Skipped)
 	}
+	a.statusClones(w, p, st)
 	a.statusGit(w, running, st)
 	a.statusGh(w, running, st)
 	a.statusAgents(w, running, st)
@@ -789,6 +811,9 @@ func (a *App) status(p config.Profile, args []string) int {
 				line += " in " + b.Folder
 			} else if bindings.RepolessPurpose(b.Purpose) {
 				line += " (no folder: MCP only)"
+			}
+			if b.Managed && b.Folder != "" {
+				line += " (poimo-agent's own clone)"
 			}
 			if b.Pinned {
 				line += " (pinned)"
@@ -1117,7 +1142,7 @@ func (a *App) userName() string {
 }
 
 // envFrom is the environment the service gets: the installing shell's PATH, so it finds the same agent CLIs, and the
-// config base as an absolute path, since launchd and systemd do not start it in this working directory.
+// config and data bases as absolute paths, since launchd and systemd do not start it in this working directory.
 func envFrom(getenv func(string) string) (map[string]string, error) {
 	env := map[string]string{}
 	if v := getenv("PATH"); v != "" {
@@ -1137,6 +1162,20 @@ func envFrom(getenv func(string) string) (map[string]string, error) {
 	// config.Resolve ignores a relative XDG_CONFIG_HOME, as the XDG spec says; pass it on only when it counts.
 	if v := getenv("XDG_CONFIG_HOME"); v != "" && filepath.IsAbs(v) {
 		env["XDG_CONFIG_HOME"] = v
+	}
+	v = getenv("POIMO_AGENT_DATA_DIR")
+	if v == "" {
+		v = getenv("COLLIE_AGENT_DATA_DIR")
+	}
+	if v != "" {
+		abs, err := filepath.Abs(v)
+		if err != nil {
+			return nil, err
+		}
+		env["POIMO_AGENT_DATA_DIR"] = abs
+	}
+	if v := getenv("XDG_DATA_HOME"); v != "" && filepath.IsAbs(v) {
+		env["XDG_DATA_HOME"] = v
 	}
 	return env, nil
 }

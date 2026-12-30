@@ -71,6 +71,9 @@ type Heartbeat struct {
 	// RepoAccess is what this machine can do in each shared repository, the full list every time. nil (nothing known yet
 	// since it started) leaves the field out; a repository whose first check is not finished is left out of the list.
 	RepoAccess []RepoAccess `json:"repo_access,omitzero"`
+	// Clones is poimo-agent's own clone of each codebase with a managed use, the full list every time. nil (not known yet
+	// since it started) leaves the field out: poimo takes a clone that is not in the list for one that is not ready.
+	Clones []Clone `json:"clones,omitzero"`
 	// Browser is whether the browser of this machine's QA sessions works. A heartbeat without it clears what collie
 	// stored. It carries no free text, path, app address or account.
 	Browser *BrowserStatus `json:"browser,omitempty"`
@@ -90,6 +93,24 @@ type RepoAccess struct {
 	Push         string    `json:"push"`
 	Reason       string    `json:"reason"`
 	CheckedAt    time.Time `json:"checked_at"`
+}
+
+// States of a Clone. CloneFailed is final for its attempt: while poimo-agent tries again by itself it is CloneCloning.
+const (
+	CloneCloning = "cloning"
+	CloneReady   = "ready"
+	CloneFailed  = "failed"
+)
+
+// Clone is poimo-agent's own clone of a codebase's repository: the CloneAttempt of the use it answers, its state, and why
+// it failed (or is being tried again), as one of the clones package's reasons. It never says where the clone is.
+type Clone struct {
+	CodebaseID   int64     `json:"codebase_id"`
+	RepoFullName string    `json:"repo_full_name"`
+	Attempt      int64     `json:"attempt"`
+	State        string    `json:"state"`
+	Reason       string    `json:"reason"`
+	At           time.Time `json:"at"`
 }
 
 // Statuses of BrowserStatus.
@@ -183,12 +204,14 @@ type PermissionMode struct {
 }
 
 // Capabilities are the features of this poimo-agent collie must know about. DispatchAgent: it runs the agent a
-// dispatch names (Dispatch.Agent); without it, collie offers each binding only its primary agent.
+// dispatch names (Dispatch.Agent); without it, collie offers each binding only its primary agent. ManagedClones: it can
+// clone the repositories of the uses that leave it their folder; whether it may is in Heartbeat.ManagedClones.
 type Capabilities struct {
 	DispatchAgent bool `json:"dispatch_agent"`
+	ManagedClones bool `json:"managed_clones,omitempty"`
 }
 
-// CurrentCapabilities are this build's capabilities.
+// CurrentCapabilities are this build's capabilities. The runner adds ManagedClones when it has a place for them.
 var CurrentCapabilities = Capabilities{DispatchAgent: true}
 
 // AgentLimit is an agent CLI that hit its usage limit on this machine: when it lifts (ResetsAt, ISO 8601 UTC; nil when

@@ -72,6 +72,17 @@ func CloneOwners(owners []string) (CloneRepos, error) {
 	return out, nil
 }
 
+// ParseCloneRepos reads a --clone value: on, off, or a comma-separated list of GitHub owners.
+func ParseCloneRepos(v string) (CloneRepos, error) {
+	switch v = strings.TrimSpace(v); v {
+	case "on":
+		return CloneRepos{All: true}, nil
+	case "off":
+		return CloneRepos{}, nil
+	}
+	return CloneOwners(strings.Split(v, ","))
+}
+
 // MarshalJSON writes what UnmarshalJSON reads.
 func (c CloneRepos) MarshalJSON() ([]byte, error) {
 	switch {

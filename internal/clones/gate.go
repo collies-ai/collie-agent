@@ -2,7 +2,9 @@
 // when its owner allows it (config.json's clone_repos).
 //
 // Gate.Allow is the only place that decides whether a repository may be used. Every git and gh command and every GitHub
-// request of the package takes the Repo only it can make, and asks the gate again right before it runs.
+// request that checks or clones one takes the Repo only it can make, and asks the gate again right before it runs. The
+// commands a session's start runs in a finished clone (Fetch) go by the clone's marker: the gate was asked when the
+// session was accepted.
 package clones
 
 import (
@@ -27,6 +29,8 @@ const (
 	ReasonSSORequired     = "sso_required"
 	ReasonNetwork         = "network"
 	ReasonTimeout         = "timeout"
+	ReasonNoDisk          = "no_disk"     // clones only
+	ReasonInterrupted     = "interrupted" // clones only
 	ReasonOther           = "other"
 )
 

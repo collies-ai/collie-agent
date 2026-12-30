@@ -262,7 +262,7 @@ func (c Checker) readsOverSSH(ctx context.Context, repo Repo) (bool, error) {
 	defer cancel()
 	u := repo.sshURL()
 	// The rule for the whole URL wins over a global one that turns SSH into HTTPS.
-	_, err := run(ctx, repo, "", []string{"GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=10"}, "git",
+	_, err := run(ctx, repo, "", []string{sshCommand}, "git",
 		"-c", "url."+u+".insteadOf="+u, "ls-remote", "--", u, "HEAD")
 	if stopped(err) {
 		return false, err

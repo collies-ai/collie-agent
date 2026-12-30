@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/collies-ai/collie-agent/internal/clones"
 	"github.com/collies-ai/collie-agent/internal/discovery"
 	"github.com/collies-ai/collie-agent/internal/dispatch"
 	"github.com/collies-ai/collie-agent/internal/transcript"
@@ -135,7 +136,7 @@ func gitOutput(ctx context.Context, repo string, args ...string) ([]byte, error)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = clones.GitEnv(os.Environ(), repo)
 	out, err := cmd.Output()
 	if err != nil {
 		said := ""

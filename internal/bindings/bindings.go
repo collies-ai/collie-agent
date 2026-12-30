@@ -30,6 +30,8 @@ type Binding struct {
 	PermissionFrom string
 	// FullLowered says collie asked for full and nothing in the local config sets the mode, so it runs in auto.
 	FullLowered bool
+	// Managed says it works in poimo-agent's own clone: collie left it the folder and no pin sets one.
+	Managed bool
 	// Refused is why the machine refuses it (folder outside the root folders, missing, disabled locally...).
 	Refused string
 }
@@ -72,9 +74,14 @@ func (b Binding) Usable() bool { return b.Refused == "" }
 // Allowed is where a binding's folder may be: inside one of the Roots (the root folders), or exactly one of the Exact
 // folders (repos discovered from Claude Code or Codex, never their children). Exact folders are the symlink-free paths
 // discovery found: one that resolves anywhere else is ignored.
+//
+// Own are the folders of poimo-agent's own clones, exactly. Only a managed use may be in one, and it gets it from Managed:
+// the folder, or why there is none. A folder collie names never counts as one.
 type Allowed struct {
-	Roots []string
-	Exact []string
+	Roots   []string
+	Exact   []string
+	Own     []string
+	Managed func(b machine.Binding) (folder, refused string)
 }
 
 func (a Allowed) empty() bool { return len(a.Roots) == 0 && len(a.Exact) == 0 }
@@ -132,8 +139,10 @@ func Resolve(server []machine.Binding, s *config.Settings, allowed Allowed) []Bi
 		if s.PermissionMode != "" {
 			b.setLocalMode(s.PermissionMode, FromMachine)
 		}
+		b.Managed = sb.FolderSource == machine.FolderManaged
 		if pin := findPin(s.Bindings, sb); pin != nil {
 			b.Pinned = true
+			b.Managed = b.Managed && pin.Folder == ""
 			apply(&b, pin)
 			if pin.Disabled {
 				b.Refused = "disabled in the local config"
@@ -145,6 +154,11 @@ func Resolve(server []machine.Binding, s *config.Settings, allowed Allowed) []Bi
 			// A coordinator or loop binding is project-level: no codebase and no folder. Its sessions run in a scratch
 			// dir of their own with collie's MCP only, so there is no folder to check, and a pinned folder is ignored.
 			b.Folder = ""
+		case b.Managed:
+			b.Folder, b.Refused = "", "this poimo-agent keeps no clones of its own"
+			if allowed.Managed != nil {
+				b.Folder, b.Refused = allowed.Managed(sb)
+			}
 		default:
 			if folder, err := Within(b.Folder, allowed); err != nil {
 				b.Refused = err.Error()
@@ -426,16 +440,29 @@ type Root struct {
 type Pinned struct {
 	Roots []Root
 	Exact []Root
+	Own   []Root
+}
+
+// For is the folders b may be in: a managed use only in poimo-agent's own clones, any other never in one for being one.
+func (p Pinned) For(b Binding) Pinned {
+	if b.Managed {
+		return Pinned{Own: p.Own}
+	}
+	return Pinned{Roots: p.Roots, Exact: p.Exact}
 }
 
 // PinRoots resolves the allowed folders now. Roots that do not resolve are left out, and so are exact folders that no
 // longer resolve to themselves.
 func PinRoots(allowed Allowed) Pinned {
-	exact := make([]Root, 0, len(allowed.Exact))
-	for _, p := range canonical(allowed.Exact) {
-		exact = append(exact, Root{Path: p, Resolved: p})
+	return Pinned{Roots: pin(allowed.Roots), Exact: pinExact(allowed.Exact), Own: pinExact(allowed.Own)}
+}
+
+func pinExact(paths []string) []Root {
+	out := make([]Root, 0, len(paths))
+	for _, p := range canonical(paths) {
+		out = append(out, Root{Path: p, Resolved: p})
 	}
-	return Pinned{Roots: pin(allowed.Roots), Exact: exact}
+	return out
 }
 
 func pin(paths []string) []Root {
@@ -466,7 +493,7 @@ func stillPinned(roots []Root) (still []string, redirected bool) {
 // somewhere else was redirected and no longer counts, so a swap of the folder itself cannot move the boundary.
 func WithinPinned(folder string, pinned Pinned) (string, error) {
 	roots, rootsMoved := stillPinned(pinned.Roots)
-	exact, exactMoved := stillPinned(pinned.Exact)
+	exact, exactMoved := stillPinned(slices.Concat(pinned.Exact, pinned.Own))
 	if len(roots) == 0 && len(exact) == 0 {
 		if exactMoved {
 			return "", errors.New("the root folders or the discovered repos changed since the bindings were synced")
