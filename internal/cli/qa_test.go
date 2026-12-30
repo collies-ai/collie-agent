@@ -93,6 +93,15 @@ func TestQASetRefusesAPasswordAsAnArgument(t *testing.T) {
 	if code := h.run("qa", "set", "--project", "shop"); code != exitError || !strings.Contains(h.err.String(), "--url and --user") {
 		t.Errorf("without a terminal nor flags = %d: %s", code, h.err)
 	}
+	// A password too long to read whole is refused, not cut.
+	h.app.Stdin = strings.NewReader(strings.Repeat("x", 64<<10+1))
+	if code := h.run(base...); code != exitError || !strings.Contains(h.err.String(), "longer than 64 KB") {
+		t.Errorf("a password over the limit = %d: %s", code, h.err)
+	}
+	p, _ := config.Resolve("")
+	if all, err := p.LoadQAAccounts(); err != nil || len(all) != 0 {
+		t.Errorf("%d accounts stored, %v", len(all), err)
+	}
 }
 
 func TestCtrlCAtThePasswordRestoresTheTerminal(t *testing.T) {

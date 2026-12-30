@@ -240,9 +240,13 @@ func (a *App) askQAAccount(p config.Profile, q *config.QAAccount) error {
 		if q.AppURL == "" || q.Username == "" {
 			return errors.New("without a terminal, qa set needs --url and --user, and the password on stdin")
 		}
-		b, err := io.ReadAll(io.LimitReader(a.Stdin, 64<<10))
+		const most = 64 << 10
+		b, err := io.ReadAll(io.LimitReader(a.Stdin, most+1))
 		if err != nil {
 			return errors.New("could not read the password from stdin")
+		}
+		if len(b) > most {
+			return errors.New("the password on stdin is longer than 64 KB; nothing was changed")
 		}
 		q.Password = strings.TrimSuffix(strings.TrimSuffix(string(b), "\n"), "\r")
 		return nil
