@@ -31,7 +31,7 @@ type cleanEnv struct {
 	down      bool
 	asked     int
 	raw       map[string]func(w http.ResponseWriter) // answers in place of the lists, by path
-	onAsk     func(n int) // runs at each question for the bindings
+	onAsk     func(n int)                            // runs at each question for the bindings
 	bindings  []machine.Binding
 	codebases []machine.Codebase
 }
@@ -172,7 +172,7 @@ func TestCleanKeepsWhatIsUsedOrNotOnGitHub(t *testing.T) {
 			e.write(filepath.Join(dir, "a.txt"), "changed")
 			e.gh.Git(dir, "stash", "push", "-q")
 		}, "it has a stash"},
-		"submodules":             {func(e *cleanEnv, dir string) { e.write(filepath.Join(dir, ".git", "modules", "lib", "HEAD"), "x") }, "it has submodules"},
+		"submodules": {func(e *cleanEnv, dir string) { e.write(filepath.Join(dir, ".git", "modules", "lib", "HEAD"), "x") }, "it has submodules"},
 		"files under a submodule that is not initialized": {func(e *cleanEnv, dir string) {
 			e.gh.Git(dir, "update-index", "--add", "--cacheinfo", "160000,"+e.gh.Git(dir, "rev-parse", "HEAD")+",lib")
 			e.gh.Git(dir, "commit", "-q", "-m", "lib")
