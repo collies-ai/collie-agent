@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/collies-ai/collie-agent/internal/clones"
 	"github.com/collies-ai/collie-agent/internal/discovery"
 	"github.com/collies-ai/collie-agent/internal/transcript"
 )
@@ -356,7 +357,9 @@ func (Agy) PreparePRCheckout(ctx context.Context, repo, worktree, base string) e
 	}
 	defer root.Close()
 	// What base has, read before anything changes.
-	out, err := exec.CommandContext(ctx, "git", "-C", repo, "ls-tree", "-r", "-z", "--full-tree", base).Output()
+	lsTree := exec.CommandContext(ctx, "git", "-C", repo, "ls-tree", "-r", "-z", "--full-tree", base)
+	lsTree.Env = clones.GitEnv(os.Environ(), repo)
+	out, err := lsTree.Output()
 	if err != nil {
 		return refuse(fmt.Errorf("listing %s: %w", base, err))
 	}
@@ -412,7 +415,9 @@ func (Agy) PreparePRCheckout(ctx context.Context, repo, worktree, base string) e
 		if err := agyMkdirs(root, path.Dir(e.path)); err != nil {
 			return refuse(err)
 		}
-		blob, err := exec.CommandContext(ctx, "git", "-C", repo, "cat-file", "blob", e.blob).Output()
+		catFile := exec.CommandContext(ctx, "git", "-C", repo, "cat-file", "blob", e.blob)
+		catFile.Env = clones.GitEnv(os.Environ(), repo)
+		blob, err := catFile.Output()
 		if err != nil {
 			return refuse(fmt.Errorf("reading %s at %s: %w", e.path, base, err))
 		}

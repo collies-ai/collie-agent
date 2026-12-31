@@ -6,6 +6,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -67,6 +69,8 @@ type Profile struct {
 	Name string
 	// Dir holds the credentials, the state and the run lock. Created 0700.
 	Dir string
+	// ReposDir is where poimo-agent keeps its own clones: outside Dir, because they are data and can be big.
+	ReposDir string
 }
 
 // IsDefault reports whether this is the default profile.
@@ -134,6 +138,9 @@ func Resolve(name string) (Profile, error) {
 	if legacy := filepath.Join(base, LegacyAppName+p.Suffix()); !exists(p.Dir) && exists(legacy) {
 		p.Dir = legacy
 	}
+	if p.ReposDir, err = reposDir(p, base); err != nil {
+		return Profile{}, err
+	}
 	return p, nil
 }
 
@@ -158,6 +165,30 @@ func baseDir() (string, error) {
 		return "", fmt.Errorf("cannot find the home directory: %w", err)
 	}
 	return filepath.Join(home, ".config"), nil
+}
+
+// reposDir is <data>/poimo-agent[-<profile>]/repos, where <data> is $POIMO_AGENT_DATA_DIR when set, otherwise
+// $XDG_DATA_HOME or ~/.local/share. Every config directory has a "default" profile, so one that is not ~/.config adds a
+// short hash of its path: two agents never share a clone.
+func reposDir(p Profile, base string) (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("cannot find the home directory: %w", err)
+	}
+	data := filepath.Join(home, ".local", "share")
+	if d := Getenv("DATA_DIR"); d != "" {
+		if data, err = filepath.Abs(d); err != nil {
+			return "", err
+		}
+	} else if d := os.Getenv("XDG_DATA_HOME"); d != "" && filepath.IsAbs(d) {
+		data = filepath.Clean(d)
+	}
+	name := AppName + p.Suffix()
+	if filepath.Clean(base) != filepath.Join(home, ".config") {
+		sum := sha256.Sum256([]byte(filepath.Clean(base)))
+		name += "." + hex.EncodeToString(sum[:4]) // no profile name has a dot
+	}
+	return filepath.Join(data, name, "repos"), nil
 }
 
 // EnsureDir creates the profile directory with 0700 and tightens it if it already existed.
@@ -256,6 +287,9 @@ type PendingPairing struct {
 	// the server counts the polls of all of them together.
 	IntervalSeconds int       `json:"interval_seconds"`
 	NextPollAt      time.Time `json:"next_poll_at"`
+	// CloneRepos is what `pair --clone` said, nil without it: the person was told that before the link, so a `pair` that
+	// goes on with the request saves it too.
+	CloneRepos *CloneRepos `json:"clone_repos,omitempty"`
 }
 
 // LoadPendingPairing reads the saved pairing request; nil when there is none.
@@ -320,6 +354,11 @@ type State struct {
 	Agents []AgentState `json:"agents,omitempty"`
 	// RepoAccess is what the running agent last found it can do in each shared repository, for `clones`.
 	RepoAccess []RepoAccessState `json:"repo_access,omitempty"`
+	// Clones are poimo-agent's own clones for the managed uses, for `clones` and `status`.
+	Clones []CloneState `json:"clones,omitempty"`
+	// FailedClones are the attempts given up on, for the next run: they wait for a newer one. They are apart from Clones,
+	// which only has what poimo wants now.
+	FailedClones []FailedClone `json:"failed_clones,omitempty"`
 	// Browser is the running agent's last check of the QA browser (nil before the first one).
 	Browser *BrowserState `json:"browser,omitempty"`
 	// Running are the sessions running now.
@@ -387,6 +426,28 @@ type RepoAccessState struct {
 	SSOLink    string    `json:"sso_link,omitempty"`
 }
 
+// CloneState is poimo-agent's own clone of a codebase's repository: State is cloning, ready or failed, and Reason why it
+// failed or is being tried again. Folder (once ready) and Former, the repository's earlier names on GitHub, stay on this
+// machine.
+type CloneState struct {
+	CodebaseID int64     `json:"codebase_id"`
+	Repo       string    `json:"repo"`
+	Attempt    int64     `json:"attempt"`
+	State      string    `json:"state"`
+	Reason     string    `json:"reason,omitempty"`
+	At         time.Time `json:"at"`
+	Folder     string    `json:"folder,omitempty"`
+	Former     []string  `json:"former,omitempty"`
+}
+
+// FailedClone is an attempt to clone a codebase's repository that failed for good.
+type FailedClone struct {
+	CodebaseID int64  `json:"codebase_id"`
+	Repo       string `json:"repo"`
+	Attempt    int64  `json:"attempt"`
+	Reason     string `json:"reason"`
+}
+
 // ResumedSession is a session found at startup: Status is resuming, resumed or failed (with the Reason).
 type ResumedSession struct {
 	SessionID int64     `json:"session_id"`
@@ -405,7 +466,9 @@ type BindingState struct {
 	// Environment is the environment an ops binding operates (empty for the other purposes).
 	Environment string `json:"environment,omitempty"`
 	Pinned      bool   `json:"pinned,omitempty"`
-	Refused     string `json:"refused,omitempty"`
+	// Managed says it works in poimo-agent's own clone.
+	Managed bool   `json:"managed,omitempty"`
+	Refused string `json:"refused,omitempty"`
 	// PermissionMode is the mode the binding runs in, and PermissionFrom where it comes from (collie, machine, pin).
 	PermissionMode string `json:"permission_mode,omitempty"`
 	PermissionFrom string `json:"permission_from,omitempty"`

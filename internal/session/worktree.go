@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/collies-ai/collie-agent/internal/bindings"
+	"github.com/collies-ai/collie-agent/internal/clones"
 	"github.com/collies-ai/collie-agent/internal/discovery"
 	"github.com/collies-ai/collie-agent/internal/machine"
 )
@@ -181,7 +182,7 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = clones.GitEnv(os.Environ(), dir)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
@@ -192,7 +193,13 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 // defaultBase is where a session's branch starts: the remote's default branch, never the checkout the repo happens to
 // be on (a feature branch would carry its commits into the session's PR). It is origin/HEAD when the repo knows it,
 // else what origin says its HEAD is. The branch is fetched first, best effort: offline it starts from the last fetch.
+//
+// In one of poimo-agent's own clones it is the branch GitHub names now, which origin/HEAD then follows, and a fetch that
+// fails is an error (freshBase).
 func defaultBase(ctx context.Context, repo string) (string, error) {
+	if own, ok := clones.Marked(repo); ok {
+		return freshBase(ctx, repo, own, "")
+	}
 	branch := ""
 	if ref, err := git(ctx, repo, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"); err == nil {
 		branch = strings.TrimPrefix(ref, "refs/remotes/origin/")
@@ -224,7 +231,32 @@ func namedBase(ctx context.Context, repo, branch string) (string, error) {
 	if _, err := git(ctx, repo, "check-ref-format", "--branch", branch); err != nil {
 		return "", fmt.Errorf("collie named %q as the default branch: not a branch name", branch)
 	}
+	if own, ok := clones.Marked(repo); ok {
+		return freshBase(ctx, repo, own, branch)
+	}
 	return fetchBase(ctx, repo, branch)
+}
+
+// staleClone is a clone of poimo-agent's own whose latest code could not be fetched. Its text goes to poimo: it has no
+// folder and nothing git said.
+type staleClone struct{ repo, reason string }
+
+func (e staleClone) Error() string {
+	return fmt.Sprintf("poimo-agent could not fetch the latest code of %s from GitHub (%s), so it started no session on old code; `poimo-agent clones` on the machine says what to do", e.repo, e.reason)
+}
+
+// freshBase is fetchBase in a clone of poimo-agent's own (of the GitHub repo own): nobody else keeps it up to date, so
+// without the latest code no session starts there.
+func freshBase(ctx context.Context, repo, own, branch string) (string, error) {
+	branch, err := clones.Fetch(ctx, repo, branch)
+	if err != nil {
+		var failed *clones.Error
+		if errors.As(err, &failed) {
+			return "", staleClone{repo: own, reason: failed.Reason}
+		}
+		return "", err
+	}
+	return "origin/" + branch, nil
 }
 
 // fetchBase fetches origin's branch, best effort (offline it starts from the last fetch), and returns origin/<branch>.
@@ -381,7 +413,7 @@ func fileAt(ctx context.Context, repo, commit, path string) string {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", "-C", repo, "cat-file", "--batch", "--follow-symlinks")
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = clones.GitEnv(os.Environ(), repo)
 	cmd.Stdin = strings.NewReader(commit + ":" + path + "\n")
 	out, err := cmd.Output()
 	if err != nil {

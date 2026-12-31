@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -324,5 +325,45 @@ trust_level = "trusted"
 	write(`[projects."` + good + `"]` + "\n" + `trust_level = """trusted"""` + "\n")
 	if got := paths(); !reflect.DeepEqual(got, []string{good}) {
 		t.Errorf("multiline \"trusted\" not counted: %v", got)
+	}
+}
+
+// poimo-agent's own clone is no checkout of the person's, whatever way it is found: under a root, trusted in Claude Code
+// (also through a worktree) or in Codex. The person's own next to it still is.
+func TestPoimoAgentsOwnClonesAreNotDiscovered(t *testing.T) {
+	setTempDirs(t)
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	makeRepo := func(name string) string {
+		dir := filepath.Join(home, "x", name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "https://github.com/acme/api.git"}} {
+			if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+		}
+		return dir
+	}
+	own, theirs := makeRepo("own"), makeRepo("theirs")
+	if err := os.WriteFile(filepath.Join(own, ".git", "poimo-agent-clone.json"), []byte(`{"repo":"acme/api"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"projects":{"`+own+`":{"hasTrustDialogAccepted":true},"`+theirs+`":{"hasTrustDialogAccepted":true}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".codex"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".codex", "config.toml"), []byte("[projects.\""+own+"\"]\ntrust_level = \"trusted\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct{ sources, roots []string }{
+		"root": {nil, []string{filepath.Join(home, "x")}}, "claude": {[]string{"claude"}, nil}, "codex and claude": {[]string{"codex", "claude"}, nil},
+	} {
+		repos, _ := DiscoverAll(home, tc.sources, tc.roots)
+		if len(repos) != 1 || repos[0].Path != theirs {
+			t.Errorf("%s: found %+v, want only %s", name, repos, theirs)
+		}
 	}
 }

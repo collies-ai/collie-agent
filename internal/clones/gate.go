@@ -2,7 +2,9 @@
 // when its owner allows it (config.json's clone_repos).
 //
 // Gate.Allow is the only place that decides whether a repository may be used. Every git and gh command and every GitHub
-// request of the package takes the Repo only it can make, and asks the gate again right before it runs.
+// request that checks or clones one takes the Repo only it can make, and asks the gate again right before it runs. The
+// commands a session's start runs in a finished clone (Fetch) go by the clone's marker: the gate was asked when the
+// session was accepted.
 package clones
 
 import (
@@ -27,6 +29,8 @@ const (
 	ReasonSSORequired     = "sso_required"
 	ReasonNetwork         = "network"
 	ReasonTimeout         = "timeout"
+	ReasonNoDisk          = "no_disk"     // clones only
+	ReasonInterrupted     = "interrupted" // clones only
 	ReasonOther           = "other"
 )
 
@@ -56,6 +60,13 @@ func (g *Gate) SetSetting(s *config.CloneRepos) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.setting = s
+}
+
+// With is a gate with the same codebases and another setting, to ask about one that may not be in use yet.
+func (g *Gate) With(s *config.CloneRepos) *Gate {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return &Gate{setting: s, codebases: g.codebases}
 }
 
 // SetCodebases replaces the shared codebases with poimo's latest answer.
@@ -117,5 +128,8 @@ func (r Repo) check() error {
 func (r Repo) FullName() string { return r.owner + "/" + r.name }
 
 // httpsURL and sshURL are the repository's addresses on github.com, built here and never taken from poimo.
-func (r Repo) httpsURL() string { return "https://github.com/" + r.FullName() + ".git" }
-func (r Repo) sshURL() string   { return "git@github.com:" + r.FullName() + ".git" }
+func (r Repo) httpsURL() string { return httpsURL(r.FullName()) }
+func (r Repo) sshURL() string   { return sshURL(r.FullName()) }
+
+func httpsURL(fullName string) string { return "https://github.com/" + fullName + ".git" }
+func sshURL(fullName string) string   { return "git@github.com:" + fullName + ".git" }

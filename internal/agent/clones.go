@@ -52,6 +52,7 @@ func (r *Runner) setCloneRepos(s *config.CloneRepos) {
 	r.access.setting, r.access.changedAt = s, r.now()
 	r.access.mu.Unlock()
 	r.access.signal()
+	r.managed.signal()
 }
 
 // setCodebases applies poimo's latest list of shared codebases and reports whether it changed.
@@ -60,12 +61,13 @@ func (r *Runner) setCodebases(list []machine.Codebase) bool {
 	r.access.mu.Lock()
 	defer r.access.mu.Unlock()
 	same := r.access.codebases != nil && slices.EqualFunc(r.access.codebases, list, func(a, b machine.Codebase) bool {
-		return a.CodebaseID == b.CodebaseID && a.RepoFullName == b.RepoFullName
+		return a.CodebaseID == b.CodebaseID && a.RepoFullName == b.RepoFullName && slices.Equal(a.FormerRepoFullNames, b.FormerRepoFullNames)
 	})
 	if same {
 		return false
 	}
 	r.access.codebases, r.access.changedAt = append([]machine.Codebase{}, list...), r.now()
+	r.managed.signal()
 	return true
 }
 

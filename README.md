@@ -50,7 +50,7 @@ and moves over by itself the first time its service runs a release from after it
 
 ```sh
 poimo-agent pair               # shows a code and opens collie in the browser; approve it there
-poimo-agent roots add ~/code   # optional: more folders to look for repos in (see Discovery below)
+poimo-agent roots add ~/code   # optional: to work in checkouts of yours (see Discovery below)
 poimo-agent service install    # launchd user agent on macOS, systemd user unit on Linux
 poimo-agent status             # pairing, connection, roots, repos, git, bindings and service: what is wrong and how to fix it
 ```
@@ -65,6 +65,12 @@ link and code, so a link you already have, or already approved, still pairs the 
 `pairing.json` in the profile's folder (`0600`: it holds the device code, which is a secret) and deleted once it is
 used, denied or found expired; it is never sent to another server. `--name` does not change a request already made. Only
 one `pair` per profile polls at a time: a second one shows the same link and waits for the first.
+
+Before the link, `pair` says that **poimo-agent will clone the repositories you start in poimo**, where, and how to turn it
+off: approving the link is your yes to that too. Once paired it writes `"clone_repos": true` to `config.json`, only when
+the file has no `clone_repos` yet, so an earlier answer stays (also with `--force`). `--clone off` pairs without it,
+`--clone acme,you` allows only the repositories of those GitHub owners, and `--clone on` turns it on over an earlier
+answer. A `pair` that goes on with an earlier one's link keeps the `--clone` that one had, unless it has its own. See [Repository access and clones](#repository-access-and-clones).
 
 Once paired, `pair` asks **"Use the repos you already opened with Claude Code or Codex? [Y/n]"** (Enter means yes).
 The answer goes to `config.json` as `"discover": ["claude", "codex"]` (or `[]` for no) and can be edited there later.
@@ -97,6 +103,8 @@ with the reason on stderr. It never prints a token or a pairing code. Every fiel
 | `last_heartbeat` | When it last reached collie (ISO 8601, UTC), or `null`. |
 | `roots` | The root folders. |
 | `repos` | How many repos matching a codebase the last scan found. |
+| `cloning` | Whether `clone_repos` lets poimo-agent clone repositories. |
+| `clones` | poimo-agent's own clones: `repo`, `state` (`cloning`, `ready` or `failed`), `reason`, `folder` (once ready), `at`, and `repo_setup_under`, the repository's earlier name when `repo_setup` still has that one. |
 | `agents` | Each agent CLI: `name`, `installed`, `version`, `login` (`ok`, `failed` or `unknown`), and `message` or `blocked` when there is something to say. |
 | `browser` | The QA browser: `status` (`ok`, `failed` or `checking`), `reason`, `engine`, `checked_at`, and `message` when there is something to say. See **QA browser and test account**. |
 | `qa_accounts` | The `project` and `codebase` (`null` for the whole project) of each stored test account. Never its address, user or password. |
@@ -109,15 +117,15 @@ without retrying. To pair again, run `poimo-agent pair --force`.
 
 | Command | What it does |
 | --- | --- |
-| `pair [--server URL] [--name NAME] [--no-browser] [--force] [--discover claude,codex\|none] [--timeout DURATION]` | Pairs this machine with collie and asks about discovery. Run again after it was stopped, it goes on with the same link. |
+| `pair [--server URL] [--name NAME] [--no-browser] [--force] [--discover claude,codex\|none] [--clone on\|off\|OWNER,...] [--timeout DURATION]` | Pairs this machine with collie, turns cloning on unless you say otherwise, and asks about discovery. Run again after it was stopped, it goes on with the same link. |
 | `unpair` | Forgets the local pairing and a waiting request (revoke the machine in collie too). |
 | `service install` | Installs and starts the background service (re-run it after an upgrade or a new pairing). On Linux it also turns on lingering (`--no-linger` to skip). |
 | `service uninstall` | Stops and removes it. |
 | `service status` | What launchd or systemd says about it (exit 0 when running). |
 | `service start\|stop\|restart` (or `start`, `stop`, `restart`) | Starts, stops or restarts the installed service. A stopped service starts again at the next login. |
 | `roots add\|remove <folder>`, `roots list` | Manages the root folders. A running agent picks the change up within a minute. |
-| `clones [list]`, `clones on [owner ...]`, `clones off` | Shows or changes whether poimo-agent may use this machine's GitHub login on the shared repositories, and what it can do in each one (see [Repository access](#repository-access)). A running agent picks the change up within a minute. |
-| `status [--json]` | Pairing, last heartbeat, how dispatches arrive, the sessions restored at startup, roots, discovery, repos, the folders the last scan skipped and why, each agent CLI as ready, not installed or not signed in (with the command that fixes it), whether git works for the sessions, the QA browser, which projects have a test account, bindings, last error and the service, with a `fix:` line where there is one. |
+| `clones [list]`, `clones on [owner ...]`, `clones off` | Shows or changes whether poimo-agent may use this machine's GitHub login on the shared repositories and clone them, its own clones, and what it can do in each repository (see [Repository access and clones](#repository-access-and-clones)). A running agent picks the change up within a minute. |
+| `status [--json]` | Pairing, last heartbeat, how dispatches arrive, the sessions restored at startup, roots, discovery, repos, poimo-agent's own clones, the folders the last scan skipped and why, each agent CLI as ready, not installed or not signed in (with the command that fixes it), whether git works for the sessions, the QA browser, which projects have a test account, bindings, last error and the service, with a `fix:` line where there is one. |
 | `browser install\|check\|apparmor` | Installs the QA browser, opens a page in it (exit 0 when it works, 1 with the reason and the fix), or prints an AppArmor profile for it. |
 | `browser chrome on\|off\|status` | Lets QA sessions use your own Chrome on this machine, after a warning and your `yes` at a terminal, or not (the default). See [Your own Chrome](#your-own-chrome). |
 | `qa set --project SLUG [--codebase NAME] [--url URL] [--user USER]`, `qa list`, `qa remove --project SLUG [--codebase NAME]` | Manages the test accounts. `SLUG` is the project's slug in poimo. The password is asked for or read from stdin. |
@@ -236,7 +244,8 @@ instead.
   exactly one of the repos discovery found (never a folder inside it, and only while that symlink-free path still
   resolves to itself: a discovered folder later replaced by a symlink is refused). A repo discovery no longer finds is
   refused from the next offer, even before collie's bindings can be fetched again, and the local config can pin or
-  override any binding.
+  override any binding. A use that leaves its folder to poimo-agent works only in poimo-agent's own clone (see
+  [Repository access and clones](#repository-access-and-clones)); discovery never reports those clones.
 - **Dispatches.** It holds a cable connection to collie (`wss://<server>/cable`, `MachineChannel`) and reconnects
   with backoff; while the cable is down it long-polls `GET /machine/v1/dispatches`. Each offer is only a job
   reference. poimo-agent accepts it when the binding is usable and there is room (machine-wide and per binding), and
@@ -656,24 +665,25 @@ look for repos again right away, pins and `permission_mode` apply to the binding
 `session_setup`, `repo_setup`, `phone_notifications` and `remote_control` apply after `poimo-agent service restart`. A `config.json` that does not
 load is logged and the settings in use are kept.
 
-### Repository access
+### Repository access and clones
 
-`clone_repos` says whether poimo-agent may use this machine's GitHub login to find out which of the repositories poimo
-shares with it can be read and pushed to:
+`clone_repos` says whether poimo-agent may use this machine's GitHub login on the repositories poimo shares with it: to
+find out which ones it can read and push to, and to clone the ones you start in poimo without a folder of yours:
 
 ```json
 { "clone_repos": ["poimo-ai", "your-user"] }
 ```
 
 `true` is every owner, a list is only those GitHub users and organizations, and `false` is off. Without the setting, or
-with any other value, it is off. Nothing but `poimo-agent clones` (or you, editing the file) writes it: an update never
-turns it on. A change applies at the next heartbeat.
+with any other value, it is off. Only `pair` and `poimo-agent clones` (or you, editing the file) write it: an update never
+turns it on, so a machine paired before poimo-agent could clone stays as it was. A change applies at the next heartbeat,
+and to new sessions at once.
 
 ```sh
 poimo-agent clones on              # every repository poimo shares with this machine
 poimo-agent clones on poimo-ai     # only the ones of these owners
 poimo-agent clones off
-poimo-agent clones                 # the setting, and each repository: read, push, why not and what to do
+poimo-agent clones                 # the setting, the clones, and each repository: read, push, why not and what to do
 ```
 
 poimo-agent only touches a repository while the setting allows its owner and it is in poimo's latest list of codebases,
@@ -692,6 +702,44 @@ The login stays in memory: it is never written, logged, passed as an argument or
 setting is on and, per shared codebase, read, push, a reason code and when it was checked (see [Protocol](#protocol)). It
 does not get your list of owners, folders, git's output or links. When an organization wants the login authorized for single
 sign-on, `poimo-agent clones` shows GitHub's link, which works for one hour and is kept only in this profile's `state.json`.
+
+#### poimo-agent's own clones
+
+A use in poimo either works in a folder of yours or leaves the folder to poimo-agent. For the second kind (a **managed**
+use) poimo-agent clones the repository itself and runs the sessions in worktrees of that clone. It needs no root folders, and
+a checkout of yours of the same repository is not used, read or changed. Sharing a machine with a project clones nothing:
+only a managed use does. A folder pinned in `config.json` still wins over the clone, and must be an allowed one as always.
+
+- **Where:** `~/.local/share/poimo-agent/repos/<owner>/<repo>`, one clone per repository whatever the number of uses and
+  projects. `$XDG_DATA_HOME` replaces `~/.local/share`, and `$POIMO_AGENT_DATA_DIR` replaces both. Another profile has its
+  own (`poimo-agent-<name>`), and so has another config directory (`poimo-agent.<hash>`). `service install` passes both
+  variables to the service: run it again after changing them.
+- **Complete or not there:** a clone is made in `repos/.tmp`, marked (`.git/poimo-agent-clone.json`) and moved to its place
+  once git finished. What a stop left half made is deleted at the next start, and a folder without the mark is never used.
+- **When it fails:** a cut connection, a timeout or an interrupted clone is tried again by itself, waiting longer each time,
+  for about an hour. A clone that says nothing for 10 minutes, or takes 2 hours, is stopped. No access, no login or a full
+  disk need you: `poimo-agent clones` says what to do, then try again in poimo.
+- **Settings of the clone:** it uses HTTPS with `gh`'s login (over SSH when `gh` gives none and your key can read the
+  repository). The clone keeps its own rules for that address, so fetches and pushes from its worktrees work whatever your
+  global git config says; that file is not changed, and no token is written. One rule cannot be beaten: a `url.*.insteadOf`
+  for the repository's whole address. With one, poimo-agent neither clones nor starts sessions there (reason `other`).
+- **Only for managed uses:** a use with a folder never works inside `repos`, not even when a root folder contains it, nor in
+  a clone that another profile made.
+- **Always the latest code:** before each new session poimo-agent fetches the default branch GitHub names now. When it
+  cannot, no session starts on old code, and poimo gets the reason. (In a checkout of yours, offline, a session starts from
+  the last fetch, as before.)
+- **Renames:** when a repository is renamed on GitHub, poimo-agent updates its clone's remote. The folder keeps its name,
+  because sessions may be running in it. It never does this in a checkout of yours. An entry of `repo_setup` with the old
+  name stays off until you change it: `status` shows it.
+- **Turning it off** stops new sessions in the clones too; the ones running finish. poimo-agent never deletes a clone.
+
+**A fresh clone has only what is in git**: no `.env` files, no installed dependencies, nothing you keep out of the
+repository. A setup command that copies them from the main checkout finds none there. Two ways out:
+
+- let the repository prepare its worktrees: a [`repo_setup`](#local-config) command that installs the dependencies and
+  gets the files from somewhere else (a template in the repository, a folder of yours such as `~/.config/my-app`);
+- or use your folder: choose it for the use in poimo, or pin it in `config.json`, and allow it with
+  `poimo-agent roots add <folder>`.
 
 ### Permission modes
 
@@ -764,7 +812,8 @@ Layout: `cmd/poimo-agent` (entry point) and `internal/`: `cli` (commands), `pair
 (profiles, credentials, settings, state), `machine` (the `/machine/v1` API client), `discovery` (agent CLIs, repo
 scan, remote matching), `bindings` (local overrides and the root-folder check), `cable` (ActionCable client),
 `dispatch` (capacity and acks), `session` (worktrees, the Claude Code and Codex adapters, prompts, token renewal), `agent` (`run`: heartbeat, inventory, bindings sync, connection, single-instance
-lock), `service` (launchd and systemd), `browser`, `version`.
+lock), `service` (launchd and systemd), `browser`, `version`, `clones` (which repositories the owner allows, what this machine
+can do in them, poimo-agent's own clones; `clones/githubtest` is a stand-in github.com for tests with real git).
 
 The QA browser's tests use stand-ins for node and the browser. CI's `browser` job runs `browser install` and
 `browser check` for real; locally, run them with `POIMO_AGENT_CONFIG_DIR` set to a scratch folder. With that browser,
@@ -1308,7 +1357,7 @@ poimo-agent talks to collie over HTTPS:
   `POST /oauth/token` with `grant_type=urn:ietf:params:oauth:grant-type:device_code` until collie answers
   `{machine_id, machine_token}`. It waits `interval` seconds between polls and 5 more after every `slow_down`.
 - `POST /machine/v1/heartbeat` with `Authorization: Bearer <machine_token>` and
-  `{version, os, max_concurrency, agents, supported_agents, agent_purposes, running, busy_sessions, agent_auth, agent_limits, roots_count, self_update: {supported, reason}, capabilities: {dispatch_agent, qa_browser}, allowed_agents, permission_modes, agent_usage, agent_accounts, managed_clones, repo_access, browser}` every 30 seconds (backing off up to 5 minutes on
+  `{version, os, max_concurrency, agents, supported_agents, agent_purposes, running, busy_sessions, agent_auth, agent_limits, roots_count, self_update: {supported, reason}, capabilities: {dispatch_agent, qa_browser, managed_clones}, allowed_agents, permission_modes, agent_usage, agent_accounts, managed_clones, repo_access, clones, browser}` every 30 seconds (backing off up to 5 minutes on
   errors). `supported_agents` (always sent, `["claude","codex","grok","agy"]`) lists the agents this version can run: one in it
   and not in `agents` is not installed here. `agent_purposes` (always sent, `{"agy": ["code", "research", "reviewer"], "grok": ["code", "research", "reviewer"]}`)
   lists the purposes of each agent this version does not run for all of them, by the same rule that declines an offer. `busy_sessions` (`[{session_id, since}]`, always sent, `[]` for none) lists the running sessions whose agent
@@ -1320,7 +1369,7 @@ poimo-agent talks to collie over HTTPS:
   in force on this machine, with when it resets (ISO 8601 UTC, null when unknown) and when it was seen; an entry drops
   out once `resets_at` passes (see **Agent usage limits**).
   `capabilities` (always sent) says what this poimo-agent supports: `dispatch_agent: true` means it runs the agent a
-  dispatch names, so collie may pick any agent of a binding's list; without it collie offers only the primary agent.
+  dispatch names, so collie may pick any agent of a binding's list; without it collie offers only the primary agent. `managed_clones: true` means it can clone the repositories of the uses that leave it the folder; whether it may is in the field `managed_clones`.
   `allowed_agents` (`[{runner_id, purpose, agents}]`, always sent, `[]` for none) lists each binding × purpose whose
   local `agents` pin leaves out an agent collie configured for it, with the agents this machine will run there; on a
   code binding, research and loops that run on the code agent follow the code pin. collie then names only those.
@@ -1338,10 +1387,16 @@ poimo-agent talks to collie over HTTPS:
   collie gave an `account_key_salt`, `[]` when no agent has a key; it is left out before that.
   `managed_clones` (`{enabled}`, always sent) is whether `clone_repos` is on, for every owner or for some.
   `repo_access` (`[{codebase_id, repo_full_name, read, push, reason, checked_at}]`) is what this machine can do in the
-  repository of each shared codebase, the full list every time (see **Repository access**). `read` and `push` are `yes`, `no`
+  repository of each shared codebase, the full list every time (see **Repository access and clones**). `read` and `push` are `yes`, `no`
   or `unknown`; `reason` is empty when both are `yes`, otherwise `off`, `owner_not_allowed`, `no_gh`, `no_gh_login`,
   `no_access`, `read_only`, `archived`, `sso_required`, `network`, `timeout` or `other`. It is left out until poimo-agent has
   the list of codebases, and a repository is missing from it until its first check ends.
+  `clones` (`[{codebase_id, repo_full_name, attempt, state: "cloning"|"ready"|"failed", reason, at}]`) is poimo-agent's own
+  clone for each codebase with a managed use, the full list every time (see **Repository access and clones**). `attempt` is
+  the binding's `clone_attempt`. `ready` is sent only once the clone is finished and served; `failed` is final for its
+  attempt, and while poimo-agent tries again by itself it is `cloning` with the reason of the last try. `reason` is one of
+  the above, `no_disk` or `interrupted`. A clone the owner's setting does not allow is left out. It never says where the clone
+  is, and the field is left out until poimo-agent has looked at its clones after a start.
   `roots_count` is the number of root folders configured, always sent (0 when there are none), so collie can
   tell a machine with no roots from one whose roots hold no matching repo. A 401 means the machine was revoked or its
   token is invalid. collie answers `{bindings_version, codebases_version, update, done_session_ids, stop_sessions, account_key_salt,
@@ -1358,7 +1413,8 @@ poimo-agent talks to collie over HTTPS:
 - `GET /machine/v1/codebases` (each with its `repo_full_name` and, after a rename on GitHub, `former_repo_full_names`),
   `PUT /machine/v1/inventory {repos: [{codebase_id, path, source, remote, alternatives: [{path, source, remote}]}]}`
   (`source` is `root`, `claude`, `codex` or `scan`; the keys after `path` are optional for collie),
-  `GET /machine/v1/bindings` (each binding's `agents` is purpose → its primary agent, and `agent_order`, when collie
+  `GET /machine/v1/bindings?managed_clones=1` (a managed use has `folder_source: "managed"`, an empty `folder` and
+  `clone_attempt`, which goes up when a person asks to try the clone again; each binding's `agents` is purpose → its primary agent, and `agent_order`, when collie
   sends it, purpose → every listed agent in order).
 - `wss://<server>/cable` (bearer token, `Origin: <server>`, `MachineChannel`: `dispatch`,
   `{type: "codebases_changed", codebases_version}`, `{type: "update_requested", update_id, version}` and

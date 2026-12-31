@@ -78,6 +78,9 @@ type Dispatcher struct {
 	Log      *log.Logger
 	// MaxConcurrency is the machine-wide limit of sessions at once.
 	MaxConcurrency int
+	// CheckManaged says why a managed use may not get a new session in poimo-agent's own clone now, "" when it may: the
+	// owner's setting is read again for each one.
+	CheckManaged func(b bindings.Binding) string
 	// BrowserReady checks the browser QA sessions use now, and says why one cannot run. It is asked before every QA offer
 	// is accepted; without it none is.
 	BrowserReady func(ctx context.Context) (QABrowser, error)
@@ -242,7 +245,19 @@ func (d *Dispatcher) Handle(ctx context.Context, m machine.Dispatch) error {
 		d.release(key)
 		return d.decline(ctx, key, m, "a loop that targets a codebase needs a code binding of that codebase, not a "+b.Purpose+" binding")
 	default:
-		folder, err := bindings.WithinPinned(b.Folder, d.allowedFolders())
+		folder, err := bindings.WithinPinned(b.Folder, d.allowedFolders().For(b))
+		if b.Managed {
+			// What collie hears never has the clone's folder.
+			if err != nil {
+				d.logf("dispatch %d: %v", m.DispatchID, err)
+				err = errors.New("poimo-agent's clone of the repository is not there")
+			}
+			if d.CheckManaged != nil {
+				if why := d.CheckManaged(b); why != "" {
+					err = errors.New(why)
+				}
+			}
+		}
 		if err != nil {
 			d.release(key)
 			return d.decline(ctx, key, m, "binding refused by the machine: "+err.Error())

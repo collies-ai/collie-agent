@@ -149,6 +149,10 @@ type Runner struct {
 	ReadAccounts func(agents []string) []discovery.Account
 	// Access finds out what this machine can do in a shared repository, where config.json's clone_repos allows it.
 	Access clones.Checker
+	// Clones is where poimo-agent keeps its own clones, for the uses that leave it their folder (managed.go). Nil: it takes
+	// none of them. CloneRetryMin is the first wait before a clone that was cut short is tried again (0: the default).
+	Clones        *clones.Store
+	CloneRetryMin time.Duration
 	// CheckBrowser checks the browser of the QA sessions (discovery.Browser.Check): with it, the runner checks it in the
 	// background and reports it in the heartbeat's browser. Nil leaves the field out.
 	CheckBrowser func(ctx context.Context, limit time.Duration) discovery.BrowserCheck
@@ -213,6 +217,8 @@ type Runner struct {
 	accounts accountState
 	// access is what this machine can do in the shared repositories.
 	access repoAccess
+	// managed is poimo-agent's own clones, as the managed uses need them.
+	managed managedClones
 	// browser is the QA browser as last checked.
 	browser browserWatch
 }
@@ -414,6 +420,7 @@ func (r *Runner) Loop(ctx context.Context) error {
 	st.Agents = nil
 	st.RepoAccess = nil
 	st.Browser = nil
+	r.loadClones(st)
 	r.state = st
 	r.updateState(func(*config.State) {})
 
@@ -427,7 +434,10 @@ func (r *Runner) Loop(ctx context.Context) error {
 	r.setCloneRepos(r.settings().CloneRepos)
 	r.sessions = sessions
 	r.dispatcher = &dispatch.Dispatcher{API: r.Remote, Sessions: sessions, Log: r.logger(), MaxConcurrency: r.maxConcurrency(),
-		BrowserReady: r.browserReady, QAEnded: r.kickBrowser}
+		BrowserReady: r.browserReady, QAEnded: r.kickBrowser, CheckManaged: r.checkManaged}
+	if r.Clones != nil && len(r.Clones.Folders()) > 0 {
+		r.dispatcher.SetAllowed(r.allowed()) // a session resumed in one of them is asked about its folder before the first sync
+	}
 
 	// The runner waits for running sessions to be stopped (suspended) and cleaned up before it returns.
 	if w, ok := sessions.(interface{ Wait() }); ok {
@@ -489,7 +499,7 @@ func (r *Runner) Loop(ctx context.Context) error {
 
 	if r.Remote != nil {
 		if len(r.settings().RootFolders) == 0 && len(r.settings().DiscoverFrom()) == 0 {
-			r.logger().Print("no root folders configured and discovery is off: no repos are reported and every binding is refused (poimo-agent roots add <folder>)")
+			r.logger().Print("no root folders configured and discovery is off: no repos are reported, and only the uses that work in poimo-agent's own clones are served (poimo-agent roots add <folder> for the others)")
 		}
 		r.refreshAgents(ctx)
 	}
@@ -504,6 +514,9 @@ func (r *Runner) Loop(ctx context.Context) error {
 	if r.Remote != nil {
 		start(r.inventoryLoop)
 		start(r.accessLoop)
+		if r.Clones != nil {
+			start(r.cloneLoop)
+		}
 		start(func(ctx context.Context) error {
 			// Offers before the first bindings sync would all be declined: wait for it.
 			select {
@@ -660,6 +673,8 @@ func (r *Runner) heartbeatLoop(ctx context.Context, bound chan struct{}) error {
 		hb.AgentUsage = r.usageSnapshot(r.now())
 		hb.AgentAccounts = r.agentAccounts(accts)
 		hb.ManagedClones, hb.RepoAccess = r.heartbeatAccess()
+		hb.Capabilities.ManagedClones = r.Clones != nil && r.Remote != nil
+		hb.Clones = r.heartbeatClones()
 		hb.Browser = r.browserStatus()
 		resp, err := r.API.Heartbeat(ctx, hb)
 		switch {
@@ -745,13 +760,17 @@ func ignoreCanceled(ctx context.Context, err error) error {
 	return err
 }
 
-// allowed is where binding folders may be: inside the root folders, or exactly a discovered repo when discovery is on.
+// allowed is where binding folders may be: inside the root folders, or exactly a discovered repo when discovery is on. A
+// managed use may only be in poimo-agent's own clones.
 func (r *Runner) allowed() bindings.Allowed {
 	a := bindings.Allowed{Roots: r.settings().RootFolders}
 	if len(r.settings().DiscoverFrom()) > 0 {
 		r.exactMu.Lock()
 		a.Exact = slices.Clone(r.exact)
 		r.exactMu.Unlock()
+	}
+	if r.Clones != nil {
+		a.Own, a.Store = r.Clones.Folders(), r.Clones.Dir
 	}
 	return a
 }
@@ -791,9 +810,12 @@ func (r *Runner) syncBindings(ctx context.Context) error {
 		return err
 	}
 	allowed := r.allowed() // read under syncMu: a discovery that changes it after this point syncs again
+	managed, served := r.resolveManaged(server)
+	allowed.Managed = managed
 	resolved := bindings.Resolve(server, r.settings(), allowed)
 	before := r.dispatcher.PermissionModes()
 	r.dispatcher.SetBindings(resolved, allowed)
+	served()
 	r.resync.Store(false)
 	if !slices.Equal(before, r.dispatcher.PermissionModes()) {
 		r.signalBeat() // collie learns the new modes now, not at the next heartbeat interval
@@ -806,7 +828,7 @@ func (r *Runner) syncBindings(ctx context.Context) error {
 			r.logger().Printf("refusing binding %d (%s/%s): %s", b.RunnerID, b.Project, b.Codebase, b.Refused)
 		}
 		states = append(states, config.BindingState{RunnerID: b.RunnerID, Project: b.Project, Codebase: b.Codebase, Folder: b.Folder,
-			Purpose: b.Purpose, Environment: b.Environment, Pinned: b.Pinned, Refused: b.Refused, PermissionMode: b.PermissionMode, PermissionFrom: b.PermissionFrom, FullLowered: b.FullLowered})
+			Purpose: b.Purpose, Environment: b.Environment, Pinned: b.Pinned, Managed: b.Managed, Refused: b.Refused, PermissionMode: b.PermissionMode, PermissionFrom: b.PermissionFrom, FullLowered: b.FullLowered})
 	}
 	r.updateState(func(st *config.State) { st.Bindings = states })
 	return nil

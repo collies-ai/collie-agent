@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/collies-ai/collie-agent/internal/clones"
 	"github.com/collies-ai/collie-agent/internal/config"
 	"github.com/collies-ai/collie-agent/internal/machine"
 )
@@ -30,6 +31,8 @@ type Binding struct {
 	PermissionFrom string
 	// FullLowered says collie asked for full and nothing in the local config sets the mode, so it runs in auto.
 	FullLowered bool
+	// Managed says it works in poimo-agent's own clone: collie left it the folder and no pin sets one.
+	Managed bool
 	// Refused is why the machine refuses it (folder outside the root folders, missing, disabled locally...).
 	Refused string
 }
@@ -72,9 +75,16 @@ func (b Binding) Usable() bool { return b.Refused == "" }
 // Allowed is where a binding's folder may be: inside one of the Roots (the root folders), or exactly one of the Exact
 // folders (repos discovered from Claude Code or Codex, never their children). Exact folders are the symlink-free paths
 // discovery found: one that resolves anywhere else is ignored.
+//
+// Own are the folders of poimo-agent's own clones, exactly. Only a managed use may be in one, and it gets it from Managed:
+// the folder, or why there is none. Store is where those clones are: a folder collie or a pin names is never in one, not
+// even when a root folder contains them, nor in the clones of another profile.
 type Allowed struct {
-	Roots []string
-	Exact []string
+	Roots   []string
+	Exact   []string
+	Own     []string
+	Store   string
+	Managed func(b machine.Binding) (folder, refused string)
 }
 
 func (a Allowed) empty() bool { return len(a.Roots) == 0 && len(a.Exact) == 0 }
@@ -144,8 +154,10 @@ func Resolve(server []machine.Binding, s *config.Settings, allowed Allowed) []Bi
 		if s.PermissionMode != "" {
 			b.setLocalMode(s.PermissionMode, FromMachine)
 		}
+		b.Managed = sb.FolderSource == machine.FolderManaged
 		if pin := findPin(s.Bindings, sb); pin != nil {
 			b.Pinned = true
+			b.Managed = b.Managed && pin.Folder == ""
 			apply(&b, pin)
 			if pin.Disabled {
 				b.Refused = "disabled in the local config"
@@ -160,6 +172,11 @@ func Resolve(server []machine.Binding, s *config.Settings, allowed Allowed) []Bi
 			if b.Purpose == QAPurpose {
 				// Its sessions always run in the one mode that refuses whatever they were not given.
 				b.PermissionMode, b.PermissionFrom, b.FullLowered = "auto", FromCollie, false
+			}
+		case b.Managed:
+			b.Folder, b.Refused = "", "this poimo-agent keeps no clones of its own"
+			if allowed.Managed != nil {
+				b.Folder, b.Refused = allowed.Managed(sb)
 			}
 		default:
 			if folder, err := Within(b.Folder, allowed); err != nil {
@@ -249,7 +266,38 @@ func Within(folder string, allowed Allowed) (string, error) {
 	if !inside(real, resolveAll(allowed.Roots)) && !slices.Contains(canonical(allowed.Exact), real) {
 		return "", outside(folder, len(allowed.Exact) > 0)
 	}
+	if inClones(real, allowed.Store) {
+		return "", errInClone(folder)
+	}
 	return real, nil
+}
+
+func errInClone(folder string) error {
+	return fmt.Errorf("folder %q is in poimo-agent's own clones, which only a use that leaves it the folder works in", folder)
+}
+
+// inClones reports whether real is in the store, where a clone may be unfinished, or in any clone poimo-agent made, of
+// this profile or another. It compares the store's folder itself and not its name: on a disk that ignores case, one
+// folder has many. store is "" when there is none.
+func inClones(real, store string) bool {
+	if clones.Inside(real) {
+		return true
+	}
+	if store == "" {
+		return false
+	}
+	own, err := os.Stat(store)
+	if err != nil {
+		return false
+	}
+	for dir := real; ; dir = filepath.Dir(dir) {
+		if info, err := os.Stat(dir); err == nil && os.SameFile(own, info) {
+			return true
+		}
+		if dir == filepath.Dir(dir) {
+			return false
+		}
+	}
 }
 
 // canonical keeps the exact folders that still resolve to themselves. Discovery hands over symlink-free paths, so one
@@ -442,16 +490,30 @@ type Root struct {
 type Pinned struct {
 	Roots []Root
 	Exact []Root
+	Own   []Root
+	Store string // Allowed.Store
+}
+
+// For is the folders b may be in: a managed use only in poimo-agent's own clones, any other never in one.
+func (p Pinned) For(b Binding) Pinned {
+	if b.Managed {
+		return Pinned{Own: p.Own}
+	}
+	return Pinned{Roots: p.Roots, Exact: p.Exact, Store: p.Store}
 }
 
 // PinRoots resolves the allowed folders now. Roots that do not resolve are left out, and so are exact folders that no
 // longer resolve to themselves.
 func PinRoots(allowed Allowed) Pinned {
-	exact := make([]Root, 0, len(allowed.Exact))
-	for _, p := range canonical(allowed.Exact) {
-		exact = append(exact, Root{Path: p, Resolved: p})
+	return Pinned{Roots: pin(allowed.Roots), Exact: pinExact(allowed.Exact), Own: pinExact(allowed.Own), Store: allowed.Store}
+}
+
+func pinExact(paths []string) []Root {
+	out := make([]Root, 0, len(paths))
+	for _, p := range canonical(paths) {
+		out = append(out, Root{Path: p, Resolved: p})
 	}
-	return Pinned{Roots: pin(allowed.Roots), Exact: exact}
+	return out
 }
 
 func pin(paths []string) []Root {
@@ -483,7 +545,9 @@ func stillPinned(roots []Root) (still []string, redirected bool) {
 func WithinPinned(folder string, pinned Pinned) (string, error) {
 	roots, rootsMoved := stillPinned(pinned.Roots)
 	exact, exactMoved := stillPinned(pinned.Exact)
-	if len(roots) == 0 && len(exact) == 0 {
+	own, ownMoved := stillPinned(pinned.Own)
+	exactMoved = exactMoved || ownMoved
+	if len(roots) == 0 && len(exact) == 0 && len(own) == 0 {
 		if exactMoved {
 			return "", errors.New("the root folders or the discovered repos changed since the bindings were synced")
 		}
@@ -498,8 +562,14 @@ func WithinPinned(folder string, pinned Pinned) (string, error) {
 	}
 	// Compare against the targets pinned at sync, never against the folders resolved again: a redirect after the
 	// check above cannot move the boundary.
+	if slices.Contains(own, real) {
+		return real, nil
+	}
 	if !inside(real, roots) && !slices.Contains(exact, real) {
 		return "", outside(folder, len(pinned.Exact) > 0)
+	}
+	if inClones(real, pinned.Store) {
+		return "", errInClone(folder)
 	}
 	return real, nil
 }

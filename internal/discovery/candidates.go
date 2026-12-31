@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/collies-ai/collie-agent/internal/clones"
 )
 
 // Where a repo was found.
@@ -90,6 +92,9 @@ func DiscoverAll(home string, sources, roots []string) ([]Repo, []Skipped) {
 		r, ok := resolveProbed(f.Path, f.Source, c)
 		if !ok || len(r.Remotes) == 0 || (f.Source != SourceRoot && skipped(r.Path)) {
 			continue
+		}
+		if _, own := clones.Marked(r.Path); own {
+			continue // poimo-agent's own clone: only a managed use works there, and it is no checkout of the person's
 		}
 		if i, seen := idx[r.Path]; seen {
 			if f.LastUsed.After(out[i].LastUsed) {

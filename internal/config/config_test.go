@@ -240,3 +240,48 @@ func TestRepoSetupIsABooleanOrAListOfRepos(t *testing.T) {
 		}
 	}
 }
+
+// Each profile and each config directory has its own clones; the variables move them.
+func TestReposDirIsOnePerProfileAndConfigDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, key := range []string{"POIMO_AGENT_CONFIG_DIR", "COLLIE_AGENT_CONFIG_DIR", "XDG_CONFIG_HOME", "POIMO_AGENT_DATA_DIR", "COLLIE_AGENT_DATA_DIR", "XDG_DATA_HOME"} {
+		t.Setenv(key, "")
+	}
+	dir := func(profile string) string {
+		p, err := Resolve(profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.ReposDir
+	}
+	share := filepath.Join(home, ".local", "share")
+	if got := dir(""); got != filepath.Join(share, "poimo-agent", "repos") {
+		t.Errorf("default = %s", got)
+	}
+	if got := dir("work"); got != filepath.Join(share, "poimo-agent-work", "repos") {
+		t.Errorf("work = %s", got)
+	}
+	seen := map[string]bool{dir(""): true}
+	for _, base := range []string{"/a", "/b"} {
+		t.Setenv("POIMO_AGENT_CONFIG_DIR", base)
+		if got := dir(""); seen[got] || filepath.Dir(filepath.Dir(got)) != share {
+			t.Errorf("config dir %s = %s", base, got)
+		} else {
+			seen[got] = true
+		}
+	}
+	t.Setenv("POIMO_AGENT_CONFIG_DIR", "")
+	t.Setenv("XDG_DATA_HOME", "relative")
+	if got := dir(""); got != filepath.Join(share, "poimo-agent", "repos") {
+		t.Errorf("relative XDG_DATA_HOME = %s", got)
+	}
+	t.Setenv("XDG_DATA_HOME", "/data")
+	if got := dir(""); got != "/data/poimo-agent/repos" {
+		t.Errorf("XDG_DATA_HOME = %s", got)
+	}
+	t.Setenv("POIMO_AGENT_DATA_DIR", "/own")
+	if got := dir("work"); got != "/own/poimo-agent-work/repos" {
+		t.Errorf("POIMO_AGENT_DATA_DIR = %s", got)
+	}
+}

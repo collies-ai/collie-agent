@@ -369,7 +369,7 @@ func (h *harness) statusJSON(t *testing.T) map[string]any {
 	if err := json.Unmarshal(h.out.Bytes(), &got); err != nil {
 		t.Fatalf("%v:\n%s", err, h.out)
 	}
-	fields := []string{"version", "paired", "server", "machine", "running", "revoked", "last_heartbeat", "roots", "repos", "agents", "browser", "qa_accounts", "service"}
+	fields := []string{"version", "paired", "server", "machine", "running", "revoked", "last_heartbeat", "roots", "repos", "cloning", "clones", "agents", "browser", "qa_accounts", "service"}
 	for _, k := range fields {
 		if _, ok := got[k]; !ok {
 			t.Errorf("no %q:\n%s", k, h.out)
@@ -445,5 +445,75 @@ func TestStatusJSON(t *testing.T) {
 	}
 	if code := h.run("status", "--json"); code != exitError || h.out.Len() != 0 {
 		t.Errorf("status --json with a broken config.json = %d:\n%s", code, h.out)
+	}
+}
+
+// What --clone said counts for the link, whichever `pair` ends the pairing.
+func TestAResumedPairKeepsWhatCloneSaid(t *testing.T) {
+	const on, off = "clones the repositories", "will not clone"
+	for name, tc := range map[string]struct {
+		before string   // config.json, "" for none
+		first  []string // of the pair that is stopped
+		then   []string // a command in between
+		second []string // of the pair that ends it
+		says   string
+		want   string
+	}{
+		"off":                     {"", []string{"--clone", "off"}, nil, nil, off, "false"},
+		"owners":                  {"", []string{"--clone", "acme,you"}, nil, nil, on + " of acme, you", `["acme","you"]`},
+		"on, over config.json":    {`{"clone_repos":false}`, []string{"--clone", "on"}, nil, nil, on, "true"},
+		"nothing":                 {"", nil, nil, nil, on, "true"},
+		"said again":              {"", []string{"--clone", "off"}, nil, []string{"--clone", "acme"}, on + " of acme", `["acme"]`},
+		"said the second time":    {"", nil, nil, []string{"--clone", "off"}, off, "false"},
+		"clones on in between":    {"", []string{"--clone", "off"}, []string{"clones", "on"}, nil, on, "true"},
+		"clones off in between":   {"", []string{"--clone", "on"}, []string{"clones", "off"}, nil, off, "false"},
+		"stopped a second time":   {"", []string{"--clone", "off"}, []string{"pair"}, nil, off, "false"},
+		"said again, and stopped": {"", []string{"--clone", "on"}, []string{"pair", "--clone", "off"}, nil, off, "false"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, "linux")
+			d := newDeviceServer(t)
+			p, err := config.Resolve("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.before != "" {
+				if err := p.EnsureDir(); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p.SettingsPath(), []byte(tc.before), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			common := []string{"--no-browser", "--server", d.URL}
+			h.interruptedPair(t, 2, append(tc.first, common...)...)
+			switch {
+			case len(tc.then) > 0 && tc.then[0] == "pair":
+				h.interruptedPair(t, 2, append(tc.then[1:], common...)...)
+			case len(tc.then) > 0:
+				if code := h.run(tc.then...); code != exitOK {
+					t.Fatalf("%v = %d: %s", tc.then, code, h.err)
+				}
+			}
+			d.answer(1, "approved")
+			if code := h.run(append(append([]string{"pair"}, tc.second...), common...)...); code != exitOK {
+				t.Fatalf("pair = %d: %s", code, h.err)
+			}
+			if issued, _ := d.counts(); issued != 1 {
+				t.Errorf("%d requests, want the first one only", issued)
+			}
+			out := h.out.String()
+			if told, link := strings.Index(out, tc.says), strings.Index(out, "To pair "); told < 0 || told > link {
+				t.Errorf("%q is not said before the link:\n%s", tc.says, out)
+			}
+			b, _ := os.ReadFile(p.SettingsPath())
+			var got struct {
+				CloneRepos json.RawMessage `json:"clone_repos"`
+			}
+			var flat bytes.Buffer
+			if err := json.Unmarshal(b, &got); err != nil || json.Compact(&flat, got.CloneRepos) != nil || flat.String() != tc.want {
+				t.Errorf("clone_repos = %s, want %s", got.CloneRepos, tc.want)
+			}
+		})
 	}
 }

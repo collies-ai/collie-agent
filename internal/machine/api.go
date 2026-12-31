@@ -62,7 +62,15 @@ type Binding struct {
 	// Environment is the one environment of the codebase an ops binding operates (production, staging...): collie
 	// binds ops per purpose × codebase × environment. Empty for the other purposes and from an older collie.
 	Environment string `json:"environment,omitempty"`
+	// FolderSource is FolderManaged for a use that leaves its folder to poimo-agent: Folder is then empty, and it works in
+	// poimo-agent's own clone of the repository. CloneAttempt says which try at cloning poimo waits for: it goes up when a
+	// person asks to try again.
+	FolderSource string `json:"folder_source,omitempty"`
+	CloneAttempt int64  `json:"clone_attempt,omitempty"`
 }
+
+// FolderManaged is the FolderSource of a managed use.
+const FolderManaged = "managed"
 
 // Dispatch is an offer of work to this machine, pushed over MachineChannel or served by the long-poll. It is only a
 // job reference, never instructions.
@@ -165,10 +173,11 @@ func (c *Client) PutInventory(ctx context.Context, repos []InventoryRepo) error 
 	return c.do(ctx, http.MethodPut, "/machine/v1/inventory", map[string]any{"repos": repos}, nil)
 }
 
-// Bindings lists the machine's bindings as collie sees them. poimo-agent still checks each one locally.
+// Bindings lists the machine's bindings as collie sees them, the managed ones too (managed_clones=1; an older collie
+// ignores it). poimo-agent still checks each one locally.
 func (c *Client) Bindings(ctx context.Context) ([]Binding, error) {
 	var out []Binding
-	if err := c.do(ctx, http.MethodGet, "/machine/v1/bindings", nil, &out); err != nil {
+	if err := c.do(ctx, http.MethodGet, "/machine/v1/bindings?managed_clones=1", nil, &out); err != nil {
 		return nil, err
 	}
 	return out, nil

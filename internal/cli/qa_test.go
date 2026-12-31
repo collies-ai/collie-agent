@@ -281,7 +281,7 @@ func TestTheTestAccountNeverLeavesTheMachine(t *testing.T) {
 	cancel()
 	<-done
 	if !ok {
-		t.Fatalf("not every request arrived: %v\n%s", srv.seen, h.err)
+		t.Fatalf("not every request arrived:\n%s\n%s", srv.sent(), h.err)
 	}
 	h.wantNoAccount(t, "a request", srv.sent())
 	h.wantNoAccount(t, "the log", h.err.String()+h.out.String())
