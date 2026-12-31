@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/collies-ai/collie-agent/internal/bindings"
@@ -299,6 +300,12 @@ func addWorktree(ctx context.Context, repo, sessionDir, wt, branch, base string)
 // addWorktreeAt is addWorktree with the branch started at commit instead, when it is not empty (a review session's PR
 // head, see prHead). Everything else, the record and so cleanup and Sweep, is the same.
 func addWorktreeAt(ctx context.Context, repo, sessionDir, wt, branch, base, commit string) error {
+	// `poimo-agent clones clean` does not remove the clone from here until the worktree is in it, which keeps it.
+	release, err := clones.Hold(ctx, repo)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
 		return err
 	}
@@ -315,7 +322,7 @@ func addWorktreeAt(ctx context.Context, repo, sessionDir, wt, branch, base, comm
 		}
 	}
 	bctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	_, err := git(bctx, repo, "branch", "--no-track", branch, base)
+	_, err = git(bctx, repo, "branch", "--no-track", branch, base)
 	cancel()
 	if err != nil {
 		if strings.Contains(err.Error(), "already exists") {
@@ -405,6 +412,31 @@ func Sweep(ctx context.Context, sessionsDir string, running func(name string) bo
 		n++
 	}
 	return n, first
+}
+
+// RecordIn is a session of sessionsDir, by name, whose repo is folder or inside it, "" for none. A record that cannot be
+// read is an error: it could be one.
+func RecordIn(sessionsDir, folder string) (string, error) {
+	entries, err := os.ReadDir(sessionsDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	for _, e := range entries {
+		m, err := readMeta(filepath.Join(sessionsDir, e.Name()))
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if m.Repo != "" && bindings.Inside(m.Repo, folder) {
+			return e.Name(), nil
+		}
+	}
+	return "", nil
 }
 
 // fileAt is the text of a file of repo at a commit, following links inside that commit's tree only, or "" when there is

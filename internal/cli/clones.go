@@ -19,7 +19,7 @@ import (
 // ssoLinkLife is how long GitHub's link to authorize a login for an organization works.
 const ssoLinkLife = time.Hour
 
-const clonesUsage = "usage: poimo-agent clones [list] | clones on [owner ...] | clones off"
+const clonesUsage = "usage: poimo-agent clones [list] | clones on [owner ...] | clones off | clones clean [--yes]"
 
 // clones shows or changes clone_repos: whether poimo-agent may use this machine's GitHub login on the repositories poimo
 // shares with it. A running agent rereads config.json at every heartbeat, so a change applies without a restart.
@@ -31,6 +31,8 @@ func (a *App) clones(p config.Profile, args []string) int {
 	switch cmd, rest := args[0], args[1:]; {
 	case cmd == "list" && len(rest) == 0:
 		return a.clonesList(p)
+	case cmd == "clean":
+		return a.clonesClean(p, rest)
 	case cmd == "off" && len(rest) == 0:
 	case cmd == "on" && len(rest) == 0:
 		setting.All = true
@@ -60,7 +62,7 @@ func (a *App) clones(p config.Profile, args []string) int {
 		fmt.Fprintln(a.Stdout, "poimo-agent uses this machine's GitHub login to check which of the repositories poimo shares with it can be read and pushed to.")
 		fmt.Fprintf(a.Stdout, "It clones the ones you start in poimo without a folder of yours into %s.\n", p.ReposDir)
 	} else {
-		fmt.Fprintln(a.Stdout, "No new session starts in the clones poimo-agent already has. They are not deleted.")
+		fmt.Fprintln(a.Stdout, "No new session starts in the clones poimo-agent already has. They are not deleted: `poimo-agent clones clean` removes the ones no use needs.")
 	}
 	fmt.Fprintln(a.Stdout, "A running agent picks this up within a minute; `poimo-agent clones` shows what it finds.")
 	return exitOK
@@ -286,7 +288,7 @@ func accessHelp(reason string) string {
 	case clones.ReasonSSORequired:
 		return "Its organization wants this login authorized for single sign-on."
 	case clones.ReasonNoDisk:
-		return "This machine's disk is full. Free some space."
+		return "This machine's disk is full. Free some space (`poimo-agent clones clean` removes the clones no use needs)."
 	case clones.ReasonInterrupted:
 		return "It was stopped before it finished."
 	case clones.ReasonNetwork:

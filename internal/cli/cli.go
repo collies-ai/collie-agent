@@ -56,7 +56,7 @@ Usage:
   poimo-agent service install [--no-linger]|uninstall|status|start|stop|restart
   poimo-agent start|stop|restart       (same as service start|stop|restart)
   poimo-agent roots add|remove <folder> | roots list
-  poimo-agent clones [list] | clones on [owner ...] | clones off
+  poimo-agent clones [list] | clones on [owner ...] | clones off | clones clean [--yes]
   poimo-agent status [--json]
   poimo-agent browser install|check|apparmor
   poimo-agent browser chrome on|off|status

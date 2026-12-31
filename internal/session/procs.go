@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,13 +45,21 @@ func alive(pids []int) []int {
 	return out
 }
 
-// processesIn returns the processes (other than this one) whose working directory is dir or below it: from /proc on
-// Linux, from lsof elsewhere (macOS). Best effort: an unreadable process is skipped.
+// processesIn is ProcessesIn, best effort.
 func processesIn(ctx context.Context, dir string) []int {
+	pids, _ := ProcessesIn(ctx, dir)
+	return pids
+}
+
+// ProcessesIn returns the processes (other than this one) whose working directory is dir or below it: from /proc on
+// Linux, from lsof elsewhere (macOS). An unreadable process is skipped (another user's); it is an error when none could
+// be read, so that nobody takes that for none being there.
+func ProcessesIn(ctx context.Context, dir string) ([]int, error) {
 	root, err := filepath.EvalSymlinks(dir)
 	if err != nil {
-		return nil
+		return nil, err
 	}
+	read := false
 	inside := func(cwd string) bool {
 		cwd = filepath.Clean(strings.TrimSuffix(cwd, " (deleted)"))
 		return cwd == root || strings.HasPrefix(cwd, root+string(filepath.Separator))
@@ -59,6 +68,7 @@ func processesIn(ctx context.Context, dir string) []int {
 	seen := map[int]bool{}
 	var out []int
 	add := func(pid int, cwd string) {
+		read = true
 		if pid > 0 && pid != self && !seen[pid] && inside(cwd) {
 			seen[pid] = true
 			out = append(out, pid)
@@ -75,7 +85,10 @@ func processesIn(ctx context.Context, dir string) []int {
 				add(pid, cwd)
 			}
 		}
-		return out
+		if !read {
+			return nil, errNoProcesses
+		}
+		return out, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -91,8 +104,13 @@ func processesIn(ctx context.Context, dir string) []int {
 			add(pid, line[1:])
 		}
 	}
-	return out
+	if !read || ctx.Err() != nil {
+		return out, errNoProcesses
+	}
+	return out, nil
 }
+
+var errNoProcesses = errors.New("cannot tell which processes are running")
 
 // proc is one row of the process table; command is its command line, only from withCommandLines.
 type proc struct {

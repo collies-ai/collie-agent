@@ -353,6 +353,18 @@ func resolveFolder(folder string) (string, error) {
 	return real, nil
 }
 
+// Inside reports whether path is folder or below it, following the symlinks of both where they resolve.
+func Inside(path, folder string) bool {
+	real := func(p string) string {
+		p = filepath.Clean(p)
+		if r, err := evalSymlinks(p); err == nil {
+			return r
+		}
+		return p
+	}
+	return filepath.IsAbs(path) && inside(real(path), []string{real(folder)})
+}
+
 // inside reports whether the resolved path real is one of the resolved roots or below one. It resolves nothing.
 func inside(real string, resolvedRoots []string) bool {
 	for _, r := range resolvedRoots {
