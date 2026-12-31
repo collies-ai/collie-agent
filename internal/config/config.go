@@ -51,6 +51,9 @@ const (
 	qaFile          = "qa.json"
 	qaSitesFile     = "qa-sites.json"
 	ownChromeFile   = "qa-chrome.json"
+	storeFile       = "secret-store.json"
+	secretsFile     = "secrets.json"
+	secretsLockFile = "secrets.lock"
 	browserDir      = "browser"
 )
 
@@ -105,6 +108,12 @@ func (p Profile) QAPath() string { return filepath.Join(p.Dir, qaFile) }
 
 // QASitesPath is the 0600 file with the other sites each test account may be typed on.
 func (p Profile) QASitesPath() string { return filepath.Join(p.Dir, qaSitesFile) }
+
+// StorePath is the 0600 file that says where the passwords of named accounts are kept and which there are, with no password.
+func (p Profile) StorePath() string { return filepath.Join(p.Dir, storeFile) }
+
+// SecretsPath is the 0600 file with those passwords, on a machine that keeps them in a file.
+func (p Profile) SecretsPath() string { return filepath.Join(p.Dir, secretsFile) }
 
 // OwnChromePath is the 0600 file with the person's consent to QA sessions in their own Chrome.
 func (p Profile) OwnChromePath() string { return filepath.Join(p.Dir, ownChromeFile) }
@@ -503,6 +512,9 @@ func (p Profile) SaveState(s *State) error {
 	}
 	return writePrivate(p.StatePath(), s)
 }
+
+// WritePrivate writes v as JSON with 0600, atomically.
+func WritePrivate(path string, v any) error { return writePrivate(path, v) }
 
 func writePrivate(path string, v any) error {
 	b, err := json.MarshalIndent(v, "", "  ")

@@ -32,7 +32,9 @@ type statusReport struct {
 	Browser *statusBrowser `json:"browser"`
 	// QAAccounts says which projects and codebases have a test account, never the account.
 	QAAccounts []statusQAAccount `json:"qa_accounts"`
-	Service    *statusService    `json:"service"`
+	// QAStore is where the passwords of the named ones are.
+	QAStore *statusQAStore `json:"qa_store"`
+	Service *statusService `json:"service"`
 }
 
 type statusMachine struct {
@@ -76,6 +78,22 @@ type statusQAAccount struct {
 	Project string `json:"project"`
 	// Codebase is null for the whole project's account.
 	Codebase *string `json:"codebase"`
+	// Account is the name in poimo of a project's named account, Site the one its password is for and Hosts the ones it
+	// worked on, which tell two of one site apart. They are null for an account of this machine (qa set without --account).
+	Account *string  `json:"account"`
+	Site    *string  `json:"site"`
+	Hosts   []string `json:"hosts"`
+	// Readable is whether its password can be read now, and Reason why not.
+	Readable bool    `json:"readable"`
+	Reason   *string `json:"reason"`
+}
+
+// statusQAStore is where the passwords of named accounts are kept: Backend is null until one is chosen, and State ok,
+// locked, denied, unavailable, not_chosen or error, with a Message unless it is ok.
+type statusQAStore struct {
+	Backend *string `json:"backend"`
+	State   string  `json:"state"`
+	Message *string `json:"message"`
 }
 
 type statusService struct {
@@ -142,9 +160,27 @@ func (a *App) statusJSON(p config.Profile) int {
 	}
 	out.QAAccounts = []statusQAAccount{}
 	for _, acc := range accounts {
-		q := statusQAAccount{Project: acc.Project}
+		q := statusQAAccount{Project: acc.Project, Readable: true}
 		if acc.Codebase != "" {
 			q.Codebase = &acc.Codebase
+		}
+		out.QAAccounts = append(out.QAAccounts, q)
+	}
+	store, named := a.namedAccounts(p)
+	out.QAStore = &statusQAStore{State: stateCode(store.Err)}
+	if store.Backend != "" {
+		out.QAStore.Backend = &store.Backend
+	}
+	if store.Err != nil {
+		text := store.Err.Error()
+		out.QAStore.Message = &text
+	}
+	for _, n := range named {
+		where := string(n.Site)
+		q := statusQAAccount{Project: n.Project, Account: &n.Account, Site: &where, Hosts: append([]string{}, n.Hosts...), Readable: n.err == nil}
+		if n.err != nil {
+			reason := stateCode(n.err)
+			q.Reason = &reason
 		}
 		out.QAAccounts = append(out.QAAccounts, q)
 	}
