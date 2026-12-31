@@ -1,0 +1,45 @@
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#f6f7f5, #161917);
+  --panel: light-dark(#fff, #1f2421);
+  --text: light-dark(#1c2320, #e8ece9);
+  --dim: light-dark(#59635e, #a3aea8);
+  --line: light-dark(#cbd2ce, #414a45);
+  --accent: light-dark(#17614a, #7fd1b3);
+  --on-accent: light-dark(#fff, #10221b);
+  --bad: light-dark(#9d2b20, #f3a297);
+}
+.other {
+  --page: light-dark(#fbf3ea, #211a12);
+  --panel: light-dark(#fff, #2b2319);
+  --accent: light-dark(#8a4b0b, #edb26f);
+  --on-accent: light-dark(#fff, #2a1905);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text); font: 1rem/1.5 system-ui, sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; padding: .75rem 1.25rem; background: var(--panel); border-bottom: 1px solid var(--line); }
+header nav { display: flex; flex-wrap: wrap; gap: .25rem 1rem; }
+.name { font-weight: 650; color: var(--text); text-decoration: none; }
+main { max-width: 34rem; margin: 0 auto; padding: 1.5rem 1.25rem 3rem; }
+h1 { font-size: 1.6rem; line-height: 1.2; margin: 0 0 1rem; }
+h2 { font-size: 1.1rem; margin: 2rem 0 .25rem; }
+a { color: var(--accent); }
+form { margin: 1rem 0; }
+label { display: block; font-weight: 600; margin-top: 1rem; }
+input { font: inherit; width: 100%; padding: .55rem .7rem; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+button { font: inherit; font-weight: 600; margin-top: 1.25rem; padding: .55rem 1.1rem; color: var(--on-accent); background: var(--accent); border: 1px solid var(--accent); border-radius: 6px; cursor: pointer; }
+button.quiet { color: var(--accent); background: transparent; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.with-button { display: flex; gap: .5rem; }
+.with-button input { flex: 1; min-width: 0; }
+.with-button button { margin: 0; white-space: nowrap; }
+.rule { margin: .1rem 0 .4rem; color: var(--dim); }
+.choices { display: flex; flex-wrap: wrap; gap: .25rem 1rem; }
+.choices [aria-current] { color: var(--text); font-weight: 650; text-decoration: none; }
+.notice, .error { padding: .6rem .8rem; background: var(--panel); border: 1px solid currentColor; border-radius: 6px; }
+.notice { color: var(--accent); }
+.error { color: var(--bad); }
+output, #sent { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+iframe { display: block; width: 100%; height: 9rem; border: 1px solid var(--line); border-radius: 6px; }
+.frame { padding: .25rem 1rem; }
+strong { overflow-wrap: anywhere; }

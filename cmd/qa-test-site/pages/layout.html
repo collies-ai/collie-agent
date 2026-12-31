@@ -1,0 +1,44 @@
+{{define "head"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · QA test site</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/site.css">
+<script src="/site.js" defer></script>
+</head>{{end}}
+
+{{define "top"}}{{template "head" .}}
+<body>
+<header>
+<a class="name" href="/">QA test site</a>
+<nav aria-label="Pages">
+<a href="/sign-up">Sign up</a>
+<a href="/sign-in">Sign in</a>
+<a href="/reset">Reset password</a>
+<a href="/bad">Bad cases</a>
+</nav>
+</header>
+<main>
+<h1>{{.Title}}</h1>
+{{template "messages" .}}{{end}}
+
+{{define "messages"}}{{with .Notice}}<p class="notice" role="status">{{.}}</p>{{end}}
+{{with .Error}}<p class="error" role="alert">{{.}}</p>{{end}}{{end}}
+
+{{define "bottom"}}</main>
+</body>
+</html>{{end}}
+
+{{define "email"}}<label for="email">Email</label>
+<input id="email" name="email" type="email" autocomplete="username" value="{{.Email}}">{{end}}
+
+{{define "show"}}<button type="button" class="quiet" data-show="password" aria-pressed="false">Show password</button>{{end}}
+
+{{define "current-password"}}<label for="password">Password</label>
+<div class="with-button"><input id="password" name="password" type="password" autocomplete="current-password">{{template "show"}}</div>{{end}}
+
+{{define "new-password"}}<label for="password">{{if eq .Title "Sign up"}}Password{{else}}New password{{end}}</label>
+<p id="rule" class="rule">{{.Rule.Text}}</p>
+<div class="with-button"><input id="password" name="password" type="password" autocomplete="new-password" aria-describedby="rule">{{template "show"}}</div>{{end}}
