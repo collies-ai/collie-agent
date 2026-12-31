@@ -161,13 +161,22 @@ func (a *App) tellCloning(p config.Profile, flag *config.CloneRepos) error {
 		fmt.Fprintf(a.Stdout, "poimo-agent will not clone repositories on this machine: it is off. `poimo-agent clones on` turns it on.\n\n")
 		return nil
 	}
-	of := ""
-	if !setting.All {
-		of = " of " + strings.Join(setting.Owners, ", ")
-	}
 	fmt.Fprintf(a.Stdout, "Once paired, poimo-agent clones the repositories%s that you start in poimo, with this machine's GitHub login, into\n\n    %s\n\n"+
-		"It asks nothing else here. To pair without it, stop and run `poimo-agent pair --clone off`. To turn it off later: `poimo-agent clones off`.\n\n", of, p.ReposDir)
+		"It asks nothing else here. To pair without it, stop and run `poimo-agent pair --clone off`. To turn it off later: `poimo-agent clones off`.\n\n", ofOwners(setting), p.ReposDir)
 	return nil
+}
+
+// tellNoFolder ends a pairing that found no folder to work in, with cloning on: none is needed.
+func (a *App) tellNoFolder(setting *config.CloneRepos) {
+	fmt.Fprintf(a.Stdout, "No folder is needed: poimo-agent makes its own clones of the repositories%s once you say yes in poimo.\n", ofOwners(setting))
+}
+
+// ofOwners names the owners cloning is limited to, "" when it is on for all.
+func ofOwners(setting *config.CloneRepos) string {
+	if setting.All {
+		return ""
+	}
+	return " of " + strings.Join(setting.Owners, ", ")
 }
 
 // cloning is what clone_repos is after a pairing: the flag, what config.json has, or on. Pairing is the owner's yes, so

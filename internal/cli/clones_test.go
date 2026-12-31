@@ -158,6 +158,64 @@ func TestPairTurnsCloningOn(t *testing.T) {
 	}
 }
 
+// The end of pair asks for root folders only with cloning off: they are then how repositories are found.
+func TestPairAsksForRootFoldersOnlyWithoutCloning(t *testing.T) {
+	const clones, folders = "No folder is needed", "only repos under root folders will be found"
+	for name, tc := range map[string]struct {
+		before string // config.json, "" for none
+		clone  []string
+		says   string
+		not    string
+	}{
+		"on":                {"", nil, "makes its own clones of the repositories once you say yes in poimo", folders},
+		"on, kept":          {`{"clone_repos":true}`, nil, clones, folders},
+		"some owners":       {"", []string{"--clone", "acme,you"}, "makes its own clones of the repositories of acme, you once you say yes in poimo", folders},
+		"some owners, kept": {`{"clone_repos":["acme"]}`, nil, clones, folders},
+		"off":               {"", []string{"--clone", "off"}, folders, clones},
+		"off, kept":         {`{"clone_repos":false}`, nil, folders, clones},
+		"not understood":    {`{"clone_repos":"maybe"}`, nil, folders, clones},
+	} {
+		for how, d := range map[string]struct {
+			args  []string
+			stdin string
+		}{
+			"--discover none": {args: []string{"--discover", "none"}},
+			"answered no":     {stdin: "n\n"},
+			"no answer":       {},
+		} {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				h := newHarness(t, "linux")
+				h.app.IsTerminal = func() bool { return true }
+				h.app.Stdin = strings.NewReader(d.stdin)
+				p, err := config.Resolve("")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.before != "" {
+					if err := p.EnsureDir(); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(p.SettingsPath(), []byte(tc.before), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				args := append([]string{"pair", "--server", collieServer(t, nil).URL}, tc.clone...)
+				if code := h.run(append(args, d.args...)...); code != exitOK {
+					t.Fatalf("pair = %d: %s", code, h.err)
+				}
+				_, end, _ := strings.Cut(h.out.String(), "Paired as machine")
+				lower := strings.ToLower(end)
+				if !strings.Contains(lower, strings.ToLower(tc.says)) || strings.Contains(lower, strings.ToLower(tc.not)) {
+					t.Errorf("want %q and not %q at the end:\n%s", tc.says, tc.not, end)
+				}
+				if tc.says != folders && (strings.Contains(lower, "root folder") || strings.Contains(lower, "roots add")) {
+					t.Errorf("points to root folders with cloning on:\n%s", end)
+				}
+			})
+		}
+	}
+}
+
 // A pairing that is not approved leaves config.json alone.
 func TestAnUnfinishedPairingTurnsNothingOn(t *testing.T) {
 	h := newHarness(t, "linux")
