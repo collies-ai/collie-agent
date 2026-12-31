@@ -1367,7 +1367,7 @@ up, or resets the password by email, with one that poimo-agent makes and the ses
 1. The session opens the app's form and calls `create_password` with the account, the password field and the app's rules,
    such as 16 letters and digits with exactly one slash. poimo-agent draws the password, saves it here, for the site of
    the page that field is in, and answers only the name to type, `OWNER_PASSWORD`. It refuses rules that would let the
-   session guess it (fewer than 2^40 passwords).
+   session guess it (fewer than 2^40 passwords, counted exactly) and rules too complex to count.
 2. The session types that name, and poimo-agent types the password in its place.
 3. Once it signed in, or the app said that the password is wrong, it says so with `password_result`. One that works is kept as the
    account's password there, and the ones before it are dropped. Until then all are kept, since the app may have taken any
