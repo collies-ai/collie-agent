@@ -47,7 +47,8 @@ const pageOrigin = `((url) => (/^https?:\/\/[^\/?#]+/i.exec(url) || [''])[0])`
 
 // fillField types a value in one element. First it checks the element and its frame, with the value still here. Then the
 // value goes to that same element, never to what has the focus: an element belongs to one document, so after a redirect
-// there is none to send it to. One function in the page checks again, focuses, checks again and sets it.
+// there is none to send it to. One function in the page checks again, focuses, checks again and sets it. A page that moves
+// the focus away gets nothing, not even in the right field: Enter would go where the focus is.
 const fillField = `async (page) => {
   const until = Date.now() + 10000, say = (why) => ({nonce: {nonce}, why});
   let sent = false;
@@ -69,13 +70,23 @@ const fillField = `async (page) => {
       el.focus();
       why = check(el, a);
       if (why) return why;
+      const focused = () => {
+        if (!el.ownerDocument.hasFocus()) return false;
+        for (let at = el; at; ) {
+          const root = at.getRootNode();
+          if (root.activeElement !== at) return false;
+          at = root.host;
+        }
+        return true;
+      };
+      if (!focused()) return 'focus';
       const w = el.ownerDocument.defaultView;
       const proto = el instanceof w.HTMLInputElement ? w.HTMLInputElement.prototype : w.HTMLTextAreaElement.prototype;
       Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, a.value);
       const kept = el.value === a.value;
       el.dispatchEvent(new w.InputEvent('input', {bubbles: true, composed: true, inputType: 'insertText'}));
       el.dispatchEvent(new w.Event('change', {bubbles: true}));
-      return kept ? 'typed' : 'changed';
+      return !kept ? 'changed' : focused() ? 'typed' : 'left';
     }, {password: {password}, length: {length}, value: {value}}));
   } catch (e) {
     return say(sent ? 'unknown' : 'gone');
@@ -191,6 +202,10 @@ func (b *qaBrowser) fill(ctx context.Context, target string, v QAValue) (why str
 	switch filled.Why {
 	case "typed":
 		return ""
+	case "focus":
+		return nothing + "the page moved the focus away from this field."
+	case "left":
+		return "Typed " + v.Name + " in the field, and the page then moved the focus: Enter was not pressed, nor any later field filled. Look at the page and go on from there."
 	case "changed":
 		return "The page changed what was typed for " + v.Name + ": look at the field before you go on."
 	case "target":

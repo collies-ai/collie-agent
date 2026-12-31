@@ -90,6 +90,37 @@ func TestAKnownValueIsHiddenInEveryForm(t *testing.T) {
 	}
 }
 
+// Forms a value is written in that depend on what it has.
+func TestHiderFormsOfSomeValues(t *testing.T) {
+	for _, c := range []struct{ value, text string }{
+		{"café123", "caf&eacute;123"}, {"café123", "caf&amp;eacute;123"}, {"café123", "Y2Fm6TEyMw=="}, {"café123", "Y2Fm6TEyMw"}, {"café123", "dXNlcjpjYWbpMTIz"},
+		{"pw", "cHc"}, {"pw", "cHc="}, {"pw", "cHc%3D"}, {"pw", `"cHc"`}, {"x", "eA"}, {"x", "eA=="},
+		{"a\bb\fc\vd", `a\bb\fc\vd`}, {"a\bb\fc", `{"p":"a\\bb\\fc"}`}, {"a\bb\fc", `a\u0008b\u000cc`},
+		{"p€$1!", "p&euro;&dollar;1&excl;"}, {"a|b", "a&vert;b"}, {"a|b", "a&verbar;b"}, {"[x]", "&lsqb;x&rbrack;"},
+	} {
+		h, err := NewHider(Hidden{c.value, "QA_PASSWORD"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := h.String("it is " + c.text + " there"); !h.Found(c.text) || !strings.Contains(got, "QA_PASSWORD") {
+			t.Errorf("%q in %q: %q", c.value, c.text, got)
+		}
+		r := NewRedactor()
+		r.AddExact(c.value)
+		event, _ := json.Marshal(r.Prepare(NewEvent(ToolResult, time.Now(), map[string]any{"output": "it is " + c.text + " there"})))
+		if !strings.Contains(string(event), Redacted) {
+			t.Errorf("%q in %q was shipped: %s", c.value, c.text, event)
+		}
+	}
+	// Two letters are not found inside words, nor inside other base64.
+	h, _ := NewHider(Hidden{"pw", "X"})
+	for _, text := range []string{"cHcA", "acHc", "cHd", "cHxyz"} {
+		if h.Found(text) {
+			t.Errorf("found in %q", text)
+		}
+	}
+}
+
 func TestHiderNamesEachValue(t *testing.T) {
 	h, err := NewHider(Hidden{"ana", "QA_USERNAME"}, Hidden{"ana-1'x", "QA_PASSWORD"})
 	if err != nil {

@@ -28,8 +28,8 @@ type QABrowserServer struct {
 	Node, Server, Executable string
 	// Dir is the session's folder, which the agent reads.
 	Dir string
-	// Files is a folder of its own, next to Dir and not in it, for all Playwright writes: pages, logs and downloads can
-	// have the password. It is removed at the end.
+	// Files is where Serve makes a new folder, with a name that starts like this, for all Playwright writes: pages, logs and
+	// downloads can have the password. It is next to Dir and not in it, and it is removed at the end.
 	Files string
 	// Values is what the session may type. Nil: this machine has no test account for it.
 	Values QAValues
@@ -50,10 +50,15 @@ const qaScreenshotTool = "browser_take_screenshot"
 
 var imageName = regexp.MustCompile(`(?i)^[a-z0-9_][a-z0-9_. -]*\.(?:png|jpe?g|webp)$`)
 
-const (
+var (
 	// browserCallLimit bounds a call of the agent's: Playwright's own limits are shorter, but a page can keep it from
 	// answering at all.
 	browserCallLimit = 3 * time.Minute
+	// lateCallLimit is how long a call waits for the end of one before it that went over its limit.
+	lateCallLimit = 30 * time.Second
+)
+
+const (
 	// maxTextFile is the largest file Playwright wrote that the session gets.
 	maxTextFile = 20 << 20
 )
@@ -67,6 +72,8 @@ type qaBrowser struct {
 	last    int64
 	waiting map[int64]chan browserAnswer
 	gone    chan struct{} // closed when Playwright says no more
+
+	late chan browserAnswer // a call that went over its limit and may still run
 
 	hider             atomic.Pointer[transcript.Hider] // every value, for what the agent reads
 	passwords, packed *transcript.Hider                // the passwords, and without their spaces, for screenshots
@@ -121,10 +128,13 @@ func (q QABrowserServer) Serve(ctx context.Context, in io.Reader, out, errw io.W
 	if _, err := b.values(ctx); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(q.Files, 0o700); err != nil {
+	// Always a new one, which only this run has: what is removed at the end is only what it made.
+	files, err := os.MkdirTemp(filepath.Dir(q.Files), filepath.Base(q.Files)+"-")
+	if err != nil {
 		return errors.New("the folder for the browser's files could not be made")
 	}
-	defer os.RemoveAll(q.Files)
+	defer os.RemoveAll(files)
+	q.Files, b.q.Files = files, files
 	cmd := exec.CommandContext(ctx, q.Node, q.Server, "--headless", "--isolated", "--ignore-roots", "--no-webmcp",
 		"--executable-path", q.Executable, "--output-dir", q.Files)
 	// The session's folder: its processes are found by it, and the files a page is given (browser_file_upload) are there.
@@ -259,15 +269,27 @@ func (b *qaBrowser) answered(line []byte) error {
 	return nil
 }
 
-// ask sends Playwright a request and waits for its answer.
+// ask sends Playwright a request and waits for its answer. One that takes too long still runs there: until it ends no other
+// is sent, or a password typed late could meet the page or the screenshot of the next call.
 func (b *qaBrowser) ask(ctx context.Context, method string, params any) (browserAnswer, error) {
+	if b.late != nil {
+		select {
+		case <-b.late:
+			b.late = nil
+		case <-b.gone:
+			return browserAnswer{}, errors.New("the browser ended")
+		case <-ctx.Done():
+			return browserAnswer{}, errors.New("the browser is still busy with a call before this one, so this one was not run")
+		case <-time.After(lateCallLimit):
+			return browserAnswer{}, errors.New("the browser is still busy with a call before this one, so this one was not run. Try again later; if it stays so, call pass_task")
+		}
+	}
 	answer := make(chan browserAnswer, 1)
 	b.mu.Lock()
 	b.last++
 	id := b.last
 	b.waiting[id] = answer
 	b.mu.Unlock()
-	defer func() { b.mu.Lock(); delete(b.waiting, id); b.mu.Unlock() }()
 	if err := b.send(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
 		return browserAnswer{}, errors.New("the browser ended")
 	}
@@ -277,6 +299,7 @@ func (b *qaBrowser) ask(ctx context.Context, method string, params any) (browser
 	case <-b.gone:
 		return browserAnswer{}, errors.New("the browser ended")
 	case <-ctx.Done():
+		b.late = answer
 		return browserAnswer{}, errors.New("the browser did not answer in time")
 	}
 }

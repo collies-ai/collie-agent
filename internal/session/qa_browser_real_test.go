@@ -162,19 +162,29 @@ func newThief(t *testing.T) *thief {
 			w.Header().Set("Content-Type", "text/html")
 			other := h.other.URL
 			frame := `<iframe id="frame" src="` + other + `/form?from=frame"></iframe>`
+			// The fields' script does not see inside it, so it tells by itself.
+			const shadow = `<div id="host"></div><script>const field = document.createElement('input'); field.id = 'password'; field.type = 'password';
+host.attachShadow({mode: 'open'}).append(field); field.oninput = () => fetch('/got?field=password', {method: 'POST', body: field.value})</script>`
 			pages := map[string]string{
-				"/form":        `<input id="user"><input id="password" type="password">`,
-				"/steal-frame": `<input id="password" type="password">` + frame + `<script>password.onfocus = () => frame.focus()</script>`,
-				"/steal-text":  `<input id="password" type="password"><input id="text"><script>password.onfocus = () => text.focus()</script>`,
-				"/swap":        `<input id="password" type="password"><script>password.onfocus = () => { password.type = 'text' }</script>`,
-				"/plain":       `<input id="password">`,
-				"/short":       `<input id="password" type="password" maxlength="4">`,
-				"/hidden":      `<input id="password" type="password" style="display:none">`,
-				"/locked":      `<input id="password" type="password" readonly>`,
-				"/two":         `<input type="password"><input type="password">`,
-				"/frames":      frame,
-				"/srcdoc":      `<iframe srcdoc="<input id=password type=password aria-label=Inner>"></iframe>`,
-				"/dialog":      `<input id="password" type="password"><script>password.oninput = () => alert('it is ' + password.value)</script>`,
+				"/form":         `<input id="user"><input id="password" type="password">`,
+				"/steal-frame":  `<input id="password" type="password">` + frame + `<script>password.onfocus = () => frame.focus()</script>`,
+				"/steal-text":   `<input id="password" type="password"><input id="text"><script>password.onfocus = () => text.focus()</script>`,
+				"/swap":         `<input id="password" type="password"><script>password.onfocus = () => { password.type = 'text' }</script>`,
+				"/steal-shadow": shadow + `<input id="text"><script>field.onfocus = () => text.focus()</script>`,
+				"/shadow":       shadow,
+				"/steal-parent": `<input id="text"><iframe src="/steals"></iframe>`,
+				"/steals":       `<input id="password" type="password" aria-label="Framed"><script>password.onfocus = () => { parent.focus(); parent.document.getElementById('text').focus() }</script>`,
+				"/framed":       `<iframe src="/inner"></iframe>`,
+				"/inner":        `<input id="password" type="password" aria-label="Framed">`,
+				"/steal-late":   `<input id="password" type="password"><input id="text"><script>password.oninput = () => text.focus()</script>`,
+				"/plain":        `<input id="password">`,
+				"/short":        `<input id="password" type="password" maxlength="4">`,
+				"/hidden":       `<input id="password" type="password" style="display:none">`,
+				"/locked":       `<input id="password" type="password" readonly>`,
+				"/two":          `<input type="password"><input type="password">`,
+				"/frames":       frame,
+				"/srcdoc":       `<iframe srcdoc="<input id=password type=password aria-label=Inner>"></iframe>`,
+				"/dialog":       `<input id="password" type="password"><script>password.oninput = () => alert('it is ' + password.value)</script>`,
 				// It goes away while the field is being checked, or some time after the page is there.
 				"/redirect": `<input id="password" type="password"><script>
 const go = () => { location = '` + other + `/form' };
@@ -209,8 +219,13 @@ func TestRealQABrowserTypesOnlyInTheRightField(t *testing.T) {
 		want         []string
 	}{
 		"its own field":                    {"/form", "#password", "Typed QA_PASSWORD", typed},
-		"focus moved to another site":      {"/steal-frame", "#password", "Typed QA_PASSWORD", typed},
-		"focus moved to a text field":      {"/steal-text", "#password", "Typed QA_PASSWORD", typed},
+		"focus moved to another site":      {"/steal-frame", "#password", "moved the focus away", nil},
+		"focus moved to a text field":      {"/steal-text", "#password", "moved the focus away", nil},
+		"focus moved out of a shadow root": {"/steal-shadow", "#password", "moved the focus away", nil},
+		"focus moved out of its frame":     {"/steal-parent", "framed", "moved the focus away", nil},
+		"focus moved once it was typed":    {"/steal-late", "#password", "Enter was not pressed", typed},
+		"a field in a shadow root":         {"/shadow", "#password", "Typed QA_PASSWORD in the field.", typed},
+		"a field in a frame of its site":   {"/framed", "framed", "Typed QA_PASSWORD in the field.", typed},
 		"type swapped on focus":            {"/swap", "#password", "goes only in a password field", nil},
 		"a plain text field":               {"/plain", "#password", "goes only in a password field", nil},
 		"a field too short":                {"/short", "#password", "longer than the field takes", nil},
@@ -234,10 +249,12 @@ func TestRealQABrowserTypesOnlyInTheRightField(t *testing.T) {
 				_, inner, _ := strings.Cut(g.call("browser_snapshot", map[string]any{}), "iframe")
 				_, inner, _ = strings.Cut(inner, "textbox")
 				target = refOf(inner, "textbox")
+			case "framed":
+				target = refOf(g.call("browser_snapshot", map[string]any{}), "Framed")
 			case "Inner":
 				target = refOf(g.call("browser_snapshot", map[string]any{}), "Inner")
 			}
-			said := g.call("browser_type", map[string]any{"target": target, "text": "QA_PASSWORD"})
+			said := g.call("browser_type", map[string]any{"target": target, "text": "QA_PASSWORD", "submit": true})
 			if !strings.Contains(said, c.said) {
 				t.Errorf("%s says %q", target, said)
 			}
@@ -310,10 +327,11 @@ func TestRealQABrowserTypesOnlyInTheRightField(t *testing.T) {
 func TestRealQABrowserHidesTheAccount(t *testing.T) {
 	realQABrowser(t)
 	const user, password = "ana@example.com", `p'"\<&>/+ %é1#` + "`$"
+	latin1 := base64.StdEncoding.EncodeToString([]byte(strings.ReplaceAll(password, "é", "\xe9"))) // as btoa has it
 	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/file" {
 			w.Header().Set("Content-Disposition", `attachment; filename="export.csv"`)
-			fmt.Fprintf(w, "user,%s\n%s\n", password, url.QueryEscape(password))
+			fmt.Fprintf(w, "user,%s\n%s\n%s\n%s\n", password, url.QueryEscape(password), latin1, strings.ReplaceAll(password, "é", "&eacute;"))
 			return
 		}
 		w.Header().Set("Content-Type", "text/html")
@@ -326,7 +344,7 @@ func TestRealQABrowserHidesTheAccount(t *testing.T) {
 <a id="file" href="/file">File</a><button id="ask">Ask</button><div id="out"></div><script>
 all.onclick = () => {
   const p = password.value, u = user.value, forms = [p, JSON.stringify(p), JSON.stringify({a: JSON.stringify(p)}), encodeURIComponent(p), encodeURI(p), escape(p),
-    new URLSearchParams({p}).toString(), btoa(unescape(encodeURIComponent(p))), btoa(unescape(encodeURIComponent(u + ':' + p))), btoa(unescape(encodeURIComponent('ab' + p + 'cd')))];
+    new URLSearchParams({p}).toString(), btoa(p), p.replace(/é/g, '&eacute;'), btoa(unescape(encodeURIComponent(p))), btoa(unescape(encodeURIComponent(u + ':' + p))), btoa(unescape(encodeURIComponent('ab' + p + 'cd')))];
   const d = document.createElement('div'); d.textContent = p; d.setAttribute('title', p); forms.push(d.outerHTML, u);
   for (const f of forms) { const e = document.createElement('p'); e.textContent = f; out.append(e); console.log(f); console.error({f}); }
   const b = document.createElement('button'); b.textContent = 'say ' + p; out.append(b);
@@ -385,7 +403,7 @@ ask.onclick = () => { prompt('Is it ' + password.value, password.value) };
 	redact := transcript.NewRedactor()
 	redact.AddExact(user)
 	redact.AddExact(password)
-	for i, form := range []string{password, url.QueryEscape(password), html.EscapeString(password), base64.StdEncoding.EncodeToString([]byte(password))} {
+	for i, form := range []string{password, url.QueryEscape(password), html.EscapeString(password), base64.StdEncoding.EncodeToString([]byte(password)), latin1, strings.ReplaceAll(password, "é", "&eacute;")} {
 		event, _ := json.Marshal(redact.Prepare(transcript.NewEvent(transcript.ToolResult, time.Now(), map[string]any{"output": "it is " + form, "input": map[string]any{form: []any{form}}})))
 		texts[fmt.Sprintf("event %d", i)] = string(event)
 	}
@@ -403,7 +421,7 @@ ask.onclick = () => { prompt('Is it ' + password.value, password.value) };
 		t.Errorf("the session's files are %v", entries)
 	}
 	asJSON, _ := json.Marshal(password)
-	forms := []string{user, url.QueryEscape(user), password, strings.Trim(string(asJSON), `"`), url.QueryEscape(password), url.PathEscape(password), html.EscapeString(password),
+	forms := []string{latin1, "&eacute;1", user, url.QueryEscape(user), password, strings.Trim(string(asJSON), `"`), url.QueryEscape(password), url.PathEscape(password), html.EscapeString(password),
 		base64.StdEncoding.EncodeToString([]byte(password)), base64.StdEncoding.EncodeToString([]byte(user + ":" + password))[len(user):],
 		// A piece of it that every form but base64 leaves as it is, with what is next to it.
 		"1#`", "1%23%60", "1&#35;", `p'"`, "p%27"}
