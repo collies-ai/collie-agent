@@ -94,11 +94,11 @@ func (r *Runner) loadClones(st *config.State) {
 
 // ownClone is the folder of poimo-agent's own clone for a codebase's managed uses, or why there is none now. repo is the
 // name poimo gave with the use, "" to go by its list of codebases alone.
-func (r *Runner) ownClone(codebaseID int64, repo string) (folder, refused string) {
+func (r *Runner) ownClone(gate *clones.Gate, codebaseID int64, repo string) (folder, refused string) {
 	if r.Clones == nil {
 		return "", "this poimo-agent has no place for clones of its own"
 	}
-	allowed, reason := r.access.gate.Allow(codebaseID)
+	allowed, reason := gate.Allow(codebaseID)
 	switch {
 	case reason == clones.ReasonOff:
 		return "", "cloning repositories is off on this machine (poimo-agent clones on)"
@@ -114,14 +114,16 @@ func (r *Runner) ownClone(codebaseID int64, repo string) (folder, refused string
 }
 
 // checkManaged says why a managed use gets no new session now, "" when it does. It reads the owner's setting again: a
-// change counts from the next session, not from the next heartbeat.
+// change counts from the next session, not from the next heartbeat. The gate in use stays as it is: reloadSettings changes
+// it, together with what else depends on the setting.
 func (r *Runner) checkManaged(b bindings.Binding) string {
+	gate := &r.access.gate
 	if r.ReloadSettings != nil {
 		if s, err := r.ReloadSettings(); err == nil {
-			r.access.gate.SetSetting(s.CloneRepos)
+			gate = gate.With(s.CloneRepos)
 		}
 	}
-	folder, refused := r.ownClone(b.CodebaseID, "")
+	folder, refused := r.ownClone(gate, b.CodebaseID, "")
 	if refused == "" && folder != b.Folder {
 		return "poimo-agent's clone of the repository changed"
 	}
@@ -142,7 +144,7 @@ func (r *Runner) resolveManaged(server []machine.Binding) (managed func(machine.
 			continue
 		}
 		wanted[b.CodebaseID] = wantedClone{b.RepoFullName, b.CloneAttempt}
-		folder, refused := r.ownClone(b.CodebaseID, b.RepoFullName)
+		folder, refused := r.ownClone(&r.access.gate, b.CodebaseID, b.RepoFullName)
 		found[b.CodebaseID] = own{folder, refused}
 		if refused == "" {
 			got[b.CodebaseID] = strings.ToLower(b.RepoFullName)

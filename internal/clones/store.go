@@ -42,6 +42,21 @@ func Marked(dir string) (fullName string, ok bool) {
 	return m.Repo, true
 }
 
+// Inside says whether dir, with its symlinks resolved, is a clone poimo-agent made for itself or is below one, whichever
+// profile or config directory made it. The marker counts even when it cannot be read.
+func Inside(dir string) bool {
+	for {
+		if _, err := os.Lstat(filepath.Join(dir, ".git", markerFile)); err == nil {
+			return true
+		}
+		up := filepath.Dir(dir)
+		if up == dir {
+			return false
+		}
+		dir = up
+	}
+}
+
 // GitEnv is the environment for a git command poimo-agent runs in dir: a session's identity (Env) in one of its own
 // clones, and base with no prompts anywhere else, as always.
 func GitEnv(base []string, dir string) []string {

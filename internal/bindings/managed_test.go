@@ -99,6 +99,37 @@ func TestARootOverTheClonesDoesNotOpenThem(t *testing.T) {
 	}
 }
 
+// Neither does one over the clones of another profile, which this one knows nothing about.
+func TestARootOverAnotherProfilesClonesDoesNotOpenThem(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	theirs := filepath.Join(root, "repos-work", "acme", "api")
+	tree, below, mine := filepath.Join(theirs, ".claude", "worktrees", "s1"), filepath.Join(theirs, "src"), filepath.Join(root, "api")
+	for _, dir := range []string{filepath.Join(theirs, ".git"), tree, below, filepath.Join(mine, ".git"), filepath.Join(root, "repos")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(theirs, ".git", "poimo-agent-clone.json"), []byte(`{"repo":"acme/api"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(theirs, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, store := range []string{"", filepath.Join(root, "repos")} {
+		allowed := Allowed{Roots: []string{root}, Exact: []string{theirs}, Store: store}
+		for folder, want := range map[string]bool{theirs: false, tree: false, below: false, link: false, mine: true} {
+			got := Resolve([]machine.Binding{{RunnerID: 1, Folder: folder}}, nil, allowed)[0]
+			if got.Usable() != want || (!want && !strings.Contains(got.Refused, "own clones")) {
+				t.Errorf("%s at the sync: %q, want usable %v", folder, got.Refused, want)
+			}
+			if _, err := WithinPinned(folder, PinRoots(allowed).For(Binding{})); (err == nil) != want {
+				t.Errorf("%s at the offer: %v, want usable %v", folder, err, want)
+			}
+		}
+	}
+}
+
 func exists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil

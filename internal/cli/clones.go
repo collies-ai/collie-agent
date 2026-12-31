@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -47,6 +50,9 @@ func (a *App) clones(p config.Profile, args []string) int {
 	}
 	s.CloneRepos = &setting
 	if err := p.SaveSettings(s); err != nil {
+		return a.fail(err)
+	}
+	if err := forgetPairCloning(p); err != nil {
 		return a.fail(err)
 	}
 	fmt.Fprintf(a.Stdout, "Repository access: %s\n", &setting)
@@ -172,6 +178,31 @@ func cloning(s *config.Settings, flag *config.CloneRepos) *config.CloneRepos {
 		return s.CloneRepos
 	}
 	return &config.CloneRepos{All: true}
+}
+
+// forgetPairCloning drops what an interrupted `pair --clone` said: the person has just said something newer. The request
+// of a `pair` that is running is left alone: that one saves its answer when it ends.
+func forgetPairCloning(p config.Profile) error {
+	r, err := p.LoadPendingPairing()
+	if err != nil || r == nil || r.CloneRepos == nil {
+		return nil // one that cannot be read is of no use to `pair` either
+	}
+	f, err := os.OpenFile(p.PairLockPath(), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close() // releases the lock
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil
+		}
+		return err
+	}
+	if r, err = p.LoadPendingPairing(); err != nil || r == nil {
+		return nil
+	}
+	r.CloneRepos = nil
+	return p.SavePendingPairing(r)
 }
 
 // saveCloning writes clone_repos after a pairing, only when the flag set it or config.json has none.

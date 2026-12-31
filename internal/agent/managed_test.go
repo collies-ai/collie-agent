@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/collies-ai/collie-agent/internal/bindings"
 	"github.com/collies-ai/collie-agent/internal/clones"
 	"github.com/collies-ai/collie-agent/internal/clones/githubtest"
 	"github.com/collies-ai/collie-agent/internal/config"
@@ -367,6 +369,52 @@ func TestTurningItOffStopsNewSessionsAtOnce(t *testing.T) {
 	waitFor(t, "work again", func() bool { return a.offer(time.Now().UnixNano(), 11).Accepted })
 	if n := a.cloned(); n != 1 {
 		t.Errorf("cloned %d times", n)
+	}
+}
+
+// Off for one offer and on again before the next heartbeat: that offer is refused, and nothing is left off.
+func TestTurningItOffAndOnBetweenHeartbeats(t *testing.T) {
+	store := filepath.Join(t.TempDir(), "repos")
+	folder := filepath.Join(store, "acme", "api")
+	if err := os.MkdirAll(filepath.Join(folder, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, ".git", "poimo-agent-clone.json"), []byte(`{"repo":"acme/api"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	on, off := &config.CloneRepos{All: true}, &config.CloneRepos{}
+	file := on
+	r := &Runner{Log: log.New(io.Discard, "", 0), Settings: &config.Settings{CloneRepos: on}, Clones: &clones.Store{Dir: store},
+		ReloadSettings: func() (*config.Settings, error) { return &config.Settings{CloneRepos: file}, nil }}
+	if err := r.Clones.Load(); err != nil {
+		t.Fatal(err)
+	}
+	r.setCloneRepos(on)
+	r.setCodebases([]machine.Codebase{{CodebaseID: 1, RepoFullName: "acme/api"}})
+	use := bindings.Binding{Binding: machine.Binding{CodebaseID: 1, Folder: r.Clones.Find("acme/api")}, Managed: true}
+	if why := r.checkManaged(use); why != "" {
+		t.Fatalf("on: %s", why)
+	}
+	file = off
+	if why := r.checkManaged(use); !strings.Contains(why, "off") {
+		t.Errorf("off: %q", why)
+	}
+	file = on
+	r.reloadSettings()
+	if folder, why := r.ownClone(&r.access.gate, 1, "acme/api"); folder != use.Folder {
+		t.Errorf("on again: %q, %s", folder, why)
+	}
+	// The other way: a yes counts for the offer, and for the rest once the heartbeat reads it.
+	file = off
+	r.reloadSettings()
+	file = on
+	if why := r.checkManaged(use); why != "" {
+		t.Errorf("on for one offer: %s", why)
+	}
+	file = off
+	r.reloadSettings()
+	if folder, _ := r.ownClone(&r.access.gate, 1, "acme/api"); folder != "" {
+		t.Errorf("off again: %q", folder)
 	}
 }
 

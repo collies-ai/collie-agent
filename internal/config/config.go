@@ -287,6 +287,9 @@ type PendingPairing struct {
 	// the server counts the polls of all of them together.
 	IntervalSeconds int       `json:"interval_seconds"`
 	NextPollAt      time.Time `json:"next_poll_at"`
+	// CloneRepos is what `pair --clone` said, nil without it: the person was told that before the link, so a `pair` that
+	// goes on with the request saves it too.
+	CloneRepos *CloneRepos `json:"clone_repos,omitempty"`
 }
 
 // LoadPendingPairing reads the saved pairing request; nil when there is none.

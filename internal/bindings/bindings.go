@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/collies-ai/collie-agent/internal/clones"
 	"github.com/collies-ai/collie-agent/internal/config"
 	"github.com/collies-ai/collie-agent/internal/machine"
 )
@@ -77,7 +78,7 @@ func (b Binding) Usable() bool { return b.Refused == "" }
 //
 // Own are the folders of poimo-agent's own clones, exactly. Only a managed use may be in one, and it gets it from Managed:
 // the folder, or why there is none. Store is where those clones are: a folder collie or a pin names is never in one, not
-// even when a root folder contains them.
+// even when a root folder contains them, nor in the clones of another profile.
 type Allowed struct {
 	Roots   []string
 	Exact   []string
@@ -265,7 +266,7 @@ func Within(folder string, allowed Allowed) (string, error) {
 	if !inside(real, resolveAll(allowed.Roots)) && !slices.Contains(canonical(allowed.Exact), real) {
 		return "", outside(folder, len(allowed.Exact) > 0)
 	}
-	if inOneOf(real, append(slices.Clone(allowed.Own), allowed.Store)) {
+	if inClones(real, allowed.Store) {
 		return "", errInClone(folder)
 	}
 	return real, nil
@@ -275,27 +276,28 @@ func errInClone(folder string) error {
 	return fmt.Errorf("folder %q is in poimo-agent's own clones, which only a use that leaves it the folder works in", folder)
 }
 
-// inOneOf reports whether real is one of the folders or below one. It compares the folders themselves and not their
-// names: on a disk that ignores case, one folder has many. "" is no folder.
-func inOneOf(real string, folders []string) bool {
-	var infos []os.FileInfo
-	for _, f := range folders {
-		if f == "" {
-			continue
-		}
-		if info, err := os.Stat(f); err == nil {
-			infos = append(infos, info)
-		}
+// inClones reports whether real is in the store, where a clone may be unfinished, or in any clone poimo-agent made, of
+// this profile or another. It compares the store's folder itself and not its name: on a disk that ignores case, one
+// folder has many. store is "" when there is none.
+func inClones(real, store string) bool {
+	if clones.Inside(real) {
+		return true
 	}
-	for dir := real; len(infos) > 0; dir = filepath.Dir(dir) {
-		if info, err := os.Stat(dir); err == nil && slices.ContainsFunc(infos, func(f os.FileInfo) bool { return os.SameFile(f, info) }) {
+	if store == "" {
+		return false
+	}
+	own, err := os.Stat(store)
+	if err != nil {
+		return false
+	}
+	for dir := real; ; dir = filepath.Dir(dir) {
+		if info, err := os.Stat(dir); err == nil && os.SameFile(own, info) {
 			return true
 		}
 		if dir == filepath.Dir(dir) {
-			break
+			return false
 		}
 	}
-	return false
 }
 
 // canonical keeps the exact folders that still resolve to themselves. Discovery hands over symlink-free paths, so one
@@ -489,9 +491,7 @@ type Pinned struct {
 	Roots []Root
 	Exact []Root
 	Own   []Root
-	// Store is Allowed.Store, and denied the folders no folder may be in, whatever the others say (see For).
-	Store  string
-	denied []string
+	Store string // Allowed.Store
 }
 
 // For is the folders b may be in: a managed use only in poimo-agent's own clones, any other never in one.
@@ -499,11 +499,7 @@ func (p Pinned) For(b Binding) Pinned {
 	if b.Managed {
 		return Pinned{Own: p.Own}
 	}
-	denied := []string{p.Store}
-	for _, r := range p.Own {
-		denied = append(denied, r.Resolved)
-	}
-	return Pinned{Roots: p.Roots, Exact: p.Exact, denied: denied}
+	return Pinned{Roots: p.Roots, Exact: p.Exact, Store: p.Store}
 }
 
 // PinRoots resolves the allowed folders now. Roots that do not resolve are left out, and so are exact folders that no
@@ -548,8 +544,10 @@ func stillPinned(roots []Root) (still []string, redirected bool) {
 // somewhere else was redirected and no longer counts, so a swap of the folder itself cannot move the boundary.
 func WithinPinned(folder string, pinned Pinned) (string, error) {
 	roots, rootsMoved := stillPinned(pinned.Roots)
-	exact, exactMoved := stillPinned(slices.Concat(pinned.Exact, pinned.Own))
-	if len(roots) == 0 && len(exact) == 0 {
+	exact, exactMoved := stillPinned(pinned.Exact)
+	own, ownMoved := stillPinned(pinned.Own)
+	exactMoved = exactMoved || ownMoved
+	if len(roots) == 0 && len(exact) == 0 && len(own) == 0 {
 		if exactMoved {
 			return "", errors.New("the root folders or the discovered repos changed since the bindings were synced")
 		}
@@ -564,10 +562,13 @@ func WithinPinned(folder string, pinned Pinned) (string, error) {
 	}
 	// Compare against the targets pinned at sync, never against the folders resolved again: a redirect after the
 	// check above cannot move the boundary.
+	if slices.Contains(own, real) {
+		return real, nil
+	}
 	if !inside(real, roots) && !slices.Contains(exact, real) {
 		return "", outside(folder, len(pinned.Exact) > 0)
 	}
-	if inOneOf(real, pinned.denied) {
+	if inClones(real, pinned.Store) {
 		return "", errInClone(folder)
 	}
 	return real, nil

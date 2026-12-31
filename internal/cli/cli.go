@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -313,6 +314,8 @@ func (a *App) pair(p config.Profile, args []string) int {
 	}
 
 	// Told before the link is shown: approving it is a yes to this too. A config.json that cannot be read stops here.
+	flag := clone
+	clone = pairCloning(p, srv, flag)
 	if err := a.tellCloning(p, clone); err != nil {
 		return a.fail(err)
 	}
@@ -332,15 +335,24 @@ func (a *App) pair(p config.Profile, args []string) int {
 		return a.fail(err)
 	}
 	if creds == nil || (existing != nil && creds.MachineToken == existing.MachineToken) {
+		// So may the request it goes on with have changed: whoever left it could have said something else.
+		if now := pairCloning(p, srv, flag); !reflect.DeepEqual(now, clone) {
+			clone = now
+			if err := a.tellCloning(p, clone); err != nil {
+				return a.fail(err)
+			}
+		}
 		client := pairing.NewClient(srv)
 		if a.PairingClient != nil {
 			client = a.PairingClient(srv)
 		}
 		client.StopAt = stopAt
-		creds, err = a.requestPairing(ctx, p, client, pairing.Machine{Name: *name, OS: a.GOOS, Hostname: host}, nameGiven, !*noBrowser)
+		creds, err = a.requestPairing(ctx, p, client, pairing.Machine{Name: *name, OS: a.GOOS, Hostname: host}, clone, nameGiven, !*noBrowser)
 		if err != nil {
 			return a.pairingStopped(err)
 		}
+	} else {
+		clone = flag // the other `pair` saved what its request said
 	}
 	fmt.Fprintf(a.Stdout, "Paired as machine #%s. Credentials saved to %s.\n", creds.MachineID, p.CredentialsPath())
 	if err := saveCloning(p, clone); err != nil {
@@ -418,7 +430,7 @@ func (a *App) lockPairing(ctx context.Context, p config.Profile, srv string, sto
 // requestPairing gets the machine approved and saves its credentials. It goes on with the request an earlier `pair` was
 // stopped at while its code is valid, so the link the person already has keeps working, and asks for a new one
 // otherwise. The saved request is deleted once it can no longer be approved.
-func (a *App) requestPairing(ctx context.Context, p config.Profile, client *pairing.Client, m pairing.Machine, nameGiven, openBrowser bool) (*config.Credentials, error) {
+func (a *App) requestPairing(ctx context.Context, p config.Profile, client *pairing.Client, m pairing.Machine, clone *config.CloneRepos, nameGiven, openBrowser bool) (*config.Credentials, error) {
 	r, err := a.savedPairing(p, client.Server)
 	if err != nil {
 		return nil, err
@@ -427,10 +439,17 @@ func (a *App) requestPairing(ctx context.Context, p config.Profile, client *pair
 		if nameGiven && r.Name != m.Name {
 			fmt.Fprintf(a.Stderr, "poimo-agent: going on with the request made as %q: rename the machine in collie once it is paired\n", r.Name)
 		}
+		if !reflect.DeepEqual(r.CloneRepos, clone) {
+			r.CloneRepos = clone
+			if err := p.SavePendingPairing(r); err != nil {
+				return nil, fmt.Errorf("could not save the pairing request: %w", err)
+			}
+		}
 	} else {
 		if r, err = client.Authorize(ctx, m); err != nil {
 			return nil, err
 		}
+		r.CloneRepos = clone
 		if err := p.SavePendingPairing(r); err != nil {
 			return nil, fmt.Errorf("could not save the pairing request: %w", err)
 		}
@@ -468,16 +487,33 @@ func (a *App) savedPairing(p config.Profile, srv string) (*config.PendingPairing
 	if err == nil && r == nil {
 		return nil, nil
 	}
-	usable := err == nil && r.DeviceCode != "" && r.UserCode != "" && time.Now().Before(r.ExpiresAt) &&
-		pairing.ValidateVerificationURI(r.VerificationURI) == nil &&
-		(r.VerificationURIComplete == "" || pairing.ValidateVerificationURI(r.VerificationURIComplete) == nil)
-	if !usable {
+	if err != nil || !usablePairing(r) {
 		return nil, p.DeletePendingPairing()
 	}
 	if r.Server != srv {
 		return nil, nil
 	}
 	return r, nil
+}
+
+// pairCloning is what the person said about cloning for this pairing: the --clone flag, or the one of the `pair` whose
+// request this one goes on with. nil when neither said anything.
+func pairCloning(p config.Profile, srv string, flag *config.CloneRepos) *config.CloneRepos {
+	if flag != nil {
+		return flag
+	}
+	// Only read: another `pair` may be using the request, and requestPairing deals with one that is of no use.
+	if r, err := p.LoadPendingPairing(); err == nil && r != nil && r.Server == srv && usablePairing(r) {
+		return r.CloneRepos
+	}
+	return nil
+}
+
+// usablePairing says whether a saved request can still be approved.
+func usablePairing(r *config.PendingPairing) bool {
+	return r.DeviceCode != "" && r.UserCode != "" && time.Now().Before(r.ExpiresAt) &&
+		pairing.ValidateVerificationURI(r.VerificationURI) == nil &&
+		(r.VerificationURIComplete == "" || pairing.ValidateVerificationURI(r.VerificationURIComplete) == nil)
 }
 
 // showPairing prints where to approve the request and returns the complete link, with the code in it.

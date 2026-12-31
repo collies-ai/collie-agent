@@ -62,6 +62,13 @@ func (g *Gate) SetSetting(s *config.CloneRepos) {
 	g.setting = s
 }
 
+// With is a gate with the same codebases and another setting, to ask about one that may not be in use yet.
+func (g *Gate) With(s *config.CloneRepos) *Gate {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return &Gate{setting: s, codebases: g.codebases}
+}
+
 // SetCodebases replaces the shared codebases with poimo's latest answer.
 func (g *Gate) SetCodebases(list []machine.Codebase) {
 	codebases := make(map[int64]string, len(list))
