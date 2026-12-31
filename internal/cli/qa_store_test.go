@@ -96,7 +96,21 @@ func TestQANamedAccounts(t *testing.T) {
 	run(exitError, "", "for staging.example.com, www.example.com: say which one with --url", append([]string{"remove"}, owner...)...)
 	run(exitError, "", "no saved password for the account owner of shop on example.net", append([]string{"remove", "--url", "https://example.net"}, owner...)...)
 	run(exitOK, "", "for staging.example.com", append([]string{"remove", "--url", "https://staging.example.com"}, owner...)...)
+	// Again, or for a host with none: the other host's password stays.
+	run(exitError, "", "no saved password for the account owner of shop on staging.example.com", append([]string{"remove", "--url", "https://staging.example.com"}, owner...)...)
+	run(exitOK, "", "www.example.com as "+qaUser+", can be read", "list")
 	run(exitUsage, "", "only with --account", "remove", "--project", "shop", "--url", "https://x.example.com")
+
+	// An empty --account or --url, as an unset variable leaves it, is never taken for a flag that is not there.
+	before, _ := os.ReadFile(p.QAPath())
+	run(exitUsage, "pw-6\n", "--account is empty", "set", "--project", "shop", "--account", "", "--url", "https://shop.example.com", "--user", qaUser)
+	run(exitUsage, "", "--account is empty", "remove", "--project", "shop", "--account", "")
+	run(exitUsage, "", "--account is empty", "remove", "--project", "shop", "--account=")
+	run(exitUsage, "pw-6\n", "--url is empty", append([]string{"set", "--url", ""}, owner...)...)
+	run(exitUsage, "", "--url is empty", append([]string{"remove", "--url", ""}, owner...)...)
+	if after, _ := os.ReadFile(p.QAPath()); len(before) == 0 || string(after) != string(before) {
+		t.Error("an empty flag changed qa.json")
+	}
 
 	// On a terminal, with one saved: only the password is asked for.
 	h.app.IsTerminal = func() bool { return true }

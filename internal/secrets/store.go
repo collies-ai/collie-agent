@@ -50,7 +50,8 @@ type backend interface {
 	check(ctx context.Context) error
 	// read's error is ErrNotFound only when the value is not there for sure.
 	read(ctx context.Context, id string) ([]byte, error)
-	// write saves a value, in place of the one it had, in one step.
+	// write saves a value, in place of the one it had, in one step. After ErrLocked and ErrDenied nothing was saved; after
+	// any other error it may have been.
 	write(ctx context.Context, id, label string, value []byte) error
 	remove(ctx context.Context, id string) error
 }
@@ -302,6 +303,10 @@ func (s *Store) Update(ctx context.Context, pick func([]Entry) (Entry, error), c
 		}
 	}
 	if err := b.write(ctx, id, "poimo-agent: "+r.Project+"/"+r.Account+" on "+string(r.Site), value); err != nil {
+		if !errors.Is(err, ErrLocked) && !errors.Is(err, ErrDenied) {
+			// The answer may be all that was lost. The entry stays in the index, the only place that knows of the item.
+			return Entry{}, fmt.Errorf("%w It is not known whether the password was saved: save it again, or forget it with qa remove", err)
+		}
 		if at < 0 {
 			x.Entries = x.Entries[:len(x.Entries)-1]
 			_ = s.save(x) // what stays without an item can still be removed

@@ -1351,7 +1351,7 @@ of the machine, above, which stays in `qa.json` as it is.
 
 A password is for the [site](#where-the-account-is-typed) of the address. Two addresses of one site, such as staging and
 production, have a password each; setting it again for an address replaces its own. `qa list` shows them, with the user and
-whether each can be read, and `qa remove` forgets one: with `--url` when the account has several.
+whether each can be read, and `qa remove` forgets one: with `--url` when the account has several. With `--url` it forgets only that address's.
 
 They are in this machine's own secret store, chosen the first time and never changed by itself:
 

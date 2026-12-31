@@ -167,11 +167,12 @@ func (a *App) qaRemoveNamed(p config.Profile, q config.QAAccount, name string) i
 			if i := slices.IndexFunc(saved, func(e secrets.Entry) bool { return slices.Contains(e.Hosts, host) }); i >= 0 {
 				return saved[i], nil
 			}
-			saved = slices.DeleteFunc(saved, func(e secrets.Entry) bool { return e.Site != s })
+			// Only one with no host is for the whole site: another host's password is not the one asked for.
+			saved = slices.DeleteFunc(saved, func(e secrets.Entry) bool { return e.Site != s || len(e.Hosts) > 0 })
 		}
 		switch len(saved) {
 		case 0:
-			return secrets.Entry{}, fmt.Errorf("there is no saved password for the account %s of %s%s", name, q.Project, map[bool]string{true: " on " + string(s)}[host != ""])
+			return secrets.Entry{}, fmt.Errorf("there is no saved password for the account %s of %s%s", name, q.Project, map[bool]string{true: " on " + host}[host != ""])
 		case 1:
 			return saved[0], nil
 		}

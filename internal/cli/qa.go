@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"slices"
@@ -287,8 +288,20 @@ func (a *App) qa(p config.Profile, args []string) int {
 		fmt.Fprintf(a.Stderr, "poimo-agent qa %s needs --project, the project's slug in poimo\n", args[0])
 		return exitUsage
 	}
+	// An empty value is most likely a shell variable that is not set. Without --account the command would change this
+	// machine's own account, and without --url another address's password.
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	if given["account"] && *named == "" {
+		fmt.Fprintf(a.Stderr, "poimo-agent qa %s: --account is empty. Nothing was changed\n", args[0])
+		return exitUsage
+	}
+	if given["account"] && given["url"] && *appURL == "" {
+		fmt.Fprintf(a.Stderr, "poimo-agent qa %s: --url is empty. Nothing was changed\n", args[0])
+		return exitUsage
+	}
 	account := config.QAAccount{Project: *project, Codebase: *codebase}
-	if named != nil && *named != "" {
+	if given["account"] {
 		if *codebase != "" {
 			fmt.Fprintf(a.Stderr, "poimo-agent qa %s: a named account is of the whole project: leave --codebase out\n", args[0])
 			return exitUsage

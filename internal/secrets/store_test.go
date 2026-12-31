@@ -207,8 +207,11 @@ func TestTwentyChangesAtOnce(t *testing.T) {
 
 // A store that cannot be read stops with its own error. None is taken for "no password", nor sends one to the file.
 func TestAStoreThatCannotBeRead(t *testing.T) {
-	seen := map[string]bool{}
+	seen, want := map[string]bool{}, 0
 	eachBackend(t, func(t *testing.T, r rig, s *Store) {
+		if want++; r.name != File {
+			want++
+		}
 		ctx := context.Background()
 		e := save(t, s, "owner", value)
 		index, _ := os.ReadFile(s.profile.StorePath())
@@ -255,7 +258,7 @@ func TestAStoreThatCannotBeRead(t *testing.T) {
 			_ = os.WriteFile(s.profile.SecretsPath(), whole, 0o600)
 		}
 	})
-	if want := 1 + 2*(len(rigs())-1); len(seen) != want {
+	if len(seen) != want {
 		t.Errorf("%d messages, want %d: %v", len(seen), want, seen)
 	}
 }
@@ -278,6 +281,68 @@ func (f fake) check(context.Context) error                         { return f.er
 func (f fake) read(context.Context, string) ([]byte, error)        { return nil, ErrNotFound }
 func (f fake) write(context.Context, string, string, []byte) error { return nil }
 func (f fake) remove(context.Context, string) error                { return nil }
+
+// lossy keeps what is written and then says err.
+type lossy struct {
+	fake
+	err   error
+	items map[string][]byte
+}
+
+func (l *lossy) read(_ context.Context, id string) ([]byte, error) {
+	if v, ok := l.items[id]; ok {
+		return v, nil
+	}
+	return nil, ErrNotFound
+}
+
+func (l *lossy) write(_ context.Context, id, _ string, v []byte) error {
+	if l.items[id] = v; errors.Is(l.err, ErrLocked) {
+		delete(l.items, id)
+	}
+	return l.err
+}
+
+func (l *lossy) remove(_ context.Context, id string) error { delete(l.items, id); return nil }
+
+// An answer that is lost after the password was saved does not lose the password.
+func TestAWriteThatMayHaveBeenDoneKeepsItsEntry(t *testing.T) {
+	ctx := context.Background()
+	b := &lossy{items: map[string][]byte{}}
+	s := &Store{profile: config.Profile{Name: config.DefaultProfile, Dir: filepath.Join(t.TempDir(), "p")}, name: "native", open: func(string, config.Profile) backend { return b }}
+	if _, err := s.Prepare(ctx); err != nil {
+		t.Fatal(err)
+	}
+	confirm := func(r *Record) error { r.Confirm(NewSecret(value)); return nil }
+	b.err = problem{ErrLocked, "it is locked"}
+	if _, err := s.Update(ctx, newEntry("locked"), confirm); !errors.Is(err, ErrLocked) {
+		t.Errorf("a refused write: %v", err)
+	}
+	if all, _ := s.Entries(); len(all) != 0 {
+		t.Errorf("a refused write left %v", all)
+	}
+	b.err = problem{ErrUnavailable, "It did not answer."}
+	if _, err := s.Update(ctx, newEntry("owner"), confirm); !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "not known whether") || strings.Contains(err.Error(), value) {
+		t.Errorf("a write with no answer: %v", err)
+	}
+	all, _ := s.Entries()
+	if len(all) != 1 || len(b.items) != 1 {
+		t.Fatalf("after it: %v, %d items", all, len(b.items))
+	}
+	if err := s.Choose(ctx, File); err == nil {
+		t.Error("the store was changed with a password in the old one")
+	}
+	b.err = nil
+	if got, err := s.Get(ctx, all[0].ID); err != nil || got.Confirmed.Reveal() != value {
+		t.Errorf("it reads %v", err)
+	}
+	if _, err := s.Update(ctx, byID(all[0].ID), confirm); err != nil || len(b.items) != 1 {
+		t.Errorf("saved again: %v, %d items", err, len(b.items))
+	}
+	if _, err := s.Remove(ctx, byID(all[0].ID)); err != nil || len(b.items) != 0 {
+		t.Errorf("forgotten: %v, %d items left", err, len(b.items))
+	}
+}
 
 func TestTheStoreIsChosenOnceAndNeverChangesByItself(t *testing.T) {
 	ctx := context.Background()

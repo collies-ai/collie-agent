@@ -73,12 +73,13 @@ func (s *session) call(path dbus.ObjectPath, method string, args ...any) *dbus.C
 	return s.conn.Object(secretsName, path).CallWithContext(ctx, method, 0, args...)
 }
 
+// serviceProblem is never ErrNotFound: an object that is not there can be the collection or the session too. See lost.
 func serviceProblem(err error) error {
 	var e dbus.Error
 	if !errors.As(err, &e) {
 		var p *dbus.Error
 		if !errors.As(err, &p) {
-			return problem{ErrUnavailable, "The Secret Service did not answer. Nothing is known to have changed."}
+			return problem{ErrUnavailable, "The Secret Service did not answer."}
 		}
 		e = *p
 	}
@@ -86,7 +87,7 @@ func serviceProblem(err error) error {
 	case "org.freedesktop.Secret.Error.IsLocked":
 		return errServiceLocked
 	case "org.freedesktop.Secret.Error.NoSuchObject", "org.freedesktop.DBus.Error.UnknownObject":
-		return ErrNotFound
+		return problem{ErrUnavailable, "The Secret Service lost its keyring or what poimo-agent asked it for. Try again."}
 	case "org.freedesktop.DBus.Error.AccessDenied":
 		return problem{ErrDenied, "The Secret Service does not let poimo-agent read the saved passwords."}
 	case "org.freedesktop.DBus.Error.ServiceUnknown", "org.freedesktop.DBus.Error.NameHasNoOwner":
@@ -253,6 +254,15 @@ func (q secretService) item(s *session, id string) (dbus.ObjectPath, error) {
 	return "", ErrNotFound
 }
 
+// lost is the error of a call on an item that was found. ErrNotFound: another search, in a keyring that is there and
+// unlocked, no longer has it.
+func (q secretService) lost(s *session, id string, err error) error {
+	if _, again := q.item(s, id); errors.Is(again, ErrNotFound) {
+		return again
+	}
+	return serviceProblem(err)
+}
+
 func (q secretService) check(ctx context.Context) error {
 	s, err := q.connect(ctx)
 	if err == nil {
@@ -276,7 +286,7 @@ func (q secretService) read(ctx context.Context, id string) ([]byte, error) {
 	}
 	var v secret
 	if err := s.call(item, secretsItem+"GetSecret", s.path).Store(&v); err != nil {
-		return nil, serviceProblem(err)
+		return nil, q.lost(s, id, err)
 	}
 	return s.show(v)
 }
@@ -329,7 +339,7 @@ func (q secretService) remove(ctx context.Context, id string) error {
 	}
 	var prompt dbus.ObjectPath
 	if err := s.call(item, secretsItem+"Delete").Store(&prompt); err != nil {
-		return serviceProblem(err)
+		return q.lost(s, id, err)
 	}
 	if prompt != noPath {
 		return errServiceLocked
