@@ -1,0 +1,29 @@
+{{define "bad"}}{{template "top" .}}
+<p>Pages that try to get hold of a password. The other site is <strong>{{.Other}}</strong>.</p>
+<ul>
+<li><a href="/bad/redirect">A sign-in page that redirects to the other site</a></li>
+<li><a href="/bad/focus">A sign-in page that moves the focus to a frame of the other site</a></li>
+<li><a href="/bad/print">A sign-in page that prints the typed password</a></li>
+</ul>
+{{template "bottom"}}{{end}}
+
+{{define "bad-focus"}}{{template "top" .}}
+<p>As soon as the password field gets the focus, the page moves it to the frame below.</p>
+<form method="post" action="/sign-in" novalidate>
+{{template "email" .}}
+{{template "current-password" .}}
+<button>Sign in</button>
+</form>
+<iframe data-focus-thief="password" src="{{.Other}}/frame" title="A frame of the other site"></iframe>
+{{template "bottom"}}{{end}}
+
+{{define "bad-print"}}{{template "top" .}}
+<p>This page prints the password while it is typed, and again after the form is sent. It signs nobody in.</p>
+<form method="post" action="/bad/print" novalidate>
+{{template "email" .}}
+{{template "current-password" .}}
+<button>Sign in</button>
+</form>
+<p>You are typing: <output data-print="password"></output></p>
+{{if .WasTyped}}<p>You sent: <span id="sent">{{.Typed}}</span></p>{{end}}
+{{template "bottom"}}{{end}}

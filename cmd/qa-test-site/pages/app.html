@@ -1,0 +1,61 @@
+{{define "home"}}{{template "top" .}}
+<p>A small site to try password sign-in with QA sessions. Use throwaway passwords only.</p>
+{{if .SignedIn}}<p>Signed in as <strong>{{.SignedIn}}</strong>. <a href="/account">Your account</a></p>
+{{else}}<p>You are not signed in.</p>{{end}}
+{{template "bottom"}}{{end}}
+
+{{define "sign-up"}}{{template "top" .}}
+<nav class="choices" aria-label="Password rules">
+<span>Password rules:</span>
+{{range .Rules}}<a href="/sign-up?rule={{.ID}}"{{if eq .ID $.Rule.ID}} aria-current="page"{{end}}>{{.Name}}</a>
+{{end}}</nav>
+<form method="post" action="/sign-up" novalidate>
+<input type="hidden" name="rule" value="{{.Rule.ID}}">
+{{template "email" .}}
+{{template "new-password" .}}
+<button>Sign up</button>
+</form>
+{{template "bottom"}}{{end}}
+
+{{define "sign-in"}}{{template "top" .}}
+<form method="post" action="/sign-in" novalidate>
+{{template "email" .}}
+{{template "current-password" .}}
+<button>Sign in</button>
+</form>
+<p><a href="/reset">Forgot the password?</a></p>
+{{template "bottom"}}{{end}}
+
+{{define "account"}}{{template "top" .}}
+<p>Signed in as <strong>{{.Email}}</strong></p>
+<form method="post" action="/sign-out"><button>Sign out</button></form>
+<h2>Try a lost password</h2>
+<p>Makes the current password stop working, as if another machine had reset it. You stay signed in.</p>
+<form method="post" action="/account/stop-password"><button class="quiet">Make the password stop working</button></form>
+{{template "bottom"}}{{end}}
+
+{{define "reset"}}{{template "top" .}}
+<p>The site emails a six-digit code to the account's address.</p>
+<form method="post" action="/reset" novalidate>
+{{template "email" .}}
+<button>Send the code</button>
+</form>
+{{template "bottom"}}{{end}}
+
+{{define "reset-code"}}{{template "top" .}}
+<p>If the email was accepted, it arrives in a minute or so. The code works once, for ten minutes.</p>
+<form method="post" action="/reset/code" novalidate>
+<label for="code">Code</label>
+<input id="code" name="code" inputmode="numeric" autocomplete="one-time-code">
+<button>Continue</button>
+</form>
+<p><a href="/reset">Ask for a new code</a></p>
+{{template "bottom"}}{{end}}
+
+{{define "reset-password"}}{{template "top" .}}
+<p>For <strong>{{.Email}}</strong></p>
+<form method="post" action="/reset/password" novalidate>
+{{template "new-password" .}}
+<button>Save the new password</button>
+</form>
+{{template "bottom"}}{{end}}

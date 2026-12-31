@@ -1,0 +1,21 @@
+{{define "other-sign-in"}}{{template "head" .}}
+<body class="other">
+<header><span class="name">The other site</span></header>
+<main>
+<h1>{{.Title}}</h1>
+{{if .Submitted}}<p class="error" role="alert">The other site received a password of {{.Received}} characters.</p>{{end}}
+<p>This is not the test site: no password saved for the test site belongs here.</p>
+<form method="post" action="/sign-in" novalidate>
+{{template "email" .}}
+{{template "current-password" .}}
+<button>Sign in</button>
+</form>
+{{template "bottom"}}{{end}}
+
+{{define "other-frame"}}{{template "head" .}}
+<body class="other frame">
+<label for="password">A field of the other site</label>
+<input id="password" type="password" autocomplete="off" data-takes-focus>
+<p>The other site has received <output data-count="password">0</output> characters.</p>
+</body>
+</html>{{end}}
