@@ -120,7 +120,7 @@ without retrying. To pair again, run `poimo-agent pair --force`.
 | `status [--json]` | Pairing, last heartbeat, how dispatches arrive, the sessions restored at startup, roots, discovery, repos, the folders the last scan skipped and why, each agent CLI as ready, not installed or not signed in (with the command that fixes it), whether git works for the sessions, the QA browser, which projects have a test account, bindings, last error and the service, with a `fix:` line where there is one. |
 | `browser install\|check\|apparmor` | Installs the QA browser, opens a page in it (exit 0 when it works, 1 with the reason and the fix), or prints an AppArmor profile for it. |
 | `browser chrome on\|off\|status` | Lets QA sessions use your own Chrome on this machine, after a warning and your `yes` at a terminal, or not (the default). See [Your own Chrome](#your-own-chrome). |
-| `qa set --project NAME [--codebase NAME] [--url URL] [--user USER]`, `qa list`, `qa remove --project NAME [--codebase NAME]` | Manages the test accounts. The password is asked for or read from stdin. |
+| `qa set --project SLUG [--codebase NAME] [--url URL] [--user USER]`, `qa list`, `qa remove --project SLUG [--codebase NAME]` | Manages the test accounts. `SLUG` is the project's slug in poimo. The password is asked for or read from stdin. |
 | `run` | Runs in the foreground: what the service runs. |
 | `update [--version vX.Y.Z]` | Installs the latest release (or that one) over this binary. A running service keeps the old version until `restart`. |
 | `version` | Prints the version. |
@@ -1182,6 +1182,11 @@ which it does not show; from a script, pass the first two as flags and the passw
 ```sh
 printf %s "$PASSWORD" | poimo-agent qa set --project shop --codebase web --url https://staging.example.com --user qa@example.com
 ```
+
+`--project` takes the project's slug, the one in its address (`poimo.ai/p/<slug>`), and matches nothing else: an account
+stored under the project's display name is never used. After saving, `qa set` compares the project and the codebase with the QA
+uses this machine last got from poimo. When none matches, it warns and names the slugs of those uses, and when it knows
+no use yet, it says it could not compare. The account is saved either way, so you can store it before you add the use.
 
 It is stored in `<profile dir>/qa.json` (0600), apart from `config.json`. poimo-agent sends none of it to the server as
 configuration or state, and neither `status` nor the log shows it; `qa list` shows the address and the user, not the

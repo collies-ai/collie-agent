@@ -58,8 +58,8 @@ Usage:
   poimo-agent status [--json]
   poimo-agent browser install|check|apparmor
   poimo-agent browser chrome on|off|status
-  poimo-agent qa set --project NAME [--codebase NAME] [--url URL] [--user USER]
-  poimo-agent qa list | qa remove --project NAME [--codebase NAME]
+  poimo-agent qa set --project SLUG [--codebase NAME] [--url URL] [--user USER]
+  poimo-agent qa list | qa remove --project SLUG [--codebase NAME]
   poimo-agent run
   poimo-agent update [--version vX.Y.Z]
   poimo-agent version
