@@ -4,9 +4,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"html"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf16"
 )
 
@@ -67,21 +69,48 @@ func encodedChar(c rune) string {
 		amp = escape + `*` + amp
 	}
 	forms = append(forms, fmt.Sprintf(`%s#0*%d;`, amp, c), fmt.Sprintf(`%s#[xX]0*(?i:%x);`, amp, c))
-	if name := map[rune]string{'"': "quot", '\'': "apos", '<': "lt", '>': "gt", '&': "amp", ' ': "nbsp"}[c]; name != "" {
-		forms = append(forms, amp+name+";")
+	if names := entities()[c]; len(names) > 0 {
+		forms = append(forms, amp+"(?:"+strings.Join(names, "|")+");")
 	}
 	switch c {
 	case '\'':
 		forms = append(forms, `''`) // YAML
 	case ' ':
 		forms = append(forms, `\+`, `%(?:25)*2[Bb]`, "\u00a0")
-	case '\t':
-		forms = append(forms, escape+`+t`)
+	}
+	if short := map[rune]string{'\t': "t", '\b': "b", '\f': "f", '\v': "v", '\n': "n", '\r': "r"}[c]; short != "" {
+		forms = append(forms, escape+`+`+short)
 	}
 	// The longest first: Go takes the first that matches.
 	slices.Reverse(forms)
 	return "(?:" + strings.Join(forms, "|") + ")"
 }
+
+// entityNames are the names HTML 4 has for characters, and the ones HTML 5 adds for those of a keyboard.
+const entityNames = `quot amp apos lt gt nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2
+sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave
+Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN
+szlig agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc
+otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml OElig oelig Scaron scaron Yuml fnof circ tilde Alpha Beta Gamma Delta
+Epsilon Zeta Eta Theta Iota Kappa Lambda Mu Nu Xi Omicron Pi Rho Sigma Tau Upsilon Phi Chi Psi Omega alpha beta gamma delta epsilon zeta eta
+theta iota kappa lambda mu nu xi omicron pi rho sigmaf sigma tau upsilon phi chi psi omega thetasym upsih piv ensp emsp thinsp zwnj zwj lrm
+rlm ndash mdash lsquo rsquo sbquo ldquo rdquo bdquo dagger Dagger bull hellip permil prime Prime lsaquo rsaquo oline frasl euro image weierp
+real trade alefsym larr uarr rarr darr harr crarr lArr uArr rArr dArr hArr forall part exist empty nabla isin notin ni prod sum minus lowast
+radic prop infin ang and or cap cup int there4 sim cong asymp ne equiv le ge sub sup nsub sube supe oplus otimes perp sdot lceil rceil
+lfloor rfloor lang rang loz spades clubs hearts diams
+Tab NewLine excl QUOT num dollar percnt AMP lpar rpar ast midast plus comma period sol colon semi LT equals GT quest commat lsqb lbrack bsol
+rsqb rbrack Hat lowbar UnderBar grave DiacriticalGrave lcub lbrace verbar vert VerticalLine rcub rbrace`
+
+// entities are those names by character.
+var entities = sync.OnceValue(func() map[rune][]string {
+	names := map[rune][]string{' ': {"nbsp"}} // what a page shows for a space
+	for _, name := range strings.Fields(entityNames) {
+		if c := []rune(html.UnescapeString("&" + name + ";")); len(c) == 1 {
+			names[c[0]] = append(names[c[0]], name)
+		}
+	}
+	return names
+})
 
 // windows1252 is what a browser reads the bytes 0x80 to 0x9f as when it does not know that a page is UTF-8.
 var windows1252 = []rune("€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ")
@@ -104,8 +133,24 @@ func alphanumeric(c rune) bool {
 }
 
 // base64Patterns are the value in base64, standard or URL-safe, starting at each of the three places a byte can have in
-// its groups. The characters it shares with what is around it match any.
+// its groups. The characters it shares with what is around it match any. Its bytes are UTF-8 and, as btoa has them in a
+// browser, Latin-1.
 func base64Patterns(value string) []string {
+	out := base64Of([]byte(value))
+	var latin1 []byte
+	for _, c := range value {
+		if c > 0xff {
+			return out
+		}
+		latin1 = append(latin1, byte(c))
+	}
+	if string(latin1) != value {
+		out = append(out, base64Of(latin1)...)
+	}
+	return out
+}
+
+func base64Of(value []byte) []string {
 	const char = `(?:[A-Za-z0-9+/_-]|%2[BbFf])`
 	// Fewer characters than these, in the middle of other base64, would be found by chance.
 	const least = 4
@@ -136,7 +181,8 @@ func base64Patterns(value string) []string {
 		}
 		switch {
 		case padding > 0 && end-start < least:
-			p = `\b` + p + char + fmt.Sprintf(`(?:=|%%3[Dd]){%d}`, padding)
+			// On its own it needs its padding, or its exact last character.
+			p = `\b` + p + `(?:` + char + fmt.Sprintf(`(?:=|%%3[Dd]){%d}|`, padding) + encoded[end:] + `\b)`
 		case padding > 0:
 			p += char + `(?:=|%3[Dd]){0,2}`
 		case end-start < least:

@@ -74,12 +74,13 @@ func fakePlaywright(log string) {
 			say("### Result\n{\"nonce\":" + nonce.FindStringSubmatch(code)[1] + "," + string(b[1:]) + "\n### Ran Playwright code\n" + code)
 		case m.Params.Name == "browser_wait_for":
 			time.Sleep(300 * time.Millisecond)
+			_, _ = kept.WriteString("the wait ended\n")
 			say("waited")
 		case m.Params.Name == "browser_console_messages":
 			for name, text := range map[string]string{"page-1.yml": `textbox: "p#'1 of ana@example.com"`, "data.csv": "a,p%23%271\n", "report.pdf": "%PDF\x00\xff p#'1", "p#'1.txt": "x"} {
 				_ = os.WriteFile(filepath.Join(files, name), []byte(text), 0o600)
 			}
-			say("[LOG] p#'1 ana@example.com\n- [Snapshot](../browser-files/page-1.yml) in " + files + "/data.csv")
+			say("[LOG] p#'1 ana@example.com\n- [Snapshot](../" + filepath.Base(files) + "/page-1.yml) in " + files + "/data.csv")
 		default:
 			say("ran " + m.Params.Name)
 		}
@@ -179,7 +180,7 @@ func fakeGuarded(t *testing.T, values QAValues, origin string) (g *guarded, dir 
 		case <-time.After(10 * time.Second):
 			t.Error("the server did not end")
 		}
-		if _, err := os.Stat(filepath.Join(base, browserFiles)); !os.IsNotExist(err) {
+		if left, _ := filepath.Glob(filepath.Join(base, browserFiles+"*")); len(left) > 0 {
 			t.Error("the browser's own files were left")
 		}
 	})
@@ -390,6 +391,42 @@ func TestTheBrowserRunsOneCallAtATime(t *testing.T) {
 	}
 	if strings.Contains(sent(), "browser_hover") {
 		t.Error("the cancelled call was run")
+	}
+}
+
+// One that goes over its limit still runs: the next one is not sent until it ends.
+func TestACallAfterALateOneWaitsForIt(t *testing.T) {
+	g, _, sent := fakeGuarded(t, nil, "")
+	limit, late := browserCallLimit, lateCallLimit
+	defer func() { browserCallLimit, lateCallLimit = limit, late }()
+	browserCallLimit, lateCallLimit = 100*time.Millisecond, 20*time.Millisecond
+	if said := g.call("browser_wait_for", map[string]any{}); !strings.Contains(said, "did not answer in time") {
+		t.Errorf("a slow call: %s", said)
+	}
+	if said := g.call("browser_hover", map[string]any{}); !strings.Contains(said, "was not run") || strings.Contains(sent(), "browser_hover") {
+		t.Errorf("a call while the slow one runs: %s", said)
+	}
+	browserCallLimit, lateCallLimit = limit, late
+	said := g.call("browser_resize", map[string]any{})
+	if _, after, ended := strings.Cut(sent(), "the wait ended"); said != "ran browser_resize" || !ended || !strings.Contains(after, "browser_resize") {
+		t.Errorf("a call that waited: %s, %s", said, sent())
+	}
+}
+
+func TestOnlyTheFolderOfThisRunIsRemoved(t *testing.T) {
+	files := filepath.Join(t.TempDir(), browserFiles)
+	kept := filepath.Join(files, "mine", "notes.txt")
+	_ = os.MkdirAll(filepath.Dir(kept), 0o700)
+	_ = os.WriteFile(kept, []byte("x"), 0o600)
+	q := QABrowserServer{Node: "/nonexistent", Dir: t.TempDir(), Files: files}
+	if err := q.Serve(context.Background(), strings.NewReader(""), io.Discard, io.Discard); err == nil {
+		t.Error("it started")
+	}
+	if b, err := os.ReadFile(kept); err != nil || string(b) != "x" {
+		t.Errorf("what was there is gone: %v", err)
+	}
+	if left, _ := filepath.Glob(files + "-*"); len(left) > 0 {
+		t.Errorf("it left %v", left)
 	}
 }
 
