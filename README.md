@@ -854,8 +854,9 @@ passwords of named accounts (keychain, Secret Service or file). Its tests run on
 The QA browser's tests use stand-ins for node and the browser. CI's `browser` job runs `browser install`,
 `browser check` and the `TestRealQABrowser` tests for real; locally, run them with `POIMO_AGENT_CONFIG_DIR` set to a scratch folder. With that browser,
 `POIMO_TEST_QA_BROWSER="<profile dir>/browser" go test ./internal/session -run TestRealQA -v` drives it behind
-poimo-agent's guard and, with `POIMO_TEST_REAL_CLAUDE=1`, runs a whole check with your signed-in Claude Code against a
-stand-in poimo and a sign-in page. With `POIMO_TEST_REAL_CHROME=1` as well, `TestRealQASessionInChrome` also runs one in
+poimo-agent's guard and, with `POIMO_TEST_REAL_CLAUDE=1`, runs whole checks with your signed-in Claude Code against a
+stand-in poimo: one with a sign-in page, and two that sign up and sign in at the test site (`cmd/qa-test-site`) with a
+password poimo-agent makes, kept in a scratch file. With `POIMO_TEST_REAL_CHROME=1` as well, `TestRealQASessionInChrome` also runs one in
 your own Chrome, on a local test page: a window may appear. To change the pinned
 version, change `PlaywrightMCPVersion` and, in `internal/discovery/qabrowser`, `package.json`, then run
 `npm install --package-lock-only` there.
@@ -1280,7 +1281,8 @@ configuration or state, and neither `status` nor the log shows it; `qa list` sho
 password. A QA session's prompt has the address, so it shows in its transcript.
 
 A task in poimo can name test accounts of its project. A session whose task names some signs in with those, as poimo's
-rules for the task say, and not with the account stored here; it needs none stored here either. Every other check uses
+rules for the task say, and not with the account stored here; it needs none stored here either. It
+[makes their passwords itself](#passwords-of-named-accounts) when this machine has none. Every other check uses
 the account of this machine. In [your own Chrome](#your-own-chrome) such a task is handed on.
 
 **The use** is a binding with the purpose `qa-browser`, for one codebase or the whole project. It has no folder and needs
@@ -1304,8 +1306,14 @@ not for you to run, stands between it and the browser: no scripts in pages (`bro
 `browser_run_code_unsafe`, `javascript:` and `data:` addresses), no `file:` addresses, no files named by the agent.
 
 **The password** never reaches the model. The session types the words `QA_USERNAME` and `QA_PASSWORD`, and
-`poimo-agent qa-mcp` puts the values in the field itself; it reads them from `qa.json` when it types, and they are in no
-argument, environment variable or file of the session. `QA_*` variables of poimo-agent's own environment are not passed on.
+`poimo-agent qa-mcp` puts the values in the field itself. They are in no argument, environment variable or file of the
+session. `QA_*` variables of poimo-agent's own environment are not passed on.
+
+It gets each value from the running poimo-agent, over a socket in a folder only your user can open. poimo-agent answers
+only its own program, run by your user under the process of that session, while the session runs; the same command
+started from anywhere else gets nothing. Before each value it hands out, it asks poimo which test accounts the session
+holds: when poimo does not answer, or says that the session no longer holds its task, nothing is typed. The socket also
+says which Node.js, Playwright and browser to run.
 
 It takes both values out of all the browser answers and out of the text files the session gets (page snapshots, console
 logs, text downloads), as they are and as JSON, JavaScript, HTML, addresses or base64 write them; poimo-agent does the
@@ -1313,9 +1321,21 @@ same in the transcript, the log and the reason a session ends with. The browser 
 with the session; a download that is not text is not handed over. A screenshot is refused while the page has the password
 in readable text, also out of view. A session with an account cannot copy, cut, paste or drag.
 
-What a page shows in another form (a script that spells the password backwards, a picture of it) is beyond that, and the
-app you test receives the password: test your own apps, with an account made for it. It is no protection either from
-another program that runs as your user, which can read `qa.json`.
+##### What this does not protect from
+
+- The app you test receives the password, and can show it in a form nobody recognises (spelled backwards, a picture of
+  it) or for an instant between the two looks at the page around a screenshot. Test your own apps, with accounts made for
+  it.
+- It protects from a session that misuses poimo-agent, not from a hostile program that runs as your user. Such a program
+  can read `qa.json`. On Linux it can also read the passwords of named accounts, in the file or in an unlocked keyring.
+  On macOS the keychain refuses it, but it could replace Playwright or Node.js on disk.
+- Sites are told apart with a list of hosting services that is as old as this poimo-agent. On a service added later, the
+  sites of two customers look like one.
+- It relies on private behaviour of the pinned Playwright version. Its browser tests run in CI and must pass before that
+  version changes.
+- Each machine has its own passwords. When one resets the password of an account, the others find out when theirs no
+  longer works, and reset it by email in their turn.
+- KWallet has not been tried as the Secret Service.
 
 #### Where the account is typed
 
@@ -1340,14 +1360,31 @@ them.
 
 #### Passwords of named accounts
 
-A project's test accounts have a name in poimo (`owner`). This machine can keep a password for each one:
+A project's test accounts have a name in poimo (`owner`). A check whose task names some signs in with them, and this
+machine keeps a password for each one. **You do not have to save any**: when there is none for the app, the session signs
+up, or resets the password by email, with one that poimo-agent makes and the session never sees.
+
+1. The session opens the app's form and calls `create_password` with the account, the password field and the app's rules,
+   such as 16 letters and digits with exactly one slash. poimo-agent draws the password, saves it here, for the site of
+   the page that field is in, and answers only the name to type, `OWNER_PASSWORD`. It refuses rules that would let the
+   session guess it (fewer than 2^40 passwords).
+2. The session types that name, and poimo-agent types the password in its place.
+3. Once it signed in, or the app said that the password is wrong, it says so with `password_result`. One that works is kept as the
+   account's password there, and the ones before it are dropped. Until then all are kept, since the app may have taken any
+   that was typed: a later session tries those, the last first, and then the one that worked before.
+
+A password is never typed on another [site](#where-the-account-is-typed) than the one it was saved for: there, the
+session is told that this machine has none. On one site, the password that worked on that exact host goes first. When the
+passwords cannot be read, the session makes no new one and hands the check on, with the reason in its note.
+
+You can also save the password of an account that already exists in the app:
 
 ```sh
 poimo-agent qa set --project shop --account owner --url https://staging.example.com --user owner@example.com
 ```
 
-It asks for the password, or reads it from stdin. QA sessions do not type these passwords yet: they still use the account
-of the machine, above, which stays in `qa.json` as it is.
+It asks for the password, or reads it from stdin. The email must be the account's address in poimo: a password saved with
+another one is not typed. The account of the machine, above, stays in `qa.json` as it is.
 
 A password is for the [site](#where-the-account-is-typed) of the address. Two addresses of one site, such as staging and
 production, have a password each; setting it again for an address replaces its own. `qa list` shows them, with the user and
@@ -1543,6 +1580,9 @@ poimo-agent talks to collie over HTTPS:
   coordinator session, `agent_session_id`, `resumed` and `resume_error`; `finished` with the exit
   code, the `agent` the session ran, its `usage` with `billing` (see **Agent usage and billing**) and, when poimo-agent knows why the session failed, a `reason` and a `failure: {kind: "auth", agent, message}`
   when its agent could not log in or `{kind: "usage_limit", agent, message, resets_at}` when it hit its usage limit, `suspended`, `resumed` with the session URL, `resume_failed` with the reason).
+- `GET /machine/v1/sessions/:id/test_accounts`: the test accounts the task of a QA session names, `{accounts: [{id, name,
+  address}]}`, only while the session holds it; asked before each password is made, typed or confirmed. A 404 without one
+  of collie's error codes is a collie that has no named accounts,
 - `POST /machine/v1/sessions/:id/transcript {seq, events}`: a batch of a session's transcript (see **Transcripts**).
   collie answers `{acked_seq}`; a `seq` it already holds is not stored again; 409 `{acked_seq}` means a batch is
   missing (resend from `acked_seq + 1`); 410 means the session takes no more transcript; 404 is another machine's

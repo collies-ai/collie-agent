@@ -15,9 +15,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/collies-ai/collie-agent/internal/bindings"
 	"github.com/collies-ai/collie-agent/internal/clones"
 	"github.com/collies-ai/collie-agent/internal/discovery"
-	"github.com/collies-ai/collie-agent/internal/bindings"
 	"github.com/collies-ai/collie-agent/internal/dispatch"
 	"github.com/collies-ai/collie-agent/internal/transcript"
 )

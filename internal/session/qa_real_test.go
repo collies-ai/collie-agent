@@ -84,6 +84,9 @@ type qaPoimo struct {
 	reports []map[string]any
 	uploads [][]byte
 	claim   string
+	// accounts is what it says a session holds once it claimed its task. "" is a poimo that does not know of them.
+	accounts string
+	claimed  bool
 }
 
 func newQAPoimo(t *testing.T) *qaPoimo {
@@ -113,6 +116,18 @@ func newQAPoimo(t *testing.T) *qaPoimo {
 			}
 			_ = json.Unmarshal(body, &batch)
 			fmt.Fprintf(w, `{"acked_seq": %d}`, batch.Seq)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/test_accounts") {
+			switch {
+			case p.accounts == "":
+				w.WriteHeader(http.StatusNotFound)
+			case !p.claimed:
+				w.WriteHeader(http.StatusConflict)
+				fmt.Fprint(w, `{"error": "not_held"}`)
+			default:
+				fmt.Fprint(w, p.accounts)
+			}
 			return
 		}
 		if r.URL.Path != "/mcp" {
@@ -155,7 +170,7 @@ func newQAPoimo(t *testing.T) *qaPoimo {
 			text := "ok"
 			switch req.Params.Name {
 			case "claim_task":
-				text = p.claim
+				text, p.claimed = p.claim, true
 			case "create_upload_url":
 				u := p.URL + "/uploads/" + strings.Repeat("Hk3_", 11)
 				text = fmt.Sprintf(`{"upload_url": %q, "curl_example": "curl -sS -F file=@result.png %s"}`, u, u)

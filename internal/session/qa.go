@@ -216,8 +216,8 @@ func (m *Manager) canRunQA(agent, binary string) error {
 	return nil
 }
 
-// prepareQA finds the browser and the test account of a QA session, and opens the socket its browser server
-// asks for them. From here on both values are redacted from all the session sends or logs.
+// prepareQA finds the browser and the test account of a QA session, and opens the socket where its browser server asks for
+// them. From here on the account's two values are redacted from all the session sends or logs.
 //
 // A session in the person's Chrome gets no account: it uses the app as that Chrome is signed in to it.
 func (m *Manager) prepareQA(ctx context.Context, s dispatch.Session, dir, work string) (*QALaunch, error) {
@@ -292,9 +292,12 @@ func (m *Manager) learnQA(id int64, values ...string) {
 	if m.qaSecrets == nil {
 		m.qaSecrets = map[int64][]string{}
 	}
-	m.qaSecrets[id] = append(m.qaSecrets[id], values...)
-	if r := m.qaRedactors[id]; r != nil {
-		for _, v := range values {
+	for _, v := range values {
+		if slices.Contains(m.qaSecrets[id], v) {
+			continue // typed again
+		}
+		m.qaSecrets[id] = append(m.qaSecrets[id], v)
+		if r := m.qaRedactors[id]; r != nil {
 			r.AddExact(v)
 		}
 	}
