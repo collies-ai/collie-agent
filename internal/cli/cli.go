@@ -63,6 +63,9 @@ Usage:
   poimo-agent qa set --project SLUG [--codebase NAME] [--url URL] [--user USER]
   poimo-agent qa list | qa remove --project SLUG [--codebase NAME]
   poimo-agent qa allow-site --project SLUG [--codebase NAME] --site SITE [--remove]
+  poimo-agent qa set --project SLUG --account NAME [--url URL] [--user EMAIL]
+  poimo-agent qa remove --project SLUG --account NAME [--url URL]
+  poimo-agent qa store [keychain|secret-service|file]
   poimo-agent run
   poimo-agent update [--version vX.Y.Z]
   poimo-agent version

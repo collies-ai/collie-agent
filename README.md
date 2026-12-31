@@ -111,7 +111,8 @@ with the reason on stderr. It never prints a token or a pairing code. Every fiel
 | `clones` | poimo-agent's own clones: `repo`, `state` (`cloning`, `ready` or `failed`), `reason`, `folder` (once ready), `at`, and `repo_setup_under`, the repository's earlier name when `repo_setup` still has that one. |
 | `agents` | Each agent CLI: `name`, `installed`, `version`, `login` (`ok`, `failed` or `unknown`), and `message` or `blocked` when there is something to say. |
 | `browser` | The QA browser: `status` (`ok`, `failed` or `checking`), `reason`, `engine`, `checked_at`, and `message` when there is something to say. See **QA browser and test account**. |
-| `qa_accounts` | The `project` and `codebase` (`null` for the whole project) of each stored test account. Never its address, user or password. |
+| `qa_accounts` | The `project` and `codebase` (`null` for the whole project) of each stored test account. For a [named account](#passwords-of-named-accounts) also its `account` name, `site` and `hosts`, `null` for the others. `readable` says whether its password can be read now and `reason` why not. Never the user or the password. |
+| `qa_store` | Where the passwords of named accounts are: `backend` (`keychain`, `secret-service`, `file`, or `null` until one is chosen), `state` (`ok`, `locked`, `denied`, `unavailable`, `not_chosen` or `error`) and `message`. |
 | `service` | `name`, `installed`, `running`, the OS's own `detail` and a `warning`; `null` on an OS without one. |
 
 The machine id and token are stored in `~/.config/poimo-agent/credentials.json` (or under `$XDG_CONFIG_HOME`)
@@ -135,6 +136,8 @@ without retrying. To pair again, run `poimo-agent pair --force`.
 | `browser chrome on\|off\|status` | Lets QA sessions use your own Chrome on this machine, after a warning and your `yes` at a terminal, or not (the default). See [Your own Chrome](#your-own-chrome). |
 | `qa set --project SLUG [--codebase NAME] [--url URL] [--user USER]`, `qa list`, `qa remove --project SLUG [--codebase NAME]` | Manages the test accounts. `SLUG` is the project's slug in poimo. The password is asked for or read from stdin. |
 | `qa allow-site --project SLUG [--codebase NAME] --site SITE [--remove]` | Lets QA sessions type an account on one more site than its own, or no longer. See [Where the account is typed](#where-the-account-is-typed). |
+| `qa set --project SLUG --account NAME [--url URL] [--user EMAIL]`, `qa remove --project SLUG --account NAME [--url URL]` | Saves or forgets the password of a test account the project has in poimo. See [Passwords of named accounts](#passwords-of-named-accounts). |
+| `qa store [keychain\|secret-service\|file]` | Shows or chooses where those passwords are kept. |
 | `run` | Runs in the foreground: what the service runs. |
 | `update [--version vX.Y.Z]` | Installs the latest release (or that one) over this binary. A running service keeps the old version until `restart`. |
 | `version` | Prints the version. |
@@ -844,7 +847,9 @@ scan, remote matching), `bindings` (local overrides and the root-folder check), 
 lock), `service` (launchd and systemd), `browser`, `version`, `clones` (which repositories the owner allows, what this machine
 can do in them, poimo-agent's own clones; `clones/githubtest` is a stand-in github.com for tests with real git).
 
-`site` decides which site an address is of, with a copy of the public suffix list in `site/list`.
+`site` decides which site an address is of, with a copy of the public suffix list in `site/list`. `secrets` keeps the
+passwords of named accounts (keychain, Secret Service or file). Its tests run on a throwaway keychain on a Mac and, with
+`dbus-daemon` and `gnome-keyring-daemon` installed, on a throwaway keyring on Linux.
 
 The QA browser's tests use stand-ins for node and the browser. CI's `browser` job runs `browser install`,
 `browser check` and the `TestRealQABrowser` tests for real; locally, run them with `POIMO_AGENT_CONFIG_DIR` set to a scratch folder. With that browser,
@@ -1332,6 +1337,45 @@ the account. A running session sees the change at once. They are kept in `<profi
 `qa.json`, so that an older poimo-agent does not lose them. Allow only a site you trust with the password: on a sign-in
 service that gives its customers subdomains of a domain that is not in the list (`auth0.com`), allowing it allows all of
 them.
+
+#### Passwords of named accounts
+
+A project's test accounts have a name in poimo (`owner`). This machine can keep a password for each one:
+
+```sh
+poimo-agent qa set --project shop --account owner --url https://staging.example.com --user owner@example.com
+```
+
+It asks for the password, or reads it from stdin. QA sessions do not type these passwords yet: they still use the account
+of the machine, above, which stays in `qa.json` as it is.
+
+A password is for the [site](#where-the-account-is-typed) of the address. Two addresses of one site, such as staging and
+production, have a password each; setting it again for an address replaces its own. `qa list` shows them, with the user and
+whether each can be read, and `qa remove` forgets one: with `--url` when the account has several. With `--url` it forgets only that address's.
+
+They are in this machine's own secret store, chosen the first time and never changed by itself:
+
+| System | Where |
+| --- | --- |
+| macOS | The login keychain. Only poimo-agent reads them there without asking: a signed release reads what the one before it saved. A build of your own does not read what another build saved. |
+| Linux with a Secret Service (tried with gnome-keyring) | The default keyring. The value travels encrypted on the bus. |
+| Linux without one | A private file, `<profile dir>/secrets.json` (0600). `qa set` says so. |
+
+`qa store` shows which one it is, and `qa store file` or `qa store keychain` changes it, once no password is left in the old
+one. `<profile dir>/secret-store.json` (0600) has the choice and the list of accounts, with no password.
+
+poimo-agent never opens a dialog, since nobody may be there to answer. When the store cannot be read it stops, changes
+nothing and says why. None of these counts as "no password":
+
+| It says | What to do |
+| --- | --- |
+| The keychain (or keyring) is locked | Unlock it and try again. On Linux it can stay locked after a login with no password, as over ssh. |
+| Locked or not set up, so nothing was chosen | Unlock it, or run `poimo-agent qa store file`. |
+| The Secret Service is not running, or there is no login keychain | Start it again. The passwords are still there. |
+| This build cannot read passwords saved by another build | Install the signed release, or forget the password with `qa remove` and save it again. |
+
+**On Linux any program that runs as your user can read them**, in the file and in a keyring while it is unlocked. On macOS
+another program is refused.
 
 When poimo-agent stops or restarts, a running check ends with that reason and is not resumed: poimo offers it again.
 

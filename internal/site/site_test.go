@@ -157,3 +157,15 @@ func TestRefreshingTheListForARelease(t *testing.T) {
 		})
 	}
 }
+
+func TestHost(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://Staging.Example.com./login": "staging.example.com", "app.example.com": "app.example.com", "https://a.example.com:443/": "a.example.com",
+		"https://a.example.com:8443": "a.example.com:8443", "http://localhost:3000/x": "localhost:3000", "localhost:3000": "localhost:3000", "https://127.0.0.1": "127.0.0.1:443",
+		"ftp://a.example.com": "", "": "", "not a host": "",
+	} {
+		if got, err := Host(in); got != want || (err == nil) != (want != "") {
+			t.Errorf("Host(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+}

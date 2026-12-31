@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/collies-ai/collie-agent/internal/config"
 	"github.com/collies-ai/collie-agent/internal/discovery"
 	"github.com/collies-ai/collie-agent/internal/machine"
+	"github.com/collies-ai/collie-agent/internal/secrets"
 	"github.com/collies-ai/collie-agent/internal/session"
 	"github.com/collies-ai/collie-agent/internal/site"
 )
@@ -213,24 +215,35 @@ func (a *App) statusBrowser(w io.Writer, p config.Profile, running bool, st *con
 	}
 }
 
-// statusQA tells which projects and codebases have a test account, not the account.
+// statusQA tells which projects and codebases have a test account and where the named ones' passwords are, not the accounts.
 func (a *App) statusQA(w io.Writer, p config.Profile) {
 	accounts, err := p.LoadQAAccounts()
 	if err != nil {
 		fmt.Fprintf(w, "QA accounts: unreadable: %v\n", err)
 		return
 	}
-	if len(accounts) == 0 {
-		return
+	var names []string
+	for _, acc := range accounts {
+		names = append(names, acc.String())
 	}
-	names := make([]string, len(accounts))
-	for i, acc := range accounts {
-		names[i] = acc.String()
+	st, named := a.namedAccounts(p)
+	for _, n := range named {
+		text := n.Project + " account " + n.Account + " on " + string(n.Site)
+		if n.err != nil {
+			text += " (cannot be read)"
+		}
+		names = append(names, text)
 	}
-	fmt.Fprintf(w, "QA accounts: %s\n", strings.Join(names, ", "))
+	if len(names) > 0 {
+		fmt.Fprintf(w, "QA accounts: %s\n", strings.Join(names, ", "))
+	}
+	if !errors.Is(st.Err, secrets.ErrNotChosen) {
+		fmt.Fprintf(w, "QA store:    %s\n", storeState(st))
+	}
 }
 
-// qa manages the test accounts QA sessions sign in with (qa.json). They never leave this machine.
+// qa manages the test accounts QA sessions sign in with: this machine's own (qa.json) and, with --account, the passwords of
+// the project's named ones (secrets.Store). They never leave this machine.
 func (a *App) qa(p config.Profile, args []string) int {
 	if len(args) == 0 {
 		args = []string{"list"}
@@ -238,13 +251,18 @@ func (a *App) qa(p config.Profile, args []string) int {
 	fs := a.newFlagSet("qa " + args[0])
 	project := fs.String("project", "", "the project's slug in poimo, as in its address: poimo.ai/p/<slug>")
 	codebase := fs.String("codebase", "", "only for this codebase (default: the whole project); it wins over the project's account")
-	var appURL, user, siteName *string
+	var appURL, user, named, siteName *string
 	var removeSite *bool
 	switch args[0] {
 	case "set":
 		appURL = fs.String("url", "", "the address of the app to test")
-		user = fs.String("user", "", "the test account's user")
+		user = fs.String("user", "", "the test account's user (its email, with --account)")
+		named = fs.String("account", "", "a test account of the project, by its name in poimo: its password goes to this machine's secret store")
 	case "remove":
+		appURL = fs.String("url", "", "with --account, the address whose password to forget, when it has several")
+		named = fs.String("account", "", "a test account of the project, by its name in poimo")
+	case "store":
+		return a.qaStore(p, args[1:])
 	case "allow-site":
 		siteName = fs.String("site", "", "the other site the account may be typed on, e.g. example.net or its address")
 		removeSite = fs.Bool("remove", false, "do not allow it any longer")
@@ -255,7 +273,7 @@ func (a *App) qa(p config.Profile, args []string) int {
 		}
 		return a.qaList(p)
 	default:
-		fmt.Fprintf(a.Stderr, "poimo-agent: unknown qa command %q (set, list, remove or allow-site)\n", args[0])
+		fmt.Fprintf(a.Stderr, "poimo-agent: unknown qa command %q (set, list, remove, allow-site or store)\n", args[0])
 		return exitUsage
 	}
 	if err := fs.Parse(args[1:]); err != nil {
@@ -270,7 +288,39 @@ func (a *App) qa(p config.Profile, args []string) int {
 		fmt.Fprintf(a.Stderr, "poimo-agent qa %s needs --project, the project's slug in poimo\n", args[0])
 		return exitUsage
 	}
+	// An empty value is most likely a shell variable that is not set. Without --account the command would change this
+	// machine's own account, and without --url another address's password.
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	if given["account"] && *named == "" {
+		fmt.Fprintf(a.Stderr, "poimo-agent qa %s: --account is empty. Nothing was changed\n", args[0])
+		return exitUsage
+	}
+	if given["account"] && given["url"] && *appURL == "" {
+		fmt.Fprintf(a.Stderr, "poimo-agent qa %s: --url is empty. Nothing was changed\n", args[0])
+		return exitUsage
+	}
 	account := config.QAAccount{Project: *project, Codebase: *codebase}
+	if given["account"] {
+		if *codebase != "" {
+			fmt.Fprintf(a.Stderr, "poimo-agent qa %s: a named account is of the whole project: leave --codebase out\n", args[0])
+			return exitUsage
+		}
+		if !accountName.MatchString(*named) {
+			fmt.Fprintf(a.Stderr, "poimo-agent qa %s needs --account, the account's name in poimo, such as owner\n", args[0])
+			return exitUsage
+		}
+		account.AppURL = *appURL
+		if args[0] == "remove" {
+			return a.qaRemoveNamed(p, account, *named)
+		}
+		account.Username = *user
+		return a.qaSetNamed(p, account, *named)
+	}
+	if args[0] == "remove" && *appURL != "" {
+		fmt.Fprintln(a.Stderr, "poimo-agent qa remove takes --url only with --account")
+		return exitUsage
+	}
 	if args[0] == "allow-site" {
 		return a.qaAllowSite(p, account, *siteName, !*removeSite)
 	}
@@ -392,9 +442,9 @@ func (a *App) qaList(p config.Profile) int {
 	if err != nil {
 		return a.fail(err)
 	}
-	if len(accounts) == 0 {
+	entries, err := secrets.Open(p).Entries()
+	if len(accounts) == 0 && len(entries) == 0 && err == nil {
 		fmt.Fprintln(a.Stdout, "No test accounts. Add one with `poimo-agent qa set --project <slug>`.")
-		return exitOK
 	}
 	for _, acc := range accounts {
 		others, err := p.QASites(acc)
@@ -407,11 +457,12 @@ func (a *App) qaList(p config.Profile) int {
 		}
 		fmt.Fprintf(a.Stdout, "%s: %s as %s%s\n", acc, acc.AppURL, acc.Username, also)
 	}
+	a.listNamed(p)
 	return exitOK
 }
 
 // askQAAccount fills in what the flags left out: the address and the user from the account stored before or, on a
-// terminal, by asking; the password always from a prompt that does not show it or, without a terminal, from stdin.
+// terminal, by asking.
 func (a *App) askQAAccount(p config.Profile, q *config.QAAccount) error {
 	accounts, err := p.LoadQAAccounts()
 	if err != nil {
@@ -427,6 +478,12 @@ func (a *App) askQAAccount(p config.Profile, q *config.QAAccount) error {
 			}
 		}
 	}
+	return a.askQARest(q)
+}
+
+// askQARest asks for what an account still lacks; the password always from a prompt that does not show it or, without a
+// terminal, from stdin.
+func (a *App) askQARest(q *config.QAAccount) error {
 	if a.IsTerminal == nil || !a.IsTerminal() {
 		if q.AppURL == "" || q.Username == "" {
 			return errors.New("without a terminal, qa set needs --url and --user, and the password on stdin")

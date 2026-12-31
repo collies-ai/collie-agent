@@ -70,6 +70,11 @@ func (p Profile) QASites(q QAAccount) ([]site.Site, error) {
 
 // AllowQASite lets the account of exactly this project and codebase be typed on another site, or no longer.
 func (p Profile) AllowQASite(q QAAccount, s site.Site, allow bool) error {
+	unlock, err := p.LockSecrets()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	f, err := p.loadQASites()
 	if err != nil {
 		return err
@@ -89,7 +94,8 @@ func (p Profile) AllowQASite(q QAAccount, s site.Site, allow bool) error {
 	return p.saveQASites(f)
 }
 
-// forgetQASites is for an account that is gone: the next one of that project must not get its sites.
+// forgetQASites is for an account that is gone: the next one of that project must not get its sites. Its caller holds the
+// lock.
 func (p Profile) forgetQASites(q QAAccount) error {
 	f, err := p.loadQASites()
 	if err != nil {
