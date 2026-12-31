@@ -27,13 +27,12 @@ import (
 	"github.com/collies-ai/collie-agent/internal/machine"
 )
 
-// qaCLI is a claude that keeps what its QA session was given, by session: its arguments, environment, MCP config and
-// secrets file. FAKE_STAY leaves a process in a session of its own, as Playwright's browser is, and waits.
+// qaCLI is a claude that keeps what its QA session was given, by session: its arguments, environment and MCP config. FAKE_STAY leaves a process in a session of its own, as Playwright's browser is, and waits.
 const qaCLI = `#!/bin/sh
 out="$FAKE_OUT/$POIMO_SESSION_ID"; mkdir -p "$out"
 printf '%s\n' "$@" > "$out/args"; env > "$out/env"; pwd > "$out/pwd"
 cp ../mcp.json "$out/mcp.json"
-if [ -f ../qa-secrets.env ]; then cp -p ../qa-secrets.env "$out/secrets"; fi
+ls -A .. > "$out/session-dir"
 if [ -n "$FAKE_LINE" ]; then echo "$FAKE_LINE"; fi
 if [ -n "$FAKE_STAY" ]; then
   if command -v setsid >/dev/null 2>&1; then setsid sleep 291 >/dev/null 2>&1 & else perl -e 'setpgrp(0,0);exec(@ARGV)' sleep 291 >/dev/null 2>&1 & fi
@@ -68,7 +67,7 @@ func qaEnv(t *testing.T) (m *Manager, api *fakeAPI, out string, logs *syncBuffer
 	t.Cleanup(func() { claudeModes = modes })
 	logs = &syncBuffer{}
 	m.Log = log.New(logs, "", 0)
-	m.QA = &QA{Browser: browser, Program: "/opt/poimo-agent", Server: "https://collies.test", Accounts: func() ([]config.QAAccount, error) {
+	m.QA = &QA{Browser: browser, Program: "/opt/poimo-agent", Server: "https://collies.test", Profile: config.Profile{Name: "default", Dir: filepath.Join(base, "profile")}, Accounts: func() ([]config.QAAccount, error) {
 		return []config.QAAccount{
 			{Project: "shop", AppURL: "https://shop.example.com", Username: "all@example.com", Password: "whole-project"},
 			{Project: "shop", Codebase: "web", AppURL: "https://web.example.com", Username: qaUser, Password: qaPassword},
@@ -125,7 +124,6 @@ func TestAQASessionGetsTheBrowserAndNothingElse(t *testing.T) {
 	}
 
 	b := m.QA.Browser
-	secrets := filepath.Join(dir, "qa-secrets.env")
 	var mcp struct {
 		Servers map[string]struct {
 			Command string
@@ -137,18 +135,16 @@ func TestAQASessionGetsTheBrowserAndNothingElse(t *testing.T) {
 	if len(mcp.Servers) != 3 || mcp.Servers["playwright"].Command != "/opt/poimo-agent" {
 		t.Errorf("MCP servers: %s", config)
 	}
-	if want := []string{"qa-mcp", "browser", "--node", mcp.Servers["playwright"].Args[3], "--server", b.MCPServer(), "--executable", b.Executable(), "--dir", work, "--secrets", secrets}; !slices.Equal(mcp.Servers["playwright"].Args, want) {
+	if want := []string{"qa-mcp", "browser", "--node", mcp.Servers["playwright"].Args[3], "--server", b.MCPServer(), "--executable", b.Executable(), "--dir", work, "--files", filepath.Join(dir, "browser-files"),
+		"--account-dir", filepath.Join(filepath.Dir(m.Dir), "profile"), "--account-profile", "default", "--project", "shop", "--codebase", "web"}; !slices.Equal(mcp.Servers["playwright"].Args, want) {
 		t.Errorf("playwright %q\nwant %q", mcp.Servers["playwright"].Args, want)
 	}
 	if want := []string{"qa-mcp", "upload", "--dir", work, "--origin", "https://collies.test", "--alias", "https://poimo.test"}; !slices.Equal(mcp.Servers["poimo_screenshots"].Args, want) {
 		t.Errorf("upload %q\nwant %q", mcp.Servers["poimo_screenshots"].Args, want)
 	}
 
-	if text := read(t, filepath.Join(got, "secrets")); text != "QA_USERNAME='"+qaUser+"'\nQA_PASSWORD=`"+qaPassword+"`" {
-		t.Errorf("the secrets file is %q", text)
-	}
-	if fi, _ := os.Stat(filepath.Join(got, "secrets")); fi.Mode().Perm() != 0o600 {
-		t.Errorf("the secrets file is %v", fi.Mode())
+	if left := read(t, filepath.Join(got, "session-dir")); strings.Contains(left, "secrets") {
+		t.Errorf("the session dir has %q", left)
 	}
 	environ := read(t, filepath.Join(got, "env"))
 	if strings.Contains(environ, "=inherited") || !strings.Contains(environ, "QA_APP_URL=https://web.example.com") {
@@ -184,7 +180,7 @@ func TestTheAccountsATaskNamesWinOverTheMachines(t *testing.T) {
 		withNone  string
 		neverSaid string
 	}{
-		{"with a machine account", QALaunch{AppURL: "https://web.example.com", Secrets: "qa-secrets.env"}, own, machine, without},
+		{"with a machine account", QALaunch{AppURL: "https://web.example.com", Account: &QAProfileAccount{}}, own, machine, without},
 		{"without one", QALaunch{}, own, without, machine},
 		{"in the owner's Chrome", QALaunch{Chrome: true}, []string{"do not sign in with them here", "call pass_task and say that the task names test accounts"},
 			"use the app as Chrome is already signed in to it", machine},
@@ -234,18 +230,15 @@ func TestThreeQASessionsAtOnce(t *testing.T) {
 		found, _ := filepath.Glob(filepath.Join(out, "*", "browser"))
 		return len(found) == 3
 	})
-	for id, want := range map[string]string{"1": qaPassword, "2": "whole-project"} {
-		if text := read(t, filepath.Join(out, id, "secrets")); !strings.Contains(text, want) {
+	for id, want := range map[string]string{"1": `"--codebase","web"`, "2": `"--codebase",""`} {
+		if text := strings.Join(strings.Fields(read(t, filepath.Join(out, id, "mcp.json"))), ""); !strings.Contains(text, want) || !strings.Contains(text, `"--project","shop"`) {
 			t.Errorf("session %s got %q", id, text)
 		}
 		if pwd := read(t, filepath.Join(out, id, "pwd")); pwd != ScratchPath(filepath.Join(m.Dir, id)) {
 			t.Errorf("session %s ran in %s", id, pwd)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(out, "3", "secrets")); err == nil {
-		t.Error("a project with no account got another's")
-	}
-	if args := read(t, filepath.Join(out, "3", "args")); !strings.Contains(args, "no test account for this project") || strings.Contains(read(t, filepath.Join(out, "3", "mcp.json")), "--secrets") {
+	if args := read(t, filepath.Join(out, "3", "args")); !strings.Contains(args, "no test account for this project") || strings.Contains(read(t, filepath.Join(out, "3", "mcp.json")), "--account-dir") {
 		t.Error("the session with no account was not told so")
 	}
 }
@@ -301,7 +294,7 @@ func TestAQASessionLeftByACrashIsNotResumed(t *testing.T) {
 	m, api, _, _ := qaEnv(t)
 	dir := filepath.Join(m.Dir, "1")
 	_ = os.MkdirAll(ScratchPath(dir), 0o700)
-	_ = os.WriteFile(filepath.Join(dir, secretsFile), []byte("QA_PASSWORD='x'\n"), 0o600)
+	_ = os.MkdirAll(filepath.Join(dir, browserFiles), 0o700)
 	s := qaSession(1, "shop", "web", "web")
 	_ = updateMeta(dir, func(r *worktreeMeta) {
 		r.SessionID, r.Dispatch, r.Agent, r.AgentSession = 1, &s.Dispatch, "claude", "u-1"
@@ -358,8 +351,7 @@ func TestAQASessionThatCannotStartSaysWhy(t *testing.T) {
 		"accounts broken": {func(m *Manager) {
 			m.QA.Accounts = func() ([]config.QAAccount, error) { return nil, errors.New("/home/ana/qa.json") }
 		}, "the test accounts of this machine cannot be read"},
-		"edited by hand":     {func(m *Manager) { m.QA.Accounts = account("two\nlines") }, "must be one line each"},
-		"no form for dotenv": {func(m *Manager) { m.QA.Accounts = account("a'b\"c`d#e") }, "QA_PASSWORD mixes quotes"},
+		"edited by hand": {func(m *Manager) { m.QA.Accounts = account("two\nlines") }, "must be one line each"},
 		"playwright fails": {func(*Manager) {
 			t.Setenv("FAKE_LINE", `{"type":"system","subtype":"init","mcp_servers":[{"name":"poimo_agent","status":"connected"},{"name":"playwright","status":"failed"}]}`)
 			t.Setenv("FAKE_STAY", "1")
@@ -413,18 +405,6 @@ func TestAQASetupDoesNotSeeAnInheritedAccount(t *testing.T) {
 	}
 }
 
-func TestDotenvValue(t *testing.T) {
-	for v, want := range map[string]string{
-		"plain": "'plain'", "a#b": "'a#b'", " lead ": "' lead '", "it's": "`it's`", "it's `x`": "\"it's `x`\"", `a\`: `a\`, `a'b"c` + "`d": `a'b"c` + "`d",
-		"a'b\"c`d#": "", `x #\`: "", `it's ` + "`" + ` \n`: `it's ` + "`" + ` \n`,
-	} {
-		got, ok := dotenvValue(v)
-		if got != want || ok != (want != "") {
-			t.Errorf("dotenvValue(%q) = %q, %v, want %q", v, got, ok, want)
-		}
-	}
-}
-
 func TestOriginOf(t *testing.T) {
 	for in, want := range map[string]string{
 		"https://Poimo.ai/p/x/mcp": "https://poimo.ai", "https://poimo.ai:443": "https://poimo.ai", "http://localhost:3000/mcp": "http://localhost:3000",
@@ -433,57 +413,6 @@ func TestOriginOf(t *testing.T) {
 		if got := originOf(in); got != want {
 			t.Errorf("originOf(%q) = %q, want %q", in, got, want)
 		}
-	}
-}
-
-func TestTheBrowserGuard(t *testing.T) {
-	call := func(name, args string) string {
-		return `{"jsonrpc":"2.0","id":12345678901234567890,"method":"tools/call","params":{"name":"` + name + `","arguments":` + args + `}}`
-	}
-	for line, passes := range map[string]bool{
-		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`:                                    true,
-		`{"jsonrpc":"2.0","method":"notifications/initialized"}`:                            true,
-		call("browser_click", `{"target":"e1"}`):                                            true,
-		call("browser_navigate", `{"url":"https://x.example.com/javascript:"}`):             true,
-		call("browser_navigate", `{"url":"HTTP://localhost:3000"}`):                         true,
-		call("browser_tabs", `{"action":"new","url":"about:blank"}`):                        true,
-		call("browser_tabs", `{"action":"list"}`):                                           true,
-		call("browser_snapshot", `{"filename":null}`):                                       true,
-		call("browser_take_screenshot", `{"filename":"After sign-in.PNG"}`):                 true,
-		call("browser_take_screenshot", `{"filename":"notes.txt"}`):                         false,
-		call("browser_take_screenshot", `{"filename":"../a.png"}`):                          false,
-		call("browser_take_screenshot", `{"filename":"/tmp/a.png"}`):                        false,
-		call("browser_snapshot", `{"filename":"notes.txt"}`):                                false,
-		call("browser_console_messages", `{"filename":"a.png"}`):                            false,
-		call("browser_evaluate", `{"function":"() => 1"}`):                                  false,
-		call("browser_run_code_unsafe", `{"code":"1"}`):                                     false,
-		call("browser_navigate", `{"url":"javascript:alert(1)"}`):                           false,
-		call("browser_navigate", `{"url":" javascript:alert(1)"}`):                          false,
-		call("browser_navigate", `{"url":"java\nscript:alert(1)"}`):                         false,
-		call("browser_navigate", `{"url":"https://x.example.com","url":"javascript:void"}`): false,
-		call("browser_navigate", `{"url":"data:text/html,<script>1</script>"}`):             false,
-		call("browser_tabs", `{"action":"new","url":"file:///etc/passwd"}`):                 false,
-		call("browser_navigate", `{"url":["javascript:alert(1)"]}`):                         false,
-	} {
-		forward, refused := guardBrowserCall([]byte(line))
-		if (forward != nil) != passes || (refused == nil) != passes {
-			t.Errorf("%s: forward %s, refused %v", line, forward, refused)
-		}
-		if refused != nil {
-			if b, _ := json.Marshal(refused); !bytes.Contains(b, []byte(`"id":12345678901234567890`)) || !bytes.Contains(b, []byte(`"isError":true`)) {
-				t.Errorf("the refusal is %s", b)
-			}
-		}
-	}
-	// A batch or anything else that is no single message goes nowhere.
-	for _, line := range []string{"[" + call("browser_evaluate", `{}`) + "]", "nonsense", "null"} {
-		if forward, refused := guardBrowserCall([]byte(line)); forward != nil || refused != nil {
-			t.Errorf("%s: %s %v", line, forward, refused)
-		}
-	}
-	list := withoutDeniedTools([]byte(`{"id":1,"result":{"tools":[{"name":"browser_evaluate"},{"inputSchema":{"properties":{"depth":{},"filename":{}}},"name":"browser_snapshot"},{"name":"browser_click"},{"name":"browser_run_code_unsafe"}]}}`))
-	if string(list) != `{"id":1,"result":{"tools":[{"inputSchema":{"properties":{"depth":{}}},"name":"browser_snapshot"},{"name":"browser_click"}]}}` {
-		t.Errorf("the list is %s", list)
 	}
 }
 
@@ -600,116 +529,4 @@ func TestTheUploadToolSendsOnlyThisSessionsImagesToPoimo(t *testing.T) {
 			t.Errorf("answer %d lacks %s: %s", i+1, want, lines[i])
 		}
 	}
-}
-
-// guarded is a client of the real QA browser behind the guard, as Claude Code is.
-type guarded struct {
-	t    *testing.T
-	in   io.WriteCloser
-	out  *json.Decoder
-	id   int
-	done chan error
-}
-
-func openGuarded(t *testing.T, ctx context.Context, q QABrowserServer) *guarded {
-	inR, inW := io.Pipe()
-	outR, outW := io.Pipe()
-	g := &guarded{t: t, in: inW, out: json.NewDecoder(outR), done: make(chan error, 1)}
-	go func() { err := q.Serve(ctx, inR, outW, io.Discard); outW.Close(); g.done <- err }()
-	g.ask("initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{"roots": map[string]any{}}, "clientInfo": map[string]any{"name": "t", "version": "1"}})
-	fmt.Fprintln(g.in, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
-	return g
-}
-
-func (g *guarded) ask(method string, params any) string {
-	g.id++
-	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": g.id, "method": method, "params": params})
-	fmt.Fprintf(g.in, "%s\n", b)
-	for {
-		var m map[string]any
-		if err := g.out.Decode(&m); err != nil {
-			g.t.Errorf("%s: %v", method, err)
-			return ""
-		}
-		if m["id"] == float64(g.id) {
-			b, _ := json.Marshal(m)
-			return string(b)
-		}
-	}
-}
-
-func (g *guarded) call(tool string, args map[string]any) string {
-	return g.ask("tools/call", map[string]any{"name": tool, "arguments": args})
-}
-
-// The real browser behind the guard: three at once sign in with values that need every form of quoting, no script runs,
-// and none leaves a process, whether its session closes it or is stopped.
-func TestRealQABrowser(t *testing.T) {
-	b := realQABrowser(t)
-	node, bad := b.FindNode(context.Background())
-	if bad != nil {
-		t.Fatal(bad.Message)
-	}
-	base, _ := filepath.EvalSymlinks(t.TempDir())
-	var wg sync.WaitGroup
-	for i, password := range []string{"it's #1", "a'b`c\"d", `x"q" \n $HOME\`} {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			dir := filepath.Join(base, strconv.Itoa(i))
-			_ = os.MkdirAll(dir, 0o700)
-			quoted, ok := dotenvValue(password)
-			if !ok {
-				t.Errorf("%q has no form", password)
-			}
-			secrets := filepath.Join(base, fmt.Sprintf("%d.env", i))
-			_ = os.WriteFile(secrets, []byte("QA_USERNAME='ana'\nQA_PASSWORD="+quoted+"\n"), 0o600)
-			app, signedIn := loginApp(t, "ana", password)
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			g := openGuarded(t, ctx, QABrowserServer{Node: node, Server: b.MCPServer(), Executable: b.Executable(), Dir: dir, Secrets: secrets})
-			if tools := g.ask("tools/list", map[string]any{}); strings.Contains(tools, "browser_evaluate") || !strings.Contains(tools, "browser_navigate") {
-				t.Errorf("tools: %.300s", tools)
-			}
-			g.call("browser_navigate", map[string]any{"url": app.URL})
-			g.call("browser_type", map[string]any{"target": "input[name=user]", "text": "QA_USERNAME"})
-			g.call("browser_type", map[string]any{"target": "input[name=password]", "text": "QA_PASSWORD", "submit": true})
-			if signedIn() != 1 {
-				t.Errorf("%q did not sign in: %s", password, g.call("browser_snapshot", map[string]any{}))
-			}
-			if said := g.call("browser_navigate", map[string]any{"url": "javascript:document.body.innerHTML='scripted'"}); !strings.Contains(said, "opens only whole http") {
-				t.Errorf("javascript: %s", said)
-			}
-			if page := g.call("browser_snapshot", map[string]any{}); strings.Contains(page, "scripted") || !strings.Contains(page, "Welcome") {
-				t.Errorf("the page after it: %s", page)
-			}
-			g.call("browser_take_screenshot", map[string]any{"filename": "result.png"})
-			if _, _, err := (QAUploadServer{Dir: dir}).screenshot("result.png"); err != nil {
-				t.Errorf("the screenshot: %v", err)
-			}
-			if said := g.call("browser_take_screenshot", map[string]any{"filename": "../outside.png"}); !strings.Contains(said, "plain image name") {
-				t.Errorf("a file outside: %s", said)
-			}
-			if len(processesIn(context.Background(), dir)) < 2 {
-				t.Error("its processes were not seen")
-			}
-			if i == 0 {
-				cancel()
-			} else {
-				g.in.Close()
-			}
-			select {
-			case <-g.done:
-			case <-time.After(15 * time.Second):
-				t.Error("the server did not end")
-			}
-			for end := time.Now().Add(5 * time.Second); len(processesIn(context.Background(), dir)) > 0; time.Sleep(100 * time.Millisecond) {
-				if time.Now().After(end) {
-					t.Errorf("a browser still runs in %s", dir)
-					break
-				}
-			}
-		}()
-	}
-	wg.Wait()
 }

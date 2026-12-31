@@ -13,16 +13,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
-
-	"github.com/collies-ai/collie-agent/internal/discovery"
 )
 
 // The MCP servers poimo-agent runs for a QA session, on stdio: one JSON-RPC message per line.
@@ -39,147 +35,6 @@ type rpcMessage struct {
 
 func toolText(text string, failed bool) map[string]any {
 	return map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}, "isError": failed}
-}
-
-// QABrowserServer is Playwright's MCP server for one QA session.
-type QABrowserServer struct {
-	Node, Server, Executable, Dir, Secrets string
-}
-
-// Serve runs Playwright's MCP server between in and out, and keeps from it what would run code in a page: the tools
-// that do, and addresses other than web ones (browser_navigate runs a javascript: address in the page that is open, and a
-// data: page is a script of the agent's own), and the names of files to write, but for a screenshot's. Claude Code denies
-// those tools too; it cannot look at an argument.
-func (q QABrowserServer) Serve(ctx context.Context, in io.Reader, out, errw io.Writer) error {
-	args := []string{q.Server, "--headless", "--isolated", "--ignore-roots", "--executable-path", q.Executable, "--output-dir", q.Dir}
-	if q.Secrets != "" {
-		args = append(args, "--secrets", q.Secrets)
-	}
-	cmd := exec.CommandContext(ctx, q.Node, args...)
-	cmd.Dir = q.Dir
-	cmd.Env = withoutToken(discovery.BrowserEnv(os.Environ()))
-	cmd.Stderr = errw
-	// SIGTERM lets Playwright end the browser, which runs in a process group of its own.
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-	cmd.WaitDelay = 5 * time.Second
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	w := &lineWriter{w: out}
-	go func() {
-		defer stdin.Close() // the session ended: so does Playwright
-		_ = eachLine(in, func(line []byte) error {
-			forward, refused := guardBrowserCall(line)
-			if refused != nil {
-				return w.write(refused)
-			}
-			if forward == nil {
-				return nil
-			}
-			_, err := stdin.Write(append(forward, '\n'))
-			return err
-		})
-	}()
-	err = eachLine(stdout, func(line []byte) error { return w.writeLine(withoutDeniedTools(line)) })
-	return errors.Join(err, cmd.Wait())
-}
-
-// guardBrowserCall is the message to pass on to Playwright, or the answer that refuses it; neither for what is no
-// message. A call is passed on as it was understood here, so Playwright cannot read another one in it.
-func guardBrowserCall(line []byte) (forward []byte, refused any) {
-	var msg map[string]any
-	d := json.NewDecoder(bytes.NewReader(line))
-	d.UseNumber()
-	if d.Decode(&msg) != nil || msg == nil {
-		return nil, nil
-	}
-	if msg["method"] == "tools/call" {
-		if why := refusedBrowserCall(msg["params"]); why != "" {
-			return nil, map[string]any{"jsonrpc": "2.0", "id": msg["id"], "result": toolText(why, true)}
-		}
-	}
-	b, err := json.Marshal(msg)
-	if err != nil {
-		return nil, nil
-	}
-	return b, nil
-}
-
-func refusedBrowserCall(params any) string {
-	p, _ := params.(map[string]any)
-	name, _ := p["name"].(string)
-	if slices.Contains(qaDeniedTools, name) {
-		return name + " is not allowed in a QA session."
-	}
-	args, _ := p["arguments"].(map[string]any)
-	if file, has := args["filename"]; has && file != nil {
-		text, _ := file.(string)
-		if name != qaScreenshotTool {
-			return "A QA session writes no files: leave filename out and read the answer. Only " + qaScreenshotTool + " saves one."
-		}
-		if !imageName.MatchString(text) {
-			return "filename must be a plain image name, such as result.png."
-		}
-	}
-	address, has := args["url"]
-	if !has || address == nil {
-		return ""
-	}
-	text, _ := address.(string)
-	lower := strings.ToLower(text)
-	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") || lower == "about:blank" {
-		return ""
-	}
-	return "A QA session opens only whole http:// and https:// addresses."
-}
-
-// qaScreenshotTool is the one tool that may name the file it writes: an image, right in the session's folder.
-const qaScreenshotTool = "browser_take_screenshot"
-
-var imageName = regexp.MustCompile(`(?i)^[a-z0-9_][a-z0-9_. -]*\.(?:png|jpe?g|webp)$`)
-
-// withoutDeniedTools is a message of Playwright's without the denied tools, nor the file names it would refuse, when it
-// is the list of them.
-func withoutDeniedTools(line []byte) []byte {
-	if !bytes.Contains(line, []byte(`"tools"`)) {
-		return line
-	}
-	var msg map[string]any
-	d := json.NewDecoder(bytes.NewReader(line))
-	d.UseNumber()
-	if d.Decode(&msg) != nil {
-		return line
-	}
-	result, _ := msg["result"].(map[string]any)
-	tools, ok := result["tools"].([]any)
-	if !ok {
-		return line
-	}
-	result["tools"] = slices.DeleteFunc(tools, func(t any) bool {
-		tool, _ := t.(map[string]any)
-		name, _ := tool["name"].(string)
-		return slices.Contains(qaDeniedTools, name)
-	})
-	for _, t := range result["tools"].([]any) {
-		tool, _ := t.(map[string]any)
-		schema, _ := tool["inputSchema"].(map[string]any)
-		if props, _ := schema["properties"].(map[string]any); tool["name"] != qaScreenshotTool {
-			delete(props, "filename")
-		}
-	}
-	b, err := json.Marshal(msg)
-	if err != nil {
-		return line
-	}
-	return b
 }
 
 // QAUploadServer has one tool: it sends an image of Dir to an upload address of Origin, and nowhere else. A

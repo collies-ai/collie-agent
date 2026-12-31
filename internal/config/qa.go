@@ -169,7 +169,8 @@ func (p Profile) SetQAAccount(q QAAccount) error {
 	return p.saveQAAccounts(append(accounts, q))
 }
 
-// RemoveQAAccount forgets the account of exactly this project and codebase, and says whether there was one.
+// RemoveQAAccount forgets the account of exactly this project and codebase, with the sites it was allowed on, and says
+// whether there was one.
 func (p Profile) RemoveQAAccount(project, codebase string) (bool, error) {
 	accounts, err := p.LoadQAAccounts()
 	if err != nil {
@@ -177,6 +178,10 @@ func (p Profile) RemoveQAAccount(project, codebase string) (bool, error) {
 	}
 	for i, a := range accounts {
 		if a.Project == project && a.Codebase == codebase {
+			// The sites first: if that fails, the account is still there to try again.
+			if err := p.forgetQASites(a); err != nil {
+				return true, err
+			}
 			return true, p.saveQAAccounts(append(accounts[:i], accounts[i+1:]...))
 		}
 	}
