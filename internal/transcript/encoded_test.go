@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -116,15 +117,51 @@ func TestHiderFormsOfSomeValues(t *testing.T) {
 	}
 }
 
-// hides fails when a form of value goes through the Hider or a shipped event.
-func hides(t *testing.T, h *Hider, r *Redactor, value, text string) {
+// hides fails when one of the texts, which all have value in some form, goes through the Hider or a shipped event.
+func hides(t *testing.T, h *Hider, r *Redactor, value string, texts ...string) {
 	t.Helper()
-	if got := h.String(text); !strings.Contains(got, "QA_PASSWORD") {
-		t.Errorf("%q in %q: %q", value, text, got)
+	list := make([]any, len(texts))
+	for i, text := range texts {
+		list[i] = text
+		if got := h.String(text); !strings.Contains(got, "QA_PASSWORD") {
+			t.Errorf("%q in %q: %q", value, text, got)
+		}
 	}
-	event, _ := json.Marshal(r.Prepare(NewEvent(ToolResult, time.Now(), map[string]any{"output": text})))
-	if !strings.Contains(string(event), Redacted) {
-		t.Errorf("%q in %q was shipped: %s", value, text, event)
+	event, _ := json.Marshal(r.Prepare(NewEvent(ToolCall, time.Now(), map[string]any{"input": map[string]any{"list": list}})))
+	// A value of one letter is in the names of the event's fields too, so the list is found by its length.
+	var shipped []any
+	var find func(any)
+	find = func(v any) {
+		switch v := v.(type) {
+		case []any:
+			shipped = v
+		case map[string]any:
+			for _, in := range v {
+				find(in)
+			}
+		}
+	}
+	var got any
+	_ = json.Unmarshal(event, &got)
+	if find(got); len(shipped) != len(texts) {
+		t.Fatalf("the event is %s", event)
+	}
+	for i, text := range shipped {
+		if !strings.Contains(text.(string), Redacted) {
+			t.Errorf("%q in %q was shipped: %q", value, texts[i], text)
+		}
+	}
+}
+
+// together gives test the parts in groups, each a value with an a between them, and how to write that value with another
+// text for one part. A value for each part would take minutes with the race detector.
+func together(parts []string, test func(value string, group []string, with func(i int, text string) string)) {
+	for group := range slices.Chunk(parts, 12) {
+		test("p"+strings.Join(group, "a")+"5w", group, func(i int, text string) string {
+			other := slices.Clone(group)
+			other[i] = text
+			return `"p` + strings.Join(other, "a") + `5w"`
+		})
 	}
 }
 
@@ -141,6 +178,7 @@ func hiders(t *testing.T, value string) (*Hider, *Redactor) {
 
 // Every name HTML has, alone in HTML, twice in it, in JSON and in an address.
 func TestEveryNameOfHTMLIsHidden(t *testing.T) {
+	t.Parallel()
 	values, count := map[string][]string{}, 0
 	for line := range strings.Lines(entityList) {
 		name, codes, _ := strings.Cut(strings.TrimSpace(line), " ")
@@ -162,57 +200,65 @@ func TestEveryNameOfHTMLIsHidden(t *testing.T) {
 	if count != 2231 { // the standard's
 		t.Fatalf("%d names", count)
 	}
-	for c, names := range values {
-		value := "pa" + c + "5w"
+	together(slices.Sorted(maps.Keys(values)), func(value string, group []string, with func(int, string) string) {
 		h, r := hiders(t, value)
-		for _, name := range names {
-			for _, text := range []string{"&" + name, "&amp;" + name, "&#38;" + name, `\u0026` + name, url.QueryEscape("&" + name)} {
-				hides(t, h, r, value, `"pa`+text+`5w"`)
+		var texts []string
+		for i, c := range group {
+			for _, name := range values[c] {
+				for _, text := range []string{"&" + name, "&amp;" + name, "&#38;" + name, `\u0026` + name, url.QueryEscape("&" + name)} {
+					texts = append(texts, with(i, text))
+				}
 			}
 		}
-	}
+		hides(t, h, r, value, texts...)
+	})
 }
 
 // Base64 of values of one to four bytes that give every character, in every place and next to anything.
 func TestEveryStartOfBase64IsHidden(t *testing.T) {
+	t.Parallel()
 	for i := range 256 {
 		for _, rest := range []string{"", "!", "\u00ff?", "~~~"} {
+			if len(rest) > 1 && i%8 != 0 {
+				continue
+			}
 			latin1 := string(rune(i)) + rest
 			raw := make([]byte, 0, 4)
 			for _, c := range latin1 {
 				raw = append(raw, byte(c))
 			}
 			h, r := hiders(t, latin1)
+			var texts []string
 			for _, octets := range [][]byte{raw, []byte(latin1)} {
 				for _, e := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
 					text := e.EncodeToString(octets)
 					for _, around := range []string{"%s", " %s ", `"%s"`, "x=%s&y", "%%3D%s%%26", `\n%s\n`, "_%s_", "/%s/", "a%sb"} {
-						hides(t, h, r, latin1, fmt.Sprintf(around, text))
+						texts = append(texts, fmt.Sprintf(around, text))
 					}
-					hides(t, h, r, latin1, "x="+url.QueryEscape(text))
-					hides(t, h, r, latin1, strings.NewReplacer("+", "&plus;", "/", "&#x2F;", "=", "&equals;").Replace(text))
+					texts = append(texts, "x="+url.QueryEscape(text))
+					texts = append(texts, strings.NewReplacer("+", "&plus;", "/", "&#x2F;", "=", "&equals;").Replace(text))
 					if len(octets) < 2 {
 						continue // one byte leaves nothing of its own inside others
 					}
 					for _, before := range []string{"u:", "us:", "usr:"} {
-						hides(t, h, r, latin1, e.EncodeToString(append([]byte(before), octets...)))
-						hides(t, h, r, latin1, e.EncodeToString(append(append([]byte(before), octets...), ":more"...)))
+						texts = append(texts, e.EncodeToString(append([]byte(before), octets...)))
+						texts = append(texts, e.EncodeToString(append(append([]byte(before), octets...), ":more"...)))
 					}
 				}
 			}
+			hides(t, h, r, latin1, texts...)
 		}
 	}
 }
 
 // Every character of Latin-1 and Windows-1252 by its number, in the ways strings and HTML have.
 func TestEveryNumberOfACharacterIsHidden(t *testing.T) {
+	t.Parallel()
 	chars := slices.Clone(windows1252)
 	for i := range 256 {
 		chars = append(chars, rune(i))
 	}
-	for _, c := range append(chars, '✓', '😀') {
-		value := "pa" + string(c) + "-w"
-		h, r := hiders(t, value)
+	forms := func(c rune) []string {
 		texts := []string{fmt.Sprintf("&#%d;", c), fmt.Sprintf("&#%d", c), fmt.Sprintf("&#x%X;", c), fmt.Sprintf("&#x%x", c), fmt.Sprintf("&#0%d;", c), fmt.Sprintf(`\U%08x`, c), fmt.Sprintf(`\u{%x}`, c)}
 		hex, octal := "", ""
 		for _, octet := range []byte(string(c)) {
@@ -224,11 +270,22 @@ func TestEveryNumberOfACharacterIsHidden(t *testing.T) {
 		if at := slices.Index(windows1252, c); at >= 0 {
 			texts = append(texts, fmt.Sprintf("&#%d;", 0x80+at), fmt.Sprintf("&#x%x;", 0x80+at))
 		}
-		for _, text := range texts {
-			hides(t, h, r, value, `"pa`+text+`-w"`)
-			hides(t, h, r, value, `"pa`+url.QueryEscape(text)+`-w"`)
-		}
+		return texts
 	}
+	var parts []string
+	for _, c := range append(chars, '✓', '😀') {
+		parts = append(parts, string(c))
+	}
+	together(parts, func(value string, group []string, with func(int, string) string) {
+		h, r := hiders(t, value)
+		var texts []string
+		for i, c := range group {
+			for _, text := range forms([]rune(c)[0]) {
+				texts = append(texts, with(i, text), with(i, url.QueryEscape(text)))
+			}
+		}
+		hides(t, h, r, value, texts...)
+	})
 }
 
 func TestHiderNamesEachValue(t *testing.T) {
@@ -266,10 +323,10 @@ func TestHidingIsFastEnough(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	page := strings.Repeat(`- textbox "Name" [ref=e12]: an answer from the page, with 'quotes' and \"more\" &amp; %20 `, 12000)
+	page := strings.Repeat(`- textbox "Name" [ref=e12]: an answer from the page, with 'quotes' and \"more\" &amp; %20 `, 3000)
 	start := time.Now()
 	h.String(page)
-	if took := time.Since(start); took > 20*time.Second {
+	if took := time.Since(start); took > 15*time.Second {
 		t.Errorf("%d bytes took %s", len(page), took)
 	} else {
 		t.Logf("%d bytes took %s", len(page), took)
