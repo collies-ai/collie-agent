@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/collies-ai/collie-agent/internal/config"
 	"github.com/collies-ai/collie-agent/internal/session"
 )
 
@@ -14,19 +13,13 @@ func (a *App) qaMCP(args []string) int {
 	fs := flag.NewFlagSet(session.QAMCPCommand, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var (
-		b       session.QABrowserServer
-		u       session.QAUploadServer
-		account session.QAProfileAccount
+		b      session.QABrowserServer
+		u      session.QAUploadServer
+		socket string
 	)
-	fs.StringVar(&b.Node, "node", "", "")
-	fs.StringVar(&b.Server, "server", "", "")
-	fs.StringVar(&b.Executable, "executable", "", "")
+	fs.StringVar(&socket, "socket", "", "")
 	fs.StringVar(&b.Dir, "dir", "", "")
 	fs.StringVar(&b.Files, "files", "", "")
-	fs.StringVar(&account.Profile.Dir, "account-dir", "", "")
-	fs.StringVar(&account.Profile.Name, "account-profile", config.DefaultProfile, "")
-	fs.StringVar(&account.Project, "project", "", "")
-	fs.StringVar(&account.Codebase, "codebase", "", "")
 	fs.StringVar(&u.Origin, "origin", "", "")
 	fs.StringVar(&u.Alias, "alias", "", "")
 	if len(args) == 0 || fs.Parse(args[1:]) != nil || fs.NArg() > 0 || b.Dir == "" {
@@ -36,12 +29,10 @@ func (a *App) qaMCP(args []string) int {
 	var err error
 	switch args[0] {
 	case "browser":
-		if b.Files == "" {
+		if b.Files == "" || socket == "" {
 			return exitUsage
 		}
-		if account.Profile.Dir != "" {
-			b.Values = &account
-		}
+		b.Service = session.QASocket(socket)
 		err = b.Serve(a.ctx(), a.Stdin, a.Stdout, a.Stderr)
 	case "upload":
 		u.Dir = b.Dir

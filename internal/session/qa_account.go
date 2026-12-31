@@ -10,7 +10,7 @@ import (
 	"github.com/collies-ai/collie-agent/internal/site"
 )
 
-// The names a QA session types for this machine's test account.
+// The names a QA session types for this machine's test account. A named account's is in namesOf.
 const (
 	qaUsernameName = "QA_USERNAME"
 	qaPasswordName = "QA_PASSWORD"
@@ -30,11 +30,6 @@ type QAValue struct {
 // String and GoString keep the value out of anything printed.
 func (v QAValue) String() string   { return v.Name }
 func (v QAValue) GoString() string { return "session.QAValue{" + v.Name + "}" }
-
-// QAValues looks up what a session may type. It is asked before every call to the browser, and an error stops the call.
-type QAValues interface {
-	Values(ctx context.Context) ([]QAValue, error)
-}
 
 // QAProfileAccount is the test account qa.json has for exactly this project and codebase.
 type QAProfileAccount struct {

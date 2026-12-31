@@ -367,7 +367,7 @@ func TestQAMCPCommand(t *testing.T) {
 	if code := h.run("qa-mcp", "upload", "--dir", t.TempDir(), "--origin", "https://poimo.test"); code != exitOK || !strings.Contains(h.out.String(), `"name":"upload_screenshot"`) {
 		t.Errorf("upload = %d: %s%s", code, h.out, h.err)
 	}
-	for _, args := range [][]string{{}, {"upload"}, {"other", "--dir", "/x"}, {"browser", "--dir", "/x", "extra"}} {
+	for _, args := range [][]string{{}, {"upload"}, {"other", "--dir", "/x"}, {"browser", "--dir", "/x", "extra"}, {"browser", "--dir", "/x", "--files", "/y"}, {"browser", "--dir", "/x", "--files", "/y", "--socket", "/z", "--node", "/bin/sh"}} {
 		if code := h.run(append([]string{"qa-mcp"}, args...)...); code != exitUsage {
 			t.Errorf("qa-mcp %q = %d", args, code)
 		}

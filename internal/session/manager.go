@@ -58,6 +58,8 @@ type API interface {
 	SessionStarted(ctx context.Context, sessionID int64, sessionURL string, agent *machine.AgentStart, githubLogin string) error
 	// reason says why the session failed when poimo-agent knows (collie's MCP was not available in it), or "".
 	SessionFinished(ctx context.Context, sessionID int64, agent string, exitCode int, usage *machine.Usage, review json.RawMessage, reason string, failure *machine.Failure) error
+	// The test accounts a QA session's task names, while it holds it.
+	TestAccounts(ctx context.Context, sessionID int64) ([]machine.TestAccount, error)
 	// Resuming after a restart: a new token for a session collie still holds, and the suspend/resume events.
 	ReissueSessionToken(ctx context.Context, sessionID int64) (*machine.Reissued, error)
 	SessionSuspended(ctx context.Context, sessionID int64) error
@@ -157,8 +159,9 @@ type Manager struct {
 	busy     map[int64]time.Time   // running sessions kept alive by a background command, since when
 	// agentSessions are the agent session ids running coordinator sessions hold, so two never run one at once.
 	agentSessions map[string]bool
-	qaSecrets     map[int64][]string    // running QA sessions' test account
-	blocks        map[string]agentBlock // agents this machine must not run for now (block)
+	qaSecrets     map[int64][]string             // running QA sessions' test accounts
+	qaRedactors   map[int64]*transcript.Redactor // theirs, one for all of a session: it learns the passwords made in it
+	blocks        map[string]agentBlock          // agents this machine must not run for now (block)
 	onRevoked     func(error)
 	onAuth        func(agent, message string)
 	onLimit       func(agent string, limit UsageLimit)
@@ -823,6 +826,7 @@ func (m *Manager) launch(id int64, done func(), f func()) {
 			delete(m.stopping, id)
 			delete(m.stops, id)
 			delete(m.qaSecrets, id)
+			delete(m.qaRedactors, id)
 			m.mu.Unlock()
 			if done != nil {
 				done()
@@ -1194,7 +1198,9 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 		}
 		if s.Dispatch.Purpose == bindings.QAPurpose {
 			var err error
-			if qa, err = m.prepareQA(ctx, s, dir, worktree); err != nil {
+			qa, err = m.prepareQA(ctx, s, dir, worktree)
+			defer qa.close()
+			if err != nil {
 				return -1, Observed{}, ending{reason: err.Error()}, notStarted{err}
 			}
 			note = qa.note()
@@ -1338,6 +1344,9 @@ func (m *Manager) execute(ctx context.Context, s dispatch.Session, a Adapter, bi
 			return fail(fmt.Errorf("starting %s: %w", a.Binary(), err))
 		}
 		out = r
+	}
+	if qa != nil && qa.service != nil {
+		qa.service.began(cmd.Process.Pid)
 	}
 	started := time.Now()
 	shown := newScreen(started)

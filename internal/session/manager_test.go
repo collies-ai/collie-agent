@@ -79,6 +79,10 @@ func (f *fakeAPI) SessionResumeFailed(_ context.Context, _ int64, reason string)
 	return nil
 }
 
+func (f *fakeAPI) TestAccounts(context.Context, int64) ([]machine.TestAccount, error) {
+	return nil, machine.ErrNoTestAccounts
+}
+
 func (f *fakeAPI) RenewSessionToken(context.Context, int64) (time.Time, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

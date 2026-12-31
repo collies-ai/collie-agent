@@ -17,6 +17,7 @@ import (
 	"github.com/collies-ai/collie-agent/internal/discovery"
 	"github.com/collies-ai/collie-agent/internal/dispatch"
 	"github.com/collies-ai/collie-agent/internal/machine"
+	"github.com/collies-ai/collie-agent/internal/secrets"
 )
 
 // qaMachinePrompt is what a QA session is told about this machine, after collie's prompt (poimo-agent's own).
@@ -34,7 +35,7 @@ type QA struct {
 	Browser discovery.Browser
 	// Accounts reads the test accounts, for each session.
 	Accounts func() ([]config.QAAccount, error)
-	// Profile is where the accounts are: the session's browser server reads its account there itself.
+	// Profile is where the accounts and the saved passwords are.
 	Profile config.Profile
 	// Program is this poimo-agent: it runs the session's MCP servers (QAMCPCommand).
 	Program string
@@ -72,23 +73,30 @@ const browserFiles = "browser-files"
 
 // QALaunch is a QA session's own part of a Launch.
 type QALaunch struct {
-	// Chrome is a session in the person's own Chrome: it has no Node, MCPServer, Executable, Files nor Account.
-	Chrome     bool
-	Program    string // poimo-agent
-	Node       string
-	MCPServer  string // Playwright MCP's entry point
-	Executable string // the browser
+	// Chrome is a session in the person's own Chrome: it has no Socket, Files nor Account.
+	Chrome  bool
+	Program string // poimo-agent
+	Socket  string // qaService's, which says which browser to run and what to type
 	// Shots is the session's working directory: the only folder the agent and the upload tool read from. What the browser
 	// server puts there has no account in it.
 	Shots string
 	Files string // browserFiles
-	// Account says which test account the session types, nil when this machine has none for the project. It has no value.
-	Account *QAProfileAccount
+	// Account says whether this machine has a test account of its own for the project.
+	Account bool
 	AppURL  string
 	Origin  string // the paired server's: the only place a screenshot is sent to
 	// Alias is the origin of the session's MCP address. collie can serve one instance on two domains and writes its
 	// links with that one: an upload link that names it is sent to Origin.
 	Alias string
+
+	service *qaService
+}
+
+// close ends what the session was given.
+func (q *QALaunch) close() {
+	if q != nil && q.service != nil {
+		q.service.close()
+	}
 }
 
 // addServers adds the session's own MCP servers. Their arguments, which anyone on the machine can read, are paths and
@@ -102,10 +110,7 @@ func (q QALaunch) addServers(servers map[string]any) {
 	if q.Chrome {
 		return // Claude Code brings the browser's
 	}
-	browser := []string{QAMCPCommand, "browser", "--node", q.Node, "--server", q.MCPServer, "--executable", q.Executable, "--dir", q.Shots, "--files", q.Files}
-	if a := q.Account; a != nil {
-		browser = append(browser, "--account-dir", a.Profile.Dir, "--account-profile", a.Profile.Name, "--project", a.Project, "--codebase", a.Codebase)
-	}
+	browser := []string{QAMCPCommand, "browser", "--socket", q.Socket, "--dir", q.Shots, "--files", q.Files}
 	servers[qaBrowserServer] = map[string]any{"type": "stdio", "command": q.Program, "args": browser}
 }
 
@@ -138,12 +143,10 @@ func (q QALaunch) note() string {
 	app, signIn := q.AppURL, "to sign in, type the literal words QA_USERNAME and QA_PASSWORD as the whole value of their fields (browser_type or browser_fill_form): "+
 		"poimo-agent types the test account in their place. You never see the values: do not look for them. They are typed only on the account's own site, and the password only in a password field. "+
 		"When one is refused on another site, do not look for another way: call pass_task with the site and the command the refusal gives."
-	if q.Account == nil {
+	if !q.Account {
 		app = "not set here"
 		signIn = "this machine has no test account for this project. If the check needs one to sign in, call pass_task and say so."
 	}
-	signIn = "- If claim_task returns test_accounts, sign in with those accounts as runner_rules say. Do not use QA_USERNAME or QA_PASSWORD then, and do not pass the task because this machine has no test account.\n" +
-		"- If claim_task returns no test_accounts: " + signIn
 	return strings.NewReplacer("{browser}", qaBrowserServer, "{upload}", qaUploadTool, "{app_url}", app, "{sign_in}", signIn).Replace(qaMachinePrompt)
 }
 
@@ -213,8 +216,8 @@ func (m *Manager) canRunQA(agent, binary string) error {
 	return nil
 }
 
-// prepareQA finds the browser and the test account of a QA session, whose browser server reads the values itself. From
-// here on both values are redacted from all the session sends or logs.
+// prepareQA finds the browser and the test account of a QA session, and opens the socket its browser server
+// asks for them. From here on both values are redacted from all the session sends or logs.
 //
 // A session in the person's Chrome gets no account: it uses the app as that Chrome is signed in to it.
 func (m *Manager) prepareQA(ctx context.Context, s dispatch.Session, dir, work string) (*QALaunch, error) {
@@ -225,6 +228,7 @@ func (m *Manager) prepareQA(ctx context.Context, s dispatch.Session, dir, work s
 		return nil, errors.New("the person turned off QA in their own Chrome before the session started")
 	}
 	q := &QALaunch{Program: m.QA.Program, Chrome: chrome, Shots: work, Origin: originOf(m.QA.Server), Alias: originOf(mcpURL(s))}
+	start := QAReply{}
 	if !chrome {
 		b := m.QA.Browser
 		if !b.Installed() {
@@ -236,7 +240,8 @@ func (m *Manager) prepareQA(ctx context.Context, s dispatch.Session, dir, work s
 		if bad != nil {
 			return nil, errors.New("the QA browser does not work: " + discovery.BrowserReasonText(bad.Reason))
 		}
-		q.Node, q.MCPServer, q.Executable, q.Files = node, b.MCPServer(), b.Executable(), filepath.Join(dir, browserFiles)
+		q.Files = filepath.Join(dir, browserFiles)
+		start.Browser.Node, start.Browser.Server, start.Browser.Executable = node, b.MCPServer(), b.Executable()
 	}
 	accounts, err := m.QA.Accounts()
 	if err != nil {
@@ -248,14 +253,9 @@ func (m *Manager) prepareQA(ctx context.Context, s dispatch.Session, dir, work s
 	}
 	acct, ok := config.QAAccountFor(accounts, s.Dispatch.Project, codebase)
 	if !ok {
-		return q, nil
+		return q, m.serveQA(s, q, start, nil, dir)
 	}
-	m.mu.Lock()
-	if m.qaSecrets == nil {
-		m.qaSecrets = map[int64][]string{}
-	}
-	m.qaSecrets[s.ID] = []string{acct.Username, acct.Password}
-	m.mu.Unlock()
+	m.learnQA(s.ID, acct.Username, acct.Password)
 	if chrome {
 		if err := acct.ValidateAppURL(); err != nil {
 			return nil, fmt.Errorf("the test account on this machine is not valid: %w", err)
@@ -267,8 +267,37 @@ func (m *Manager) prepareQA(ctx context.Context, s dispatch.Session, dir, work s
 		return nil, fmt.Errorf("the test account on this machine is not valid: %w", err)
 	}
 	q.AppURL = acct.AppURL
-	q.Account = &QAProfileAccount{Profile: m.QA.Profile, Project: acct.Project, Codebase: acct.Codebase}
-	return q, nil
+	q.Account = true
+	return q, m.serveQA(s, q, start, &QAProfileAccount{Profile: m.QA.Profile, Project: acct.Project, Codebase: acct.Codebase, account: &acct}, dir)
+}
+
+// serveQA opens the session's socket. One in the person's Chrome needs none.
+func (m *Manager) serveQA(s dispatch.Session, q *QALaunch, start QAReply, own *QAProfileAccount, dir string) (err error) {
+	if q.Chrome {
+		return nil
+	}
+	q.service = newQAService(m.API, s.ID, s.Dispatch.Project, secrets.Open(m.QA.Profile))
+	q.service.start, q.service.own, q.service.program, q.service.logf = start, own, m.QA.Program, m.logf
+	q.service.teach = func(value string) { m.learnQA(s.ID, value) }
+	if q.Socket, err = q.service.listen(dir); err != nil {
+		return errors.New("the private socket of the session's browser could not be opened")
+	}
+	return nil
+}
+
+// learnQA keeps values out of all a session logs and sends from now on.
+func (m *Manager) learnQA(id int64, values ...string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.qaSecrets == nil {
+		m.qaSecrets = map[int64][]string{}
+	}
+	m.qaSecrets[id] = append(m.qaSecrets[id], values...)
+	if r := m.qaRedactors[id]; r != nil {
+		for _, v := range values {
+			r.AddExact(v)
+		}
+	}
 }
 
 // originOf is the scheme and host of an address, without the scheme's own port, or "".

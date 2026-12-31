@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/collies-ai/collie-agent/internal/config"
+	"github.com/collies-ai/collie-agent/internal/machine"
 )
 
 // fakePlaywrightEnv makes this test binary a stand-in for Playwright's MCP server, which keeps what it was sent in the
@@ -23,6 +24,10 @@ import (
 const fakePlaywrightEnv, fakeOriginEnv = "POIMO_FAKE_PLAYWRIGHT", "POIMO_FAKE_ORIGIN"
 
 func TestMain(m *testing.M) {
+	if os.Getenv(askEnv) != "" {
+		askAsAProgram()
+		os.Exit(0)
+	}
 	if log := os.Getenv(fakePlaywrightEnv); log != "" {
 		fakePlaywright(log)
 		os.Exit(0)
@@ -63,7 +68,7 @@ func fakePlaywright(log string) {
 			result = map[string]any{"tools": []any{tool("browser_evaluate"), tool("browser_snapshot", "depth", "filename"), tool("browser_click"),
 				tool("browser_take_screenshot", "filename"), tool("browser_run_code_unsafe"), tool("webmcp_from_a_page")}}
 		case m.Params.Name == "browser_run_code_unsafe":
-			said := map[string]any{"origin": os.Getenv(fakeOriginEnv)}
+			said := map[string]any{"origin": os.Getenv(fakeOriginEnv), "room": -1}
 			if strings.Contains(code, "dispatchEvent") {
 				said = map[string]any{"why": "typed"}
 			}
@@ -164,7 +169,7 @@ func (g *guarded) call(tool string, args map[string]any) string {
 }
 
 // fakeGuarded is the server with the stand-in for Playwright, and what that one was sent.
-func fakeGuarded(t *testing.T, values QAValues, origin string) (g *guarded, dir string, sent func() string) {
+func fakeGuarded(t *testing.T, account *QAProfileAccount, origin string) (g *guarded, dir string, sent func() string) {
 	t.Helper()
 	base, _ := filepath.EvalSymlinks(t.TempDir())
 	dir = filepath.Join(base, "work")
@@ -172,7 +177,7 @@ func fakeGuarded(t *testing.T, values QAValues, origin string) (g *guarded, dir 
 	log := filepath.Join(base, "sent")
 	t.Setenv(fakePlaywrightEnv, log)
 	t.Setenv(fakeOriginEnv, origin)
-	g = openGuarded(t, context.Background(), QABrowserServer{Node: os.Args[0], Server: "mcp", Dir: dir, Files: filepath.Join(base, browserFiles), Values: values})
+	g = openGuarded(t, context.Background(), QABrowserServer{Dir: dir, Files: filepath.Join(base, browserFiles), Service: ownService(account, os.Args[0], "mcp", "")})
 	t.Cleanup(func() {
 		g.in.Close()
 		select {
@@ -187,6 +192,14 @@ func fakeGuarded(t *testing.T, values QAValues, origin string) (g *guarded, dir 
 	return g, dir, func() string { b, _ := os.ReadFile(log); return string(b) }
 }
 
+// ownService is the service of a session whose task names no account, with this machine's own one, or nil.
+func ownService(account *QAProfileAccount, node, server, executable string) *qaService {
+	q := newQAService(&heldAccounts{err: machine.ErrNoTestAccounts}, 1, "shop", nil)
+	q.own = account
+	q.start.Browser.Node, q.start.Browser.Server, q.start.Browser.Executable = node, server, executable
+	return q
+}
+
 func shopAccount(t *testing.T) *QAProfileAccount {
 	return &QAProfileAccount{Profile: qaProfile(t, config.QAAccount{Project: "shop", AppURL: "https://app.example.com", Username: qaUser, Password: qaPassword}), Project: "shop"}
 }
@@ -199,7 +212,7 @@ func TestTheBrowserServerPassesOnOnlyWhatASessionMayDo(t *testing.T) {
 			t.Errorf("%s is listed", not)
 		}
 	}
-	if strings.Count(list, `"filename"`) != 1 || strings.Count(list, `"name"`) != 3 {
+	if strings.Count(list, `"filename"`) != 1 || strings.Count(list, `"name"`) != 3+len(passwordTools) {
 		t.Errorf("the list is %s", list)
 	}
 	for _, c := range []struct {
@@ -418,7 +431,7 @@ func TestOnlyTheFolderOfThisRunIsRemoved(t *testing.T) {
 	kept := filepath.Join(files, "mine", "notes.txt")
 	_ = os.MkdirAll(filepath.Dir(kept), 0o700)
 	_ = os.WriteFile(kept, []byte("x"), 0o600)
-	q := QABrowserServer{Node: "/nonexistent", Dir: t.TempDir(), Files: files}
+	q := QABrowserServer{Dir: t.TempDir(), Files: files, Service: ownService(nil, "/nonexistent", "", "")}
 	if err := q.Serve(context.Background(), strings.NewReader(""), io.Discard, io.Discard); err == nil {
 		t.Error("it started")
 	}
@@ -430,16 +443,16 @@ func TestOnlyTheFolderOfThisRunIsRemoved(t *testing.T) {
 	}
 }
 
-type noValues struct{ err error }
+type noService struct{ err error }
 
-func (n noValues) Values(context.Context) ([]QAValue, error) { return nil, n.err }
+func (n noService) Ask(context.Context, QARequest) (QAReply, error) { return QAReply{}, n.err }
 
 func TestTheBrowserDoesNotStartWithoutItsAccount(t *testing.T) {
-	for name, values := range map[string]QAValues{
-		"the lookup fails": noValues{errors.New("no account here")},
-		"it was removed":   &QAProfileAccount{Profile: qaProfile(t), Project: "shop"},
+	for name, service := range map[string]QAService{
+		"the lookup fails": noService{errors.New("no account here")},
+		"it was removed":   ownService(&QAProfileAccount{Profile: qaProfile(t), Project: "shop"}, "/nonexistent", "", ""),
 	} {
-		q := QABrowserServer{Node: "/nonexistent", Dir: t.TempDir(), Files: filepath.Join(t.TempDir(), "f"), Values: values}
+		q := QABrowserServer{Dir: t.TempDir(), Files: filepath.Join(t.TempDir(), "f"), Service: service}
 		if err := q.Serve(context.Background(), strings.NewReader(""), io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "account") {
 			t.Errorf("%s: %v", name, err)
 		}
