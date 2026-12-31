@@ -334,7 +334,7 @@ func TestTheTestAccountNeverLeavesTheMachine(t *testing.T) {
 			t.Errorf("a request has %q", private)
 		}
 	}
-	if fmt.Sprint(got["qa_accounts"]) != "[map[codebase:<nil> project:shop] map[codebase:web project:shop]]" {
+	if fmt.Sprint(got["qa_accounts"]) != "[map[account:<nil> codebase:<nil> hosts:<nil> project:shop readable:true reason:<nil> site:<nil>] map[account:<nil> codebase:web hosts:<nil> project:shop readable:true reason:<nil> site:<nil>]]" {
 		t.Errorf("qa_accounts = %v", got["qa_accounts"])
 	}
 	if b := got["browser"].(map[string]any); b["status"] != "failed" || b["reason"] != "launch_failed" || b["message"] != "local detail" {

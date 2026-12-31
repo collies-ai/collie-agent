@@ -47,6 +47,30 @@ func Of(address string) (Site, error) {
 	return s, err
 }
 
+// Host is an address's exact host, with its port when it is not the usual one, in one form only. Two hosts of one site can
+// be two apps (staging and production).
+func Host(address string) (string, error) {
+	s, err := Of(address)
+	if err != nil {
+		return "", err
+	}
+	if !strings.Contains(address, "://") {
+		address = "https://" + address
+	}
+	u, err := url.Parse(address)
+	if err != nil {
+		return "", errAddress
+	}
+	host := hostname(u)
+	if _, err := netip.ParseAddr(host); err == nil || local(host) {
+		return string(s), nil // it has the port
+	}
+	if port := u.Port(); port != "" && port != map[string]string{"http": "80", "https": "443"}[u.Scheme] {
+		return host + ":" + port, nil
+	}
+	return host, nil
+}
+
 // Secure says whether an account is typed in pages of this address: they are https, or of this machine.
 func Secure(address string) bool {
 	_, secure, err := of(address)

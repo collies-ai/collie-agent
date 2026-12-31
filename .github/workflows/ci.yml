@@ -26,6 +26,13 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
       - run: go vet ./...
+      # internal/secrets tests a real keyring, each on a message bus of its own. The variable makes them fail, not skip.
+      - name: gnome-keyring
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends dbus gnome-keyring
+          echo POIMO_TEST_SECRET_SERVICE=1 >> "$GITHUB_ENV"
       - run: go test -race ./...
 
   build:

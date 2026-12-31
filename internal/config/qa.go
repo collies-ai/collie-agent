@@ -156,6 +156,11 @@ func (p Profile) SetQAAccount(q QAAccount) error {
 	if err := q.Validate(); err != nil {
 		return err
 	}
+	unlock, err := p.LockSecrets()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	accounts, err := p.LoadQAAccounts()
 	if err != nil {
 		return err
@@ -172,6 +177,11 @@ func (p Profile) SetQAAccount(q QAAccount) error {
 // RemoveQAAccount forgets the account of exactly this project and codebase, with the sites it was allowed on, and says
 // whether there was one.
 func (p Profile) RemoveQAAccount(project, codebase string) (bool, error) {
+	unlock, err := p.LockSecrets()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	accounts, err := p.LoadQAAccounts()
 	if err != nil {
 		return false, err
