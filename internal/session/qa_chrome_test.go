@@ -45,7 +45,8 @@ func TestAQASessionInThePersonsChrome(t *testing.T) {
 			t.Errorf("%s is not denied", tool)
 		}
 	}
-	for _, want := range []string{"save_to_disk: true", "close every tab you opened", "call pass_task with what happened", "https://web.example.com", "There is no test account here"} {
+	for _, want := range []string{"save_to_disk: true", "close every tab you opened", "call pass_task with what happened", "https://web.example.com", "If claim_task returns no test_accounts: there is no test account here",
+		"If claim_task returns test_accounts, do not sign in with them here", "call pass_task and say that the task names test accounts"} {
 		if !strings.Contains(strings.Join(args, "\n"), want) {
 			t.Errorf("the prompt lacks %q", want)
 		}

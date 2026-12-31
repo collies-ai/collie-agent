@@ -167,6 +167,54 @@ func TestAQASessionGetsTheBrowserAndNothingElse(t *testing.T) {
 	}
 }
 
+// The accounts a task names win over the machine's; without them, each session signs in as before.
+func TestTheAccountsATaskNamesWinOverTheMachines(t *testing.T) {
+	// Word for word in poimo's Runner::QA_PROMPT too, in the same place.
+	if want := "compare with verify_expected. If claim_task returns test_accounts, sign in with those accounts as runner_rules say, " +
+		"not with the test account from this machine. Take the screenshots"; !strings.Contains(qaPrompt, want) {
+		t.Errorf("the QA prompt lacks %q", want)
+	}
+	const named, none = "- If claim_task returns test_accounts, ", "- If claim_task returns no test_accounts: "
+	const machine, without = "type the literal words QA_USERNAME and QA_PASSWORD", "this machine has no test account for this project. If the check needs one to sign in, call pass_task and say so."
+	own := []string{"sign in with those accounts as runner_rules say", "Do not use QA_USERNAME or QA_PASSWORD", "do not pass the task because this machine has no test account"}
+	for _, c := range []struct {
+		name      string
+		launch    QALaunch
+		withNamed []string
+		withNone  string
+		neverSaid string
+	}{
+		{"with a machine account", QALaunch{AppURL: "https://web.example.com", Secrets: "qa-secrets.env"}, own, machine, without},
+		{"without one", QALaunch{}, own, without, machine},
+		{"in the owner's Chrome", QALaunch{Chrome: true}, []string{"do not sign in with them here", "call pass_task and say that the task names test accounts"},
+			"use the app as Chrome is already signed in to it", machine},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			note := c.launch.note()
+			line := func(prefix string) string {
+				for _, l := range strings.Split(note, "\n") {
+					if strings.HasPrefix(l, prefix) {
+						return l
+					}
+				}
+				t.Fatalf("no line starts with %q in:\n%s", prefix, note)
+				return ""
+			}
+			for _, want := range c.withNamed {
+				if l := line(named); !strings.Contains(l, want) {
+					t.Errorf("%q lacks %q", l, want)
+				}
+			}
+			if l := line(none); !strings.Contains(l, c.withNone) {
+				t.Errorf("%q lacks %q", l, c.withNone)
+			}
+			if strings.Contains(note, c.neverSaid) {
+				t.Errorf("it says %q", c.neverSaid)
+			}
+		})
+	}
+}
+
 // Three checks of a whole-project binding at once, each in its own folder with its own account, or none.
 func TestThreeQASessionsAtOnce(t *testing.T) {
 	m, _, out, _ := qaEnv(t)
