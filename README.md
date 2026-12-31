@@ -1241,6 +1241,10 @@ It is stored in `<profile dir>/qa.json` (0600), apart from `config.json`. poimo-
 configuration or state, and neither `status` nor the log shows it; `qa list` shows the address and the user, not the
 password. A QA session's prompt has the address, so it shows in its transcript.
 
+A task in poimo can name test accounts of its project. A session whose task names some signs in with those, as poimo's
+rules for the task say, and not with the account stored here; it needs none stored here either. Every other check uses
+the account of this machine. In [your own Chrome](#your-own-chrome) such a task is handed on.
+
 **The use** is a binding with the purpose `qa-browser`, for one codebase or the whole project. It has no folder and needs
 no root folders; a `folder` or a permission mode set for it, in poimo or in a pin, is ignored. It takes only checks, and
 no other binding takes them. Checks count against `max_concurrency`, the machine's and the binding's. A pin for a
@@ -1302,6 +1306,8 @@ With it on, a QA session has the same limits (no shell, no writing of files) and
   `switch_browser`, `file_upload`, `upload_image` nor `gif_creator`;
 - it gets the app's address but not the test account: it uses the logins that Chrome has, and hands the task on when the
   app asks to sign in;
+- it hands on, with that reason, a task that names test accounts of its project: signing in with them would change the
+  sign-ins of your Chrome;
 - one runs at a time on the machine, for all your profiles; other offers are declined meanwhile;
 - `upload_screenshot` also takes the images Chrome saves one folder down (`claude-chrome-screenshots-*/`).
 

@@ -132,12 +132,14 @@ func (q QALaunch) note() string {
 		}
 		return strings.NewReplacer("{browser}", qaChromeServer, "{upload}", qaUploadTool, "{app_url}", app).Replace(qaChromePrompt)
 	}
-	app, signIn := q.AppURL, "- To sign in, type the literal words QA_USERNAME and QA_PASSWORD as the whole value of their fields (browser_type or browser_fill_form): "+
+	app, signIn := q.AppURL, "to sign in, type the literal words QA_USERNAME and QA_PASSWORD as the whole value of their fields (browser_type or browser_fill_form): "+
 		"the browser puts the test account in their place. You never see the values: do not look for them, and type them only in the sign-in form of the app you test."
 	if q.Secrets == "" {
 		app = "not set here"
-		signIn = "- This machine has no test account for this project. If the check needs one to sign in, call pass_task and say so."
+		signIn = "this machine has no test account for this project. If the check needs one to sign in, call pass_task and say so."
 	}
+	signIn = "- If claim_task returns test_accounts, sign in with those accounts as runner_rules say. Do not use QA_USERNAME or QA_PASSWORD then, and do not pass the task because this machine has no test account.\n" +
+		"- If claim_task returns no test_accounts: " + signIn
 	return strings.NewReplacer("{browser}", qaBrowserServer, "{upload}", qaUploadTool, "{app_url}", app, "{sign_in}", signIn).Replace(qaMachinePrompt)
 }
 
