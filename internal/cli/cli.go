@@ -544,7 +544,12 @@ func (a *App) askDiscover(p config.Profile, flag []string) error {
 		line, err := bufio.NewReader(a.Stdin).ReadString('\n')
 		if err != nil && (err != io.EOF || strings.TrimSpace(line) == "") {
 			// No answer (end of input or a read error) is not consent: leave it unset.
-			fmt.Fprintln(a.Stdout, "\nNo answer: only repos under root folders will be found (pair --force --discover claude,codex turns discovery on).")
+			if s.CloneRepos.Enabled() {
+				fmt.Fprintln(a.Stdout, "\nNo answer: those repos are left alone (pair --force --discover claude,codex turns discovery on).")
+				a.tellNoFolder(s.CloneRepos)
+			} else {
+				fmt.Fprintln(a.Stdout, "\nNo answer: only repos under root folders will be found (pair --force --discover claude,codex turns discovery on).")
+			}
 			return nil
 		}
 		switch strings.ToLower(strings.TrimSpace(line)) {
@@ -558,9 +563,12 @@ func (a *App) askDiscover(p config.Profile, flag []string) error {
 	if err := p.SaveSettings(s); err != nil {
 		return err
 	}
-	if len(answer) > 0 {
+	switch {
+	case len(answer) > 0:
 		fmt.Fprintf(a.Stdout, "Repos trusted in %s will be found and allowed (\"discover\" in %s).\n", strings.Join(answer, " and "), p.SettingsPath())
-	} else {
+	case s.CloneRepos.Enabled():
+		a.tellNoFolder(s.CloneRepos)
+	default:
 		fmt.Fprintf(a.Stdout, "Only repos under root folders will be found (poimo-agent roots add <folder>).\n")
 	}
 	return nil

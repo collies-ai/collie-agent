@@ -50,7 +50,7 @@ and moves over by itself the first time its service runs a release from after it
 
 ```sh
 poimo-agent pair               # shows a code and opens collie in the browser; approve it there
-poimo-agent roots add ~/code   # optional: to work in checkouts of yours (see Discovery below)
+poimo-agent roots add ~/code   # optional: only to work in checkouts of yours, or with cloning off (see Discovery below)
 poimo-agent service install    # launchd user agent on macOS, systemd user unit on Linux
 poimo-agent status             # pairing, connection, roots, repos, git, bindings and service: what is wrong and how to fix it
 ```
@@ -79,6 +79,10 @@ exact repo folders may be bound (see Discovery below). It asks only on a termina
 `/dev/null` is not one), and only when `config.json` has no answer yet, so `pair --force` keeps an earlier one. No
 answer (end of input) leaves it unset. `--discover claude,codex` (or `claude`, `codex`, `none`) answers
 it from a script.
+
+Without those repos no folder is needed either while cloning is on: `pair` ends saying that poimo-agent makes its own
+clones once you say yes in poimo. With cloning off, repositories are found only under root folders, so it asks you to add one
+with `poimo-agent roots add <folder>`.
 
 #### From a script or a coding agent
 
