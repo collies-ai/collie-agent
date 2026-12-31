@@ -15,6 +15,8 @@ import (
 	"github.com/collies-ai/collie-agent/internal/config"
 	"github.com/collies-ai/collie-agent/internal/discovery"
 	"github.com/collies-ai/collie-agent/internal/machine"
+	"github.com/collies-ai/collie-agent/internal/session"
+	"github.com/collies-ai/collie-agent/internal/site"
 )
 
 // qaBrowser is the profile's QA browser.
@@ -236,12 +238,16 @@ func (a *App) qa(p config.Profile, args []string) int {
 	fs := a.newFlagSet("qa " + args[0])
 	project := fs.String("project", "", "the project's slug in poimo, as in its address: poimo.ai/p/<slug>")
 	codebase := fs.String("codebase", "", "only for this codebase (default: the whole project); it wins over the project's account")
-	var appURL, user *string
+	var appURL, user, siteName *string
+	var removeSite *bool
 	switch args[0] {
 	case "set":
 		appURL = fs.String("url", "", "the address of the app to test")
 		user = fs.String("user", "", "the test account's user")
 	case "remove":
+	case "allow-site":
+		siteName = fs.String("site", "", "the other site the account may be typed on, e.g. example.net or its address")
+		removeSite = fs.Bool("remove", false, "do not allow it any longer")
 	case "list":
 		if len(args) > 1 {
 			fmt.Fprintln(a.Stderr, "usage: poimo-agent qa list")
@@ -249,7 +255,7 @@ func (a *App) qa(p config.Profile, args []string) int {
 		}
 		return a.qaList(p)
 	default:
-		fmt.Fprintf(a.Stderr, "poimo-agent: unknown qa command %q (set, list or remove)\n", args[0])
+		fmt.Fprintf(a.Stderr, "poimo-agent: unknown qa command %q (set, list, remove or allow-site)\n", args[0])
 		return exitUsage
 	}
 	if err := fs.Parse(args[1:]); err != nil {
@@ -265,6 +271,9 @@ func (a *App) qa(p config.Profile, args []string) int {
 		return exitUsage
 	}
 	account := config.QAAccount{Project: *project, Codebase: *codebase}
+	if args[0] == "allow-site" {
+		return a.qaAllowSite(p, account, *siteName, !*removeSite)
+	}
 	if args[0] == "remove" {
 		found, err := p.RemoveQAAccount(*project, *codebase)
 		if err != nil {
@@ -284,7 +293,46 @@ func (a *App) qa(p config.Profile, args []string) int {
 		return a.fail(err)
 	}
 	fmt.Fprintf(a.Stdout, "Saved the test account of %s in %s. It stays on this machine.\n", account, p.QAPath())
+	if own, err := site.Of(account.AppURL); err == nil {
+		fmt.Fprintf(a.Stdout, "QA sessions type it only on %s. Allow another site it signs in on with `%s SITE`.\n", own, session.QAAllowSiteCommand(p, account))
+	}
+	if !site.Secure(account.AppURL) {
+		fmt.Fprintln(a.Stderr, "warning: its address is http on another machine, and QA sessions type an account only in https pages and in those of this machine.")
+	}
 	a.warnUnusedQAAccount(p, account)
+	return exitOK
+}
+
+// qaAllowSite lets an account be typed on another site besides the one of its address, or no longer.
+func (a *App) qaAllowSite(p config.Profile, account config.QAAccount, name string, allow bool) int {
+	s, err := site.Of(name)
+	if err != nil {
+		fmt.Fprintln(a.Stderr, "poimo-agent qa allow-site needs --site, a site such as example.net or an address of it")
+		return exitUsage
+	}
+	accounts, err := p.LoadQAAccounts()
+	if err != nil {
+		return a.fail(err)
+	}
+	i := slices.IndexFunc(accounts, func(q config.QAAccount) bool { return q.Project == account.Project && q.Codebase == account.Codebase })
+	if i < 0 {
+		return a.fail(fmt.Errorf("there is no test account for %s", account))
+	}
+	if own, err := site.Of(accounts[i].AppURL); err == nil && own == s {
+		if !allow {
+			return a.fail(fmt.Errorf("%s is the site of the account's own address: change that with qa set", s))
+		}
+		fmt.Fprintf(a.Stdout, "Nothing to do: %s is the site of the account's own address.\n", s)
+		return exitOK
+	}
+	if err := p.AllowQASite(account, s, allow); err != nil {
+		return a.fail(err)
+	}
+	if !allow {
+		fmt.Fprintf(a.Stdout, "QA sessions no longer type the test account of %s on %s.\n", account, s)
+		return exitOK
+	}
+	fmt.Fprintf(a.Stdout, "QA sessions may now type the test account of %s on %s too, running ones included. Take it back with --remove.\n", account, s)
 	return exitOK
 }
 
@@ -349,7 +397,15 @@ func (a *App) qaList(p config.Profile) int {
 		return exitOK
 	}
 	for _, acc := range accounts {
-		fmt.Fprintf(a.Stdout, "%s: %s as %s\n", acc, acc.AppURL, acc.Username)
+		others, err := p.QASites(acc)
+		if err != nil {
+			return a.fail(err)
+		}
+		also := ""
+		for _, s := range others {
+			also += ", also on " + string(s)
+		}
+		fmt.Fprintf(a.Stdout, "%s: %s as %s%s\n", acc, acc.AppURL, acc.Username, also)
 	}
 	return exitOK
 }

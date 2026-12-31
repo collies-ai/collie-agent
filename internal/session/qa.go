@@ -34,6 +34,8 @@ type QA struct {
 	Browser discovery.Browser
 	// Accounts reads the test accounts, for each session.
 	Accounts func() ([]config.QAAccount, error)
+	// Profile is where the accounts are: the session's browser server reads its account there itself.
+	Profile config.Profile
 	// Program is this poimo-agent: it runs the session's MCP servers (QAMCPCommand).
 	Program string
 	// Server is the server this machine is paired with: a screenshot goes only there.
@@ -58,29 +60,30 @@ const (
 // qaServers are those servers as a person reads them: the session cannot do its job without any of them.
 var qaServers = map[string]string{qaBrowserServer: "browser", qaChromeServer: "connection to Chrome", qaUploadServer: "upload tool"}
 
-// qaDeniedTools run code in a page. A script can hand over the password in a shape nothing redacts.
+// qaDeniedTools run code in a page. qaBrowserTools does not have them either; this keeps them from Claude Code's list.
 var qaDeniedTools = []string{"browser_evaluate", "browser_run_code_unsafe"}
 
 // qaDeniedChromeTools are the tools of Claude in Chrome a session does not get: the one that runs code in a page, the
 // ones that could move it to a Chrome on another computer, and the ones that take files in or out.
 var qaDeniedChromeTools = []string{"javascript_tool", "select_browser", "switch_browser", "file_upload", "upload_image", "gif_creator"}
 
-// secretsFile, in the session dir and never in the folder the agent works in, has the test account for Playwright.
-const secretsFile = "qa-secrets.env"
+// browserFiles, in the session dir and never in the folder the agent works in, is where Playwright writes.
+const browserFiles = "browser-files"
 
 // QALaunch is a QA session's own part of a Launch.
 type QALaunch struct {
-	// Chrome is a session in the person's own Chrome: it has no Node, MCPServer, Executable nor Secrets.
+	// Chrome is a session in the person's own Chrome: it has no Node, MCPServer, Executable, Files nor Account.
 	Chrome     bool
 	Program    string // poimo-agent
 	Node       string
 	MCPServer  string // Playwright MCP's entry point
 	Executable string // the browser
-	// Shots is the only folder the browser writes to and the upload tool reads from: the session's working directory,
-	// where Playwright also puts a file the agent named itself.
+	// Shots is the session's working directory: the only folder the agent and the upload tool read from. What the browser
+	// server puts there has no account in it.
 	Shots string
-	// Secrets is the file with the test account, "" when this machine has none for the project.
-	Secrets string
+	Files string // browserFiles
+	// Account says which test account the session types, nil when this machine has none for the project. It has no value.
+	Account *QAProfileAccount
 	AppURL  string
 	Origin  string // the paired server's: the only place a screenshot is sent to
 	// Alias is the origin of the session's MCP address. collie can serve one instance on two domains and writes its
@@ -99,9 +102,9 @@ func (q QALaunch) addServers(servers map[string]any) {
 	if q.Chrome {
 		return // Claude Code brings the browser's
 	}
-	browser := []string{QAMCPCommand, "browser", "--node", q.Node, "--server", q.MCPServer, "--executable", q.Executable, "--dir", q.Shots}
-	if q.Secrets != "" {
-		browser = append(browser, "--secrets", q.Secrets)
+	browser := []string{QAMCPCommand, "browser", "--node", q.Node, "--server", q.MCPServer, "--executable", q.Executable, "--dir", q.Shots, "--files", q.Files}
+	if a := q.Account; a != nil {
+		browser = append(browser, "--account-dir", a.Profile.Dir, "--account-profile", a.Profile.Name, "--project", a.Project, "--codebase", a.Codebase)
 	}
 	servers[qaBrowserServer] = map[string]any{"type": "stdio", "command": q.Program, "args": browser}
 }
@@ -133,8 +136,9 @@ func (q QALaunch) note() string {
 		return strings.NewReplacer("{browser}", qaChromeServer, "{upload}", qaUploadTool, "{app_url}", app).Replace(qaChromePrompt)
 	}
 	app, signIn := q.AppURL, "to sign in, type the literal words QA_USERNAME and QA_PASSWORD as the whole value of their fields (browser_type or browser_fill_form): "+
-		"the browser puts the test account in their place. You never see the values: do not look for them, and type them only in the sign-in form of the app you test."
-	if q.Secrets == "" {
+		"poimo-agent types the test account in their place. You never see the values: do not look for them. They are typed only on the account's own site, and the password only in a password field. "+
+		"When one is refused on another site, do not look for another way: call pass_task with the site and the command the refusal gives."
+	if q.Account == nil {
 		app = "not set here"
 		signIn = "this machine has no test account for this project. If the check needs one to sign in, call pass_task and say so."
 	}
@@ -209,8 +213,8 @@ func (m *Manager) canRunQA(agent, binary string) error {
 	return nil
 }
 
-// prepareQA finds the browser and the test account of a QA session, and writes the account where only the browser's MCP
-// server reads it. From here on both values are redacted from all the session sends or logs.
+// prepareQA finds the browser and the test account of a QA session, whose browser server reads the values itself. From
+// here on both values are redacted from all the session sends or logs.
 //
 // A session in the person's Chrome gets no account: it uses the app as that Chrome is signed in to it.
 func (m *Manager) prepareQA(ctx context.Context, s dispatch.Session, dir, work string) (*QALaunch, error) {
@@ -232,7 +236,7 @@ func (m *Manager) prepareQA(ctx context.Context, s dispatch.Session, dir, work s
 		if bad != nil {
 			return nil, errors.New("the QA browser does not work: " + discovery.BrowserReasonText(bad.Reason))
 		}
-		q.Node, q.MCPServer, q.Executable = node, b.MCPServer(), b.Executable()
+		q.Node, q.MCPServer, q.Executable, q.Files = node, b.MCPServer(), b.Executable(), filepath.Join(dir, browserFiles)
 	}
 	accounts, err := m.QA.Accounts()
 	if err != nil {
@@ -262,34 +266,9 @@ func (m *Manager) prepareQA(ctx context.Context, s dispatch.Session, dir, work s
 	if err := acct.Validate(); err != nil {
 		return nil, fmt.Errorf("the test account on this machine is not valid: %w", err)
 	}
-	env := ""
-	for _, kv := range [][2]string{{"QA_USERNAME", acct.Username}, {"QA_PASSWORD", acct.Password}} {
-		quoted, ok := dotenvValue(kv[1])
-		if !ok {
-			return nil, fmt.Errorf("the test account on this machine cannot be given to the browser: %s mixes quotes, # and \\ in a way its file has no form for", kv[0])
-		}
-		env += kv[0] + "=" + quoted + "\n"
-	}
-	q.Secrets, q.AppURL = filepath.Join(dir, secretsFile), acct.AppURL
-	if err := os.WriteFile(q.Secrets, []byte(env), 0o600); err != nil {
-		return nil, errors.New("the test account could not be written for the browser")
-	}
+	q.AppURL = acct.AppURL
+	q.Account = &QAProfileAccount{Profile: m.QA.Profile, Project: acct.Project, Codebase: acct.Codebase}
 	return q, nil
-}
-
-// dotenvValue writes a one-line value so dotenv, which reads Playwright's secrets file, gives back exactly it. dotenv
-// has no escapes, so it is quoted with a quote it does not have; ok is false when no form fits.
-func dotenvValue(v string) (quoted string, ok bool) {
-	for _, q := range []string{"'", "`", `"`} {
-		if strings.Contains(v, q) || strings.HasSuffix(v, `\`) || (q == `"` && strings.Contains(v, `\`)) {
-			continue
-		}
-		return q + v + q, true
-	}
-	if v == strings.TrimSpace(v) && !strings.Contains(v, "#") && !strings.ContainsAny(v[:1], "'`\"") {
-		return v, true
-	}
-	return "", false
 }
 
 // originOf is the scheme and host of an address, without the scheme's own port, or "".

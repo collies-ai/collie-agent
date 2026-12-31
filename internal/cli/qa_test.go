@@ -79,6 +79,43 @@ func TestQASetListRemove(t *testing.T) {
 	}
 }
 
+func TestQAAllowSite(t *testing.T) {
+	h := newHarness(t, "linux")
+	allow := func(code int, want string, args ...string) {
+		t.Helper()
+		if got := h.run(append([]string{"qa", "allow-site"}, args...)...); got != code || !strings.Contains(h.out.String()+h.err.String(), want) {
+			t.Errorf("%v = %d: %s%s", args, got, h.out, h.err)
+		}
+	}
+	allow(exitError, "there is no test account for", "--project", "shop", "--site", "example.net")
+	h.app.Stdin = strings.NewReader(qaPass + "\n")
+	if code := h.run("qa", "set", "--project", "shop", "--url", "https://shop.example.com", "--user", qaUser); code != exitOK || !strings.Contains(h.out.String(), "type it only on example.com") {
+		t.Fatalf("qa set = %d: %s%s", code, h.out, h.err)
+	}
+	allow(exitUsage, "--site", "--project", "shop")
+	allow(exitUsage, "--site", "--project", "shop", "--site", "not a site")
+	allow(exitOK, "Nothing to do", "--project", "shop", "--site", "login.example.com")
+	allow(exitError, "own address", "--project", "shop", "--site", "example.com", "--remove")
+	allow(exitError, "there is no test account for", "--project", "shop", "--codebase", "web", "--site", "example.net")
+	allow(exitOK, "on example.net too", "--project", "shop", "--site", "https://Login.Example.net/in?x=1")
+	if h.run("qa", "list"); !strings.Contains(h.out.String(), "also on example.net") {
+		t.Errorf("qa list:\n%s", h.out)
+	}
+	allow(exitOK, "no longer", "--project", "shop", "--site", "example.net", "--remove")
+	if h.run("qa", "list"); strings.Contains(h.out.String(), "example.net") {
+		t.Errorf("qa list after it:\n%s", h.out)
+	}
+	allow(exitOK, "example.net", "--project", "shop", "--site", "example.net")
+	h.run("qa", "remove", "--project", "shop")
+	h.app.Stdin = strings.NewReader(qaPass + "\n")
+	if h.run("qa", "set", "--project", "shop", "--url", "http://shop.example.com", "--user", qaUser); !strings.Contains(h.err.String(), "only in https pages") {
+		t.Errorf("an http address: %s", h.err)
+	}
+	if h.run("qa", "list"); strings.Contains(h.out.String(), "example.net") {
+		t.Errorf("a new account has the sites of the removed one:\n%s", h.out)
+	}
+}
+
 func TestQASetRefusesAPasswordAsAnArgument(t *testing.T) {
 	h := newHarness(t, "linux")
 	base := []string{"qa", "set", "--project", "shop", "--url", "https://a.b", "--user", "u"}

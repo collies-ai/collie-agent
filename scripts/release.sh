@@ -7,10 +7,11 @@
 #    own tag, oldest first, with the version scripts/next-version.sh picks. With no tag yet, only HEAD is tagged
 #    (v0.1.0).
 # 2. Every v* tag (of the 20 highest) whose GitHub release is missing, a draft or lacks an asset is published with
-#    GoReleaser, oldest first, replacing what a failed run left. Only the highest version is marked as the latest.
+#    GoReleaser, oldest first, replacing what a failed run left. Only the highest version is marked as the latest. Each
+#    is built with the newest public suffix list (scripts/refresh-suffix-list.sh).
 #
 # Prints the tags it published, one per line, to $PUBLISHED_FILE (when set).
-# Needs git, gh (GH_TOKEN) and goreleaser (GITHUB_TOKEN). DRY_RUN=true prints the pushes and publications instead.
+# Needs git, go, curl, gh (GH_TOKEN) and goreleaser (GITHUB_TOKEN). DRY_RUN=true prints the pushes and publications instead.
 set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -60,7 +61,10 @@ for tag in $(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=v:refname | tail -n 2
   fi
   echo "Publishing $tag"
   if [ "$tag" = "$latest" ]; then make_latest=true; else make_latest=false; fi
+  rm -f internal/site/list/refreshed.dat # an older tag may not ignore it
   git checkout --quiet --detach "refs/tags/$tag"
+  # The tag's own script: a tag from before it has none.
+  [ ! -x scripts/refresh-suffix-list.sh ] || scripts/refresh-suffix-list.sh
   MAKE_LATEST="$make_latest" run goreleaser release --clean
   [ -z "${PUBLISHED_FILE:-}" ] || echo "$tag" >>"$PUBLISHED_FILE"
 done

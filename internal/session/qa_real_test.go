@@ -207,11 +207,10 @@ func TestRealQASession(t *testing.T) {
 
 	base, _ := filepath.EvalSymlinks(t.TempDir())
 	logs := &syncBuffer{}
+	profile := qaProfile(t, config.QAAccount{Project: "shop", AppURL: app.URL, Username: user, Password: password})
 	m := &Manager{API: machine.NewClient(p.URL, "cm_machine", "test"), Dir: filepath.Join(base, "sessions"), MaxConcurrency: 1, KillGrace: 5 * time.Second,
 		Log: log.New(logs, "", 0), LookPath: func(string) (string, error) { return claude, nil },
-		QA: &QA{Browser: browser, Program: qaProgram(t), Server: p.URL, Accounts: func() ([]config.QAAccount, error) {
-			return []config.QAAccount{{Project: "shop", AppURL: app.URL, Username: user, Password: password}}, nil
-		}}}
+		QA: &QA{Browser: browser, Program: qaProgram(t), Server: p.URL, Accounts: profile.LoadQAAccounts, Profile: profile}}
 	s := dispatch.Session{ID: 7, Agent: "claude",
 		Dispatch: machine.Dispatch{DispatchID: 7, SessionID: 7, Kind: "verify", Purpose: "qa-browser", Reference: "5", Project: "shop", Codebase: "web"},
 		Accepted: machine.Accepted{SessionID: 7, SessionToken: "cms_secret", MCPURL: p.URL + "/mcp", ExpiresAt: time.Now().Add(time.Hour)}}
@@ -223,7 +222,7 @@ func TestRealQASession(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(m.Dir, "7")
-	var screen, processes, transcriptPath, mode string
+	var screen, processes, transcriptPath string
 	var files []string
 	_ = os.MkdirAll(dir, 0o700)
 	if err := os.WriteFile(filepath.Join(dir, "blank.png"), pngBytes, 0o600); err != nil {
@@ -241,9 +240,6 @@ func TestRealQASession(t *testing.T) {
 		}
 		if r, err := readMeta(dir); err == nil && r.AgentSession != "" && transcriptPath == "" {
 			transcriptPath = Claude{}.TranscriptPath(r.AgentSession)
-		}
-		if fi, err := os.Stat(filepath.Join(dir, secretsFile)); err == nil {
-			mode = fi.Mode().Perm().String()
 		}
 		if found, _ := filepath.Glob(filepath.Join(ScratchPath(dir), "*")); len(found) > 0 {
 			files = found
@@ -269,9 +265,6 @@ func TestRealQASession(t *testing.T) {
 	}
 	if steps, _ := last["verify_steps"].([]any); last["verify_result"] != "passed" || len(steps) == 0 || fmt.Sprint(last["image_ids"]) != "[2390]" {
 		t.Errorf("the last report is %v; log:\n%s\n%s", last, logs.String(), screen)
-	}
-	if mode != "-rw-------" {
-		t.Errorf("the secrets file is %q", mode)
 	}
 	for what, text := range map[string]string{"a request to poimo": p.all.String(), "the agent's transcript": string(transcript), "the log": logs.String(), "the session's log": screen, "a process's arguments": processes} {
 		if text == "" {

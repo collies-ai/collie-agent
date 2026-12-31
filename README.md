@@ -134,6 +134,7 @@ without retrying. To pair again, run `poimo-agent pair --force`.
 | `browser install\|check\|apparmor` | Installs the QA browser, opens a page in it (exit 0 when it works, 1 with the reason and the fix), or prints an AppArmor profile for it. |
 | `browser chrome on\|off\|status` | Lets QA sessions use your own Chrome on this machine, after a warning and your `yes` at a terminal, or not (the default). See [Your own Chrome](#your-own-chrome). |
 | `qa set --project SLUG [--codebase NAME] [--url URL] [--user USER]`, `qa list`, `qa remove --project SLUG [--codebase NAME]` | Manages the test accounts. `SLUG` is the project's slug in poimo. The password is asked for or read from stdin. |
+| `qa allow-site --project SLUG [--codebase NAME] --site SITE [--remove]` | Lets QA sessions type an account on one more site than its own, or no longer. See [Where the account is typed](#where-the-account-is-typed). |
 | `run` | Runs in the foreground: what the service runs. |
 | `update [--version vX.Y.Z]` | Installs the latest release (or that one) over this binary. A running service keeps the old version until `restart`. |
 | `version` | Prints the version. |
@@ -843,8 +844,10 @@ scan, remote matching), `bindings` (local overrides and the root-folder check), 
 lock), `service` (launchd and systemd), `browser`, `version`, `clones` (which repositories the owner allows, what this machine
 can do in them, poimo-agent's own clones; `clones/githubtest` is a stand-in github.com for tests with real git).
 
-The QA browser's tests use stand-ins for node and the browser. CI's `browser` job runs `browser install` and
-`browser check` for real; locally, run them with `POIMO_AGENT_CONFIG_DIR` set to a scratch folder. With that browser,
+`site` decides which site an address is of, with a copy of the public suffix list in `site/list`.
+
+The QA browser's tests use stand-ins for node and the browser. CI's `browser` job runs `browser install`,
+`browser check` and the `TestRealQABrowser` tests for real; locally, run them with `POIMO_AGENT_CONFIG_DIR` set to a scratch folder. With that browser,
 `POIMO_TEST_QA_BROWSER="<profile dir>/browser" go test ./internal/session -run TestRealQA -v` drives it behind
 poimo-agent's guard and, with `POIMO_TEST_REAL_CLAUDE=1`, runs a whole check with your signed-in Claude Code against a
 stand-in poimo and a sign-in page. With `POIMO_TEST_REAL_CHROME=1` as well, `TestRealQASessionInChrome` also runs one in
@@ -876,7 +879,9 @@ Then it publishes, with [GoReleaser](https://goreleaser.com) (`.goreleaser.yaml`
 missing or incomplete: `poimo-agent_<os>_<arch>.tar.gz` and `collie-agent_<os>_<arch>.tar.gz` for darwin and linux on amd64 and arm64, `checksums.txt` and
 `install.sh`, with a changelog grouped by type. A release run that failed, was canceled or was dropped from the queue
 is therefore finished by the next run (or by running the workflow by hand on `main`). Only the highest version is
-marked latest. Finally it installs that release with `install.sh` on Linux and macOS. The first release is `v0.1.0`.
+marked latest. Before each build `scripts/refresh-suffix-list.sh` downloads the public suffix
+list to a file git ignores; when that fails, or what came is no good, the release warns and uses the copy in the repo.
+Finally it installs that release with `install.sh` on Linux and macOS. The first release is `v0.1.0`.
 To pick a version by hand, push the tag yourself:
 
 ```sh
@@ -1293,11 +1298,40 @@ It has no shell and cannot write files, but for its screenshots. `poimo-agent qa
 not for you to run, stands between it and the browser: no scripts in pages (`browser_evaluate`,
 `browser_run_code_unsafe`, `javascript:` and `data:` addresses), no `file:` addresses, no files named by the agent.
 
-**The password** never reaches the model. The session types the words `QA_USERNAME` and `QA_PASSWORD`, and the browser
-puts the values in their place, from a file (0600) in the session's private folder that goes away with it. `QA_*`
-variables of poimo-agent's own environment are not passed on. The browser takes both values out of what it answers, and
-poimo-agent out of the transcript, the log and the reason a session ends with. What a page shows in another form (a
-script that spells the password backwards) is beyond that: test your own apps, with an account made for it.
+**The password** never reaches the model. The session types the words `QA_USERNAME` and `QA_PASSWORD`, and
+`poimo-agent qa-mcp` puts the values in the field itself; it reads them from `qa.json` when it types, and they are in no
+argument, environment variable or file of the session. `QA_*` variables of poimo-agent's own environment are not passed on.
+
+It takes both values out of all the browser answers and out of the text files the session gets (page snapshots, console
+logs, text downloads), as they are and as JSON, JavaScript, HTML, addresses or base64 write them; poimo-agent does the
+same in the transcript, the log and the reason a session ends with. The browser writes to a private folder that goes away
+with the session; a download that is not text is not handed over. A screenshot is refused while the page has the password
+in readable text, also out of view. A session with an account cannot copy, cut, paste or drag.
+
+What a page shows in another form (a script that spells the password backwards, a picture of it) is beyond that, and the
+app you test receives the password: test your own apps, with an account made for it. It is no protection either from
+another program that runs as your user, which can read `qa.json`.
+
+#### Where the account is typed
+
+An account is typed only on the site of its address, and its password only in a visible password field. A site is the
+domain a person registers, with all its subdomains: an account of `https://staging.example.com` is typed on
+`login.example.com` too. On shared hosting each name is a site of its own (`shop.vercel.app` is not `other.vercel.app`),
+as the [public suffix list](https://publicsuffix.org) says. `localhost` and IP addresses are a site for each host and
+port. Pages must be `https`, except on this machine.
+
+An app that signs in on another domain needs that one allowed, once:
+
+```sh
+poimo-agent qa allow-site --project shop --site example-login.com
+```
+
+Until then the session types nothing there, and hands the check on with the site and this command in its note. `--site`
+takes a domain or an address of it; `--remove` takes it back; `qa list` shows the sites and `qa remove` forgets them with
+the account. A running session sees the change at once. They are kept in `<profile dir>/qa-sites.json` (0600), apart from
+`qa.json`, so that an older poimo-agent does not lose them. Allow only a site you trust with the password: on a sign-in
+service that gives its customers subdomains of a domain that is not in the list (`auth0.com`), allowing it allows all of
+them.
 
 When poimo-agent stops or restarts, a running check ends with that reason and is not resumed: poimo offers it again.
 

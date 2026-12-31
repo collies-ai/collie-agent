@@ -49,6 +49,7 @@ const (
 	stateFile       = "state.json"
 	lockFile        = "run.lock"
 	qaFile          = "qa.json"
+	qaSitesFile     = "qa-sites.json"
 	ownChromeFile   = "qa-chrome.json"
 	browserDir      = "browser"
 )
@@ -101,6 +102,9 @@ func (p Profile) LockPath() string { return filepath.Join(p.Dir, lockFile) }
 
 // QAPath is the 0600 file with the test accounts of the QA sessions.
 func (p Profile) QAPath() string { return filepath.Join(p.Dir, qaFile) }
+
+// QASitesPath is the 0600 file with the other sites each test account may be typed on.
+func (p Profile) QASitesPath() string { return filepath.Join(p.Dir, qaSitesFile) }
 
 // OwnChromePath is the 0600 file with the person's consent to QA sessions in their own Chrome.
 func (p Profile) OwnChromePath() string { return filepath.Join(p.Dir, ownChromeFile) }

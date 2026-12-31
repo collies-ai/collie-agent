@@ -62,6 +62,7 @@ Usage:
   poimo-agent browser chrome on|off|status
   poimo-agent qa set --project SLUG [--codebase NAME] [--url URL] [--user USER]
   poimo-agent qa list | qa remove --project SLUG [--codebase NAME]
+  poimo-agent qa allow-site --project SLUG [--codebase NAME] --site SITE [--remove]
   poimo-agent run
   poimo-agent update [--version vX.Y.Z]
   poimo-agent version
@@ -682,7 +683,7 @@ func (a *App) run(p config.Profile, args []string) int {
 		}
 		r.Sessions = &session.Manager{API: sapi, Dir: filepath.Join(p.Dir, "sessions"), Log: logger, MaxConcurrency: max, Setup: settings.SessionSetup, RepoSetup: settings.RepoSetup, PhoneNotifications: settings.PhoneNotifications,
 			RemoteControl: settings.RemoteControl, Secrets: []string{creds.MachineToken},
-			QA: &session.QA{Browser: a.qaBrowser(p), Accounts: p.LoadQAAccounts, Program: exe, Server: creds.Server, OwnChrome: p.OwnChrome}}
+			QA: &session.QA{Browser: a.qaBrowser(p), Accounts: p.LoadQAAccounts, Profile: p, Program: exe, Server: creds.Server, OwnChrome: p.OwnChrome}}
 	}
 	logger.Printf("poimo-agent %s running as machine #%s with %s (profile %q, %d root folders, discovery %v)", version.Version, creds.MachineID, creds.Server, p.Name, len(settings.RootFolders), settings.DiscoverFrom())
 	if err := r.Loop(a.ctx()); err != nil {

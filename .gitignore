@@ -2,3 +2,5 @@
 /collie-agent
 *.test
 coverage.out
+# The list a release downloads (scripts/refresh-suffix-list.sh)
+/internal/site/list/refreshed.dat
