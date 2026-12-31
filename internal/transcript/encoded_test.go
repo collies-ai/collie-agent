@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -96,6 +97,7 @@ func TestHiderFormsOfSomeValues(t *testing.T) {
 		{"café123", "caf&eacute;123"}, {"café123", "caf&amp;eacute;123"}, {"café123", "Y2Fm6TEyMw=="}, {"café123", "Y2Fm6TEyMw"}, {"café123", "dXNlcjpjYWbpMTIz"},
 		{"pw", "cHc"}, {"pw", "cHc="}, {"pw", "cHc%3D"}, {"pw", `"cHc"`}, {"x", "eA"}, {"x", "eA=="},
 		{"a\bb\fc\vd", `a\bb\fc\vd`}, {"a\bb\fc", `{"p":"a\\bb\\fc"}`}, {"a\bb\fc", `a\u0008b\u000cc`},
+		{"pass✓123", "pass&check;123"}, {"ÿ!", "/yE="}, {"ÿ!", "/yE"},
 		{"p€$1!", "p&euro;&dollar;1&excl;"}, {"a|b", "a&vert;b"}, {"a|b", "a&verbar;b"}, {"[x]", "&lsqb;x&rbrack;"},
 	} {
 		h, err := NewHider(Hidden{c.value, "QA_PASSWORD"})
@@ -112,11 +114,119 @@ func TestHiderFormsOfSomeValues(t *testing.T) {
 			t.Errorf("%q in %q was shipped: %s", c.value, c.text, event)
 		}
 	}
-	// Two letters are not found inside words, nor inside other base64.
-	h, _ := NewHider(Hidden{"pw", "X"})
-	for _, text := range []string{"cHcA", "acHc", "cHd", "cHxyz"} {
-		if h.Found(text) {
-			t.Errorf("found in %q", text)
+}
+
+// hides fails when a form of value goes through the Hider or a shipped event.
+func hides(t *testing.T, h *Hider, r *Redactor, value, text string) {
+	t.Helper()
+	if got := h.String(text); !strings.Contains(got, "QA_PASSWORD") {
+		t.Errorf("%q in %q: %q", value, text, got)
+	}
+	event, _ := json.Marshal(r.Prepare(NewEvent(ToolResult, time.Now(), map[string]any{"output": text})))
+	if !strings.Contains(string(event), Redacted) {
+		t.Errorf("%q in %q was shipped: %s", value, text, event)
+	}
+}
+
+func hiders(t *testing.T, value string) (*Hider, *Redactor) {
+	t.Helper()
+	h, err := NewHider(Hidden{value, "QA_PASSWORD"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRedactor()
+	r.AddExact(value)
+	return h, r
+}
+
+// Every name HTML has, alone in HTML, twice in it, in JSON and in an address.
+func TestEveryNameOfHTMLIsHidden(t *testing.T) {
+	values, count := map[string][]string{}, 0
+	for line := range strings.Lines(entityList) {
+		name, codes, _ := strings.Cut(strings.TrimSpace(line), " ")
+		var c string
+		for _, code := range strings.Fields(codes) {
+			var n rune
+			if _, err := fmt.Sscanf(code, "%x", &n); err != nil {
+				t.Fatal(line, err)
+			}
+			c += string(n)
+		}
+		// Go's own table agrees, but for the two it lacks.
+		if got := html.UnescapeString("&" + name); got != c && name != "nGt;" && name != "nLt;" {
+			t.Errorf("%s is %q, and %q in the list", name, got, c)
+		}
+		values[c] = append(values[c], name)
+		count++
+	}
+	if count != 2231 { // the standard's
+		t.Fatalf("%d names", count)
+	}
+	for c, names := range values {
+		value := "pa" + c + "5w"
+		h, r := hiders(t, value)
+		for _, name := range names {
+			for _, text := range []string{"&" + name, "&amp;" + name, "&#38;" + name, `\u0026` + name, url.QueryEscape("&" + name)} {
+				hides(t, h, r, value, `"pa`+text+`5w"`)
+			}
+		}
+	}
+}
+
+// Base64 of values of one to four bytes that give every character, in every place and next to anything.
+func TestEveryStartOfBase64IsHidden(t *testing.T) {
+	for i := range 256 {
+		for _, rest := range []string{"", "!", "\u00ff?", "~~~"} {
+			latin1 := string(rune(i)) + rest
+			raw := make([]byte, 0, 4)
+			for _, c := range latin1 {
+				raw = append(raw, byte(c))
+			}
+			h, r := hiders(t, latin1)
+			for _, octets := range [][]byte{raw, []byte(latin1)} {
+				for _, e := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+					text := e.EncodeToString(octets)
+					for _, around := range []string{"%s", " %s ", `"%s"`, "x=%s&y", "%%3D%s%%26", `\n%s\n`, "_%s_", "/%s/", "a%sb"} {
+						hides(t, h, r, latin1, fmt.Sprintf(around, text))
+					}
+					hides(t, h, r, latin1, "x="+url.QueryEscape(text))
+					hides(t, h, r, latin1, strings.NewReplacer("+", "&plus;", "/", "&#x2F;", "=", "&equals;").Replace(text))
+					if len(octets) < 2 {
+						continue // one byte leaves nothing of its own inside others
+					}
+					for _, before := range []string{"u:", "us:", "usr:"} {
+						hides(t, h, r, latin1, e.EncodeToString(append([]byte(before), octets...)))
+						hides(t, h, r, latin1, e.EncodeToString(append(append([]byte(before), octets...), ":more"...)))
+					}
+				}
+			}
+		}
+	}
+}
+
+// Every character of Latin-1 and Windows-1252 by its number, in the ways strings and HTML have.
+func TestEveryNumberOfACharacterIsHidden(t *testing.T) {
+	chars := slices.Clone(windows1252)
+	for i := range 256 {
+		chars = append(chars, rune(i))
+	}
+	for _, c := range append(chars, '✓', '😀') {
+		value := "pa" + string(c) + "-w"
+		h, r := hiders(t, value)
+		texts := []string{fmt.Sprintf("&#%d;", c), fmt.Sprintf("&#%d", c), fmt.Sprintf("&#x%X;", c), fmt.Sprintf("&#x%x", c), fmt.Sprintf("&#0%d;", c), fmt.Sprintf(`\U%08x`, c), fmt.Sprintf(`\u{%x}`, c)}
+		hex, octal := "", ""
+		for _, octet := range []byte(string(c)) {
+			hex, octal = hex+fmt.Sprintf(`\x%02x`, octet), octal+fmt.Sprintf(`\%03o`, octet)
+		}
+		if texts = append(texts, hex, octal); c < 256 {
+			texts = append(texts, fmt.Sprintf(`\x%02X`, c), fmt.Sprintf(`\%o`, c))
+		}
+		if at := slices.Index(windows1252, c); at >= 0 {
+			texts = append(texts, fmt.Sprintf("&#%d;", 0x80+at), fmt.Sprintf("&#x%x;", 0x80+at))
+		}
+		for _, text := range texts {
+			hides(t, h, r, value, `"pa`+text+`-w"`)
+			hides(t, h, r, value, `"pa`+url.QueryEscape(text)+`-w"`)
 		}
 	}
 }
@@ -132,13 +242,25 @@ func TestHiderNamesEachValue(t *testing.T) {
 	if none, err := NewHider(); err != nil || none.Found("x") || none.String("x") != "x" {
 		t.Errorf("no values: %v", err)
 	}
-	// Two characters in the middle of other base64 are nothing.
-	if h, _ = NewHider(Hidden{"ab", "X"}); h.Found("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo") {
-		t.Error("a short value was found in base64 by chance")
+	// Other base64 stays as it is, and so does text with a part of the value.
+	h, _ = NewHider(Hidden{"ana1", "X"})
+	for _, text := range []string{"QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo", "YW5hYQ==", "ana&#50;", "ana&check;"} {
+		if h.Found(text) {
+			t.Errorf("found in %q", text)
+		}
 	}
 }
 
 // Every answer of the browser goes through it.
+func BenchmarkHiding(b *testing.B) {
+	h, _ := NewHider(Hidden{"owner@example.com", "U"}, Hidden{"kT7-vq'Zé_x92m!", "P"})
+	page := strings.Repeat(`- textbox "Name" [ref=e12]: an answer from the page, with 'quotes' and \"more\" &amp; %20 `, 1200)
+	b.SetBytes(int64(len(page)))
+	for b.Loop() {
+		h.String(page)
+	}
+}
+
 func TestHidingIsFastEnough(t *testing.T) {
 	h, err := NewHider(Hidden{strings.Repeat("ana.o'neil+", 6), "U"}, Hidden{strings.Repeat(awkward, 5), "P"})
 	if err != nil {
