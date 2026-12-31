@@ -662,16 +662,20 @@ func (b *qaBrowser) refused(ctx context.Context, tool string, args map[string]an
 	if why := b.misplacedName(ctx, tool, args); why != "" {
 		return why
 	}
-	if !b.account {
+	// What a page shows for a moment could be carried to a field of another site.
+	key, _ := args["key"].(string)
+	if tool != "browser_drag" && !(tool == "browser_press_key" && carriesText(key)) &&
+		!(tool == "browser_click" && args["button"] == "middle") { // it pastes the selection on Linux
 		return ""
 	}
-	// What a page shows for a moment could be carried to a field of another site.
-	const carries = "A session with a test account does not copy, cut, paste or drag: type the text instead."
-	if key, _ := args["key"].(string); tool == "browser_drag" || tool == "browser_press_key" && carriesText(key) {
-		return carries
+	if !b.account {
+		// The task may name accounts, and nothing asked for them yet.
+		if _, err := b.service(ctx, QARequest{Op: qaNames}); err != nil {
+			return "Nothing was copied, cut, pasted or dragged: " + err.Error()
+		}
 	}
-	if tool == "browser_click" && args["button"] == "middle" {
-		return carries // it pastes the selection on Linux
+	if b.account {
+		return "A session with a test account does not copy, cut, paste or drag: type the text instead."
 	}
 	return ""
 }

@@ -50,21 +50,17 @@ func newPassword(pattern string, must []string) (secrets.Secret, error) {
 		}
 		matches = append(matches, re)
 	}
-	all := big.NewInt(1)
-	for _, place := range places {
-		all.Mul(all, big.NewInt(int64(len(place))))
+	all, err := countMatching(places, must)
+	if err != nil {
+		return none, err
 	}
-	const guessable = "it would be too easy to guess: the pattern, with must_match, must allow at least 2^40 passwords. Make it longer or let it have more characters"
+	if all.Sign() == 0 {
+		return none, errors.New("no password of the pattern matches must_match: they contradict each other")
+	}
 	if all.Cmp(minPasswords) < 0 {
-		return none, errors.New(guessable)
+		return none, errors.New("it would be too easy to guess: the pattern, with must_match, must allow at least 2^40 passwords. Make it longer or let it have more characters")
 	}
-	draws := maxDraws
-	if len(matches) == 0 {
-		draws = 1
-	}
-	// The first that fits is the password. The others only tell how many of all fit, more or less.
-	password, fit := "", int64(0)
-	for range draws {
+	for range maxDraws {
 		drawn := make([]byte, len(places))
 		for i, place := range places {
 			n, err := rand.Int(rand.Reader, big.NewInt(int64(len(place))))
@@ -73,20 +69,11 @@ func newPassword(pattern string, must []string) (secrets.Secret, error) {
 			}
 			drawn[i] = place[n.Int64()]
 		}
-		if slices.ContainsFunc(matches, func(re *regexp.Regexp) bool { return !re.Match(drawn) }) {
-			continue
-		}
-		if fit++; fit == 1 {
-			password = string(drawn)
+		if !slices.ContainsFunc(matches, func(re *regexp.Regexp) bool { return !re.Match(drawn) }) {
+			return secrets.NewSecret(string(drawn)), nil
 		}
 	}
-	if fit == 0 {
-		return none, fmt.Errorf("none of %d passwords of the pattern matched must_match. Put what is always there in the pattern itself, or make must_match less strict", draws)
-	}
-	if all.Mul(all, big.NewInt(fit)).Cmp(new(big.Int).Mul(minPasswords, big.NewInt(int64(draws)))) < 0 {
-		return none, errors.New(guessable)
-	}
-	return secrets.NewSecret(password), nil
+	return none, fmt.Errorf("none of %d passwords of the pattern matched must_match. Put what is always there in the pattern itself, or make must_match less strict", maxDraws)
 }
 
 // placesOf is what each character of a password can be. A repeat takes its longest form, so every pattern has one length:

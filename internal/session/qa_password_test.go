@@ -54,7 +54,10 @@ func TestAPasswordTheAgentCouldGuessIsRefused(t *testing.T) {
 		{"[01]{39}", nil, "easy to guess"},
 		{"Secret-Password-1", nil, "easy to guess"},
 		{"a{0,60}a{0,60}", nil, "easy to guess"}, // many ways to the same text
-		{"[A-Za-z0-9]{16}", []string{"^Abcdefgh12345678$"}, "none of 1000 passwords"},
+		{"[A-Za-z0-9]{16}", []string{"^Abcdefgh12345678$"}, "easy to guess"},
+		{"[a-z]{10}", []string{"^ab"}, "easy to guess"}, // 26^8, 2^37.6
+		{"[a-z]{16}", []string{"[0-9]"}, "contradict"},
+		{"[a-z]{128}", []string{"[a-m].{60}[n-z].{20}q$"}, "too complex"},
 		{"[A-Za-z0-9]{16}", []string{"^Abcdefgh"}, "none of 1000 passwords"},
 		{"[A-Za-z]{7}", nil, "8 to 128"},
 		{"[A-Za-z0-9]{129}", nil, "8 to 128"},
@@ -74,14 +77,45 @@ func TestAPasswordTheAgentCouldGuessIsRefused(t *testing.T) {
 			t.Errorf("%q with %q: %v, want %q", c.pattern, c.must, err, c.why)
 		}
 	}
-	// must_match counts too: two letters of 26 leave 1 in 676 of 2^47 passwords.
-	refused := 0
-	for range 20 {
-		if _, err := newPassword("[a-z]{10}", []string{"^ab"}); err != nil {
-			refused++
+	// 127 * 2^33 passwords: near enough to 2^40 that an estimate would take it now and then.
+	for range 100 {
+		if _, err := newPassword("[01]{41}", []string{"^0[01]{0,6}1"}); err == nil || !strings.Contains(err.Error(), "easy to guess") {
+			t.Fatalf("fewer than 2^40 passwords: %v", err)
 		}
 	}
-	if refused < 18 {
-		t.Errorf("a must_match that leaves few passwords was refused %d times of 20", refused)
+	if _, err := newPassword("[01]{41}", []string{"^1"}); err != nil { // 2^40 of them
+		t.Errorf("exactly 2^40 passwords: %v", err)
+	}
+}
+
+func TestPasswordsAreCountedOneByOne(t *testing.T) {
+	places := []string{"a", "aB1", "-a1", "ab/", "B-1", "ab"}
+	texts := []string{""}
+	for _, place := range places {
+		var longer []string
+		for _, text := range texts {
+			for _, c := range place {
+				longer = append(longer, text+string(c))
+			}
+		}
+		texts = longer
+	}
+	for _, must := range [][]string{
+		nil, {""}, {"1"}, {"[0-9]", "[A-Z]"}, {"^[^/]*/[^/]*$"}, {"^a.*b$"}, {`\b1`}, {`\B-`, `a\b`}, {`(?i)b.b`}, {`(?m)^a$`}, {`(?:a|1){2,3}`},
+		{`^(?:.[aB]|..1)+$`}, {`\Aaa`, `b\z`}, {`1.*1|B{2}`}, {`[^a-z]{3}`, `^.{6}$`}, {`x`}, {`^.{5}$`}, {`$`}, {`a?$`}, {`\w{4}`, `\W`},
+	} {
+		want := int64(0)
+		for _, text := range texts {
+			fits := true
+			for _, m := range must {
+				fits = fits && regexp.MustCompile(m).MatchString(text)
+			}
+			if fits {
+				want++
+			}
+		}
+		if got, err := countMatching(places, must); err != nil || got.Int64() != want {
+			t.Errorf("%q: counted %v, %v, there are %d", must, got, err, want)
+		}
 	}
 }

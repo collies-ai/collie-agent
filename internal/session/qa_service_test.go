@@ -403,6 +403,40 @@ func TestTheAgentMakesAndTypesAPasswordItNeverSees(t *testing.T) {
 	}
 }
 
+// With accounts only of the task's, the browser server knows of none until it asks: a clipboard action can be the first call.
+func TestNothingIsCopiedBeforeTheAccountsAreKnown(t *testing.T) {
+	for _, c := range []struct{ tool, args string }{
+		{"browser_press_key", `{"key": "Control+v"}`},
+		{"browser_press_key", `{"key": "Meta+c"}`},
+		{"browser_drag", `{"startTarget": "e1", "endTarget": "e2"}`},
+		{"browser_click", `{"target": "e1", "button": "middle"}`},
+	} {
+		base := t.TempDir()
+		dir, log := filepath.Join(base, "work"), filepath.Join(base, "sent")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(fakePlaywrightEnv, log)
+		t.Setenv(fakeOriginEnv, app)
+		s := newQATest(t, fileStore(t))
+		s.q.start.Browser.Node, s.q.start.Browser.Server = os.Args[0], "mcp"
+		g := openGuarded(t, context.Background(), QABrowserServer{Dir: dir, Files: filepath.Join(base, browserFiles), Service: s.q})
+		var args map[string]any
+		_ = json.Unmarshal([]byte(c.args), &args)
+		s.poimo.err = errors.New("no network")
+		expect(t, c.tool+" when poimo does not answer", g.call(c.tool, args), "ERROR: Nothing was copied, cut, pasted or dragged: poimo did not say")
+		s.poimo.err = &machine.StatusError{Status: 409, Code: "not_held"}
+		expect(t, c.tool+" before the claim", g.call(c.tool, args), "does not hold its task now (not_held)")
+		s.poimo.err = nil
+		expect(t, c.tool+" first after the claim", g.call(c.tool, args), "does not copy, cut, paste or drag")
+		if b, _ := os.ReadFile(log); strings.Contains(string(b), c.tool) {
+			t.Errorf("the browser got %s", c.tool)
+		}
+		g.in.Close()
+		<-g.done
+	}
+}
+
 // The redactor of a running session learns one that is made while it runs, wherever it is used.
 func TestASessionsRedactorLearnsANewPassword(t *testing.T) {
 	m := &Manager{running: map[int64]bool{1: true}}
