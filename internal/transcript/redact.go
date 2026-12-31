@@ -2,8 +2,6 @@ package transcript
 
 import (
 	"encoding/json"
-	"html"
-	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -99,6 +97,8 @@ var keyedPatterns = []secretPattern{
 type Redactor struct {
 	mu      sync.Mutex
 	secrets []string
+	exact   []string       // the ones AddExact was given
+	all     *regexp.Regexp // secrets, and exact in every form; nil without any exact, or until String needs it
 }
 
 // NewRedactor redacts the given secrets (empty ones are ignored) and the known patterns.
@@ -117,14 +117,18 @@ func (r *Redactor) Add(secret string) {
 	}
 }
 
-// AddExact redacts a known credential however short it is (a test account's user or password), also as an address or a
-// form writes it.
+// AddExact redacts a known credential however short it is (a test account's user or password), also in the forms
+// encodedPattern knows: as JSON, JavaScript, HTML, an address, a form or base64 write it.
 func (r *Redactor) AddExact(secret string) {
 	if secret == "" {
 		return
 	}
-	for _, s := range []string{secret, url.QueryEscape(secret), url.PathEscape(secret), html.EscapeString(secret)} {
-		r.add(s)
+	r.add(secret)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !slices.Contains(r.exact, secret) {
+		r.exact = append(r.exact, secret)
+		r.all = nil
 	}
 }
 
@@ -133,6 +137,7 @@ func (r *Redactor) add(secret string) {
 	defer r.mu.Unlock()
 	if !slices.Contains(r.secrets, secret) {
 		r.secrets = append(r.secrets, secret)
+		r.all = nil
 		// The longest first, so a secret that contains another one is replaced whole.
 		slices.SortFunc(r.secrets, func(a, b string) int { return len(b) - len(a) })
 	}
@@ -179,17 +184,36 @@ func (r *Redactor) learn(v any) {
 	}
 }
 
-// String redacts one string.
-func (r *Redactor) String(s string) string {
+// known redacts the exact secrets, in one pass, so a short one is not looked for in what replaced another.
+func (r *Redactor) known(s string) string {
 	r.mu.Lock()
-	secrets := r.secrets
+	secrets, all := r.secrets, r.all
+	if all == nil && len(r.exact) > 0 {
+		patterns := make([]string, 0, len(secrets))
+		for _, secret := range secrets { // the longest first
+			if slices.Contains(r.exact, secret) {
+				patterns = append(patterns, encodedPattern(secret))
+			} else {
+				patterns = append(patterns, regexp.QuoteMeta(secret))
+			}
+		}
+		all, _ = regexp.Compile(strings.Join(patterns, "|"))
+		r.all = all
+	}
 	r.mu.Unlock()
-	// In one pass, so a short secret is not looked for in what replaced another.
+	if all != nil {
+		return all.ReplaceAllLiteralString(s, Redacted)
+	}
 	pairs := make([]string, 0, 2*len(secrets))
 	for _, secret := range secrets {
 		pairs = append(pairs, secret, Redacted)
 	}
-	s = strings.NewReplacer(pairs...).Replace(s)
+	return strings.NewReplacer(pairs...).Replace(s)
+}
+
+// String redacts one string.
+func (r *Redactor) String(s string) string {
+	s = r.known(s)
 	lower := strings.ToLower(s)
 	for _, p := range slices.Concat(secretPatterns, keyedPatterns) {
 		if !slices.ContainsFunc(p.hints, func(h string) bool { return strings.Contains(lower, h) }) {
