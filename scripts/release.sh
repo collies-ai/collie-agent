@@ -5,7 +5,8 @@
 #
 # 1. On main (TAG_COMMITS=true): every first-parent commit since the last v* tag that has a releasable change gets its
 #    own tag, oldest first, with the version scripts/next-version.sh picks. With no tag yet, only HEAD is tagged
-#    (v0.1.0).
+#    (v0.1.0). The exception is a commit whose tag GitHub refuses because a later merge changed the workflow files
+#    again: the next commit that gets a tag carries its changes (push_tag). Any other failed push ends the run.
 # 2. Every v* tag (of the 20 highest) whose GitHub release is missing, a draft or lacks an asset is published with
 #    GoReleaser, oldest first, replacing what a failed run left. Only the highest version is marked as the latest. Each
 #    is built with the newest public suffix list (scripts/refresh-suffix-list.sh).
@@ -27,6 +28,30 @@ run() {
   fi
 }
 
+# Pushes the tag of a commit. GitHub may refuse GITHUB_TOKEN a tag on a commit that main has left behind, when a later
+# merge changed the workflow files again. Then the local tag is deleted, so that the next version counts this commit's
+# changes too. Any other failure ends the run with the message on the log: a refusal in words we do not know, main's own
+# tip refused (no later commit carries it), or a git command here that fails.
+push_tag() { # tag commit
+  if output="$(run git push origin "refs/tags/$1" 2>&1)"; then
+    printf '%s\n' "$output"
+    return 0
+  fi
+  printf '%s\n' "$output" >&2
+  # shellcheck disable=SC2016 # the backticks are GitHub's
+  printf '%s\n' "$output" |
+    grep -q 'refusing to allow .* to create or update workflow .* without `workflows` permission' || return 1
+  git fetch origin '+refs/heads/main:refs/remotes/origin/main' || return 1 # main may have moved since the first fetch
+  main="$(git rev-parse --verify refs/remotes/origin/main)" || return 1
+  [ "$2" != "$main" ] || return 1
+  git merge-base --is-ancestor "$2" "$main" || return 1
+  differ=0
+  git diff --quiet "$2" "$main" -- .github/workflows || differ=$?
+  [ "$differ" -eq 1 ] || return 1 # 0: the same files; more than 1: git could not compare them
+  git tag -d "$1" || return 1
+  echo "Skipping $1 on $2: GitHub refuses its tag because main's workflow files have changed since. The next commit tagged on main carries its changes."
+}
+
 git fetch --force --tags origin
 
 if [ "${TAG_COMMITS:-false}" = true ]; then
@@ -42,7 +67,7 @@ if [ "${TAG_COMMITS:-false}" = true ]; then
     [ -n "$tag" ] || continue
     echo "Tagging $commit as $tag"
     git tag -a "$tag" -m "poimo-agent $tag" "$commit"
-    run git push origin "refs/tags/$tag"
+    push_tag "$tag" "$commit"
   done
 fi
 
