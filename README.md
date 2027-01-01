@@ -902,7 +902,13 @@ every commit on `main` since the last `v*` tag that brings a releasable change, 
 | `fix`, `perf`, `revert` | patch |
 | only `build`, `chore`, `ci`, `docs`, `refactor`, `style`, `test` | none |
 
-Then it publishes, with [GoReleaser](https://goreleaser.com) (`.goreleaser.yaml`), every `v*` tag whose release is
+There is one exception. GitHub may refuse the workflow's token a tag on a commit that `main` has left behind, when a later
+merge changed the files in `.github/workflows` again. That commit then gets no tag of its own: the next commit tagged on
+`main` releases its changes too, with the version the highest of them calls for. When the refused commit is the run's own,
+the run ends green, says so in its log, and leaves the release to the run of the later merge. Any other failed tag push
+fails the run and shows GitHub's message.
+
+Then the workflow publishes, with [GoReleaser](https://goreleaser.com) (`.goreleaser.yaml`), every `v*` tag whose release is
 missing or incomplete: `poimo-agent_<os>_<arch>.tar.gz` and `collie-agent_<os>_<arch>.tar.gz` for darwin and linux on amd64 and arm64, `checksums.txt` and
 `install.sh`, with a changelog grouped by type. A release run that failed, was canceled or was dropped from the queue
 is therefore finished by the next run (or by running the workflow by hand on `main`). Only the highest version is
