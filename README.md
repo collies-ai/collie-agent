@@ -127,7 +127,7 @@ without retrying. To pair again, run `poimo-agent pair --force`.
 | `service install` | Installs and starts the background service (re-run it after an upgrade or a new pairing). On Linux it also turns on lingering (`--no-linger` to skip). |
 | `service uninstall` | Stops and removes it. |
 | `service status` | What launchd or systemd says about it (exit 0 when running). |
-| `service start\|stop\|restart` (or `start`, `stop`, `restart`) | Starts, stops or restarts the installed service. A stopped service starts again at the next login. |
+| `service start\|stop\|restart` (or `start`, `stop`, `restart`) | Starts, stops or restarts the installed service. Like `install` and `uninstall`, refused when it uses [another config folder](#the-service). A stopped service starts again at the next login. |
 | `roots add\|remove <folder>`, `roots list` | Manages the root folders. A running agent picks the change up within a minute. |
 | `clones [list]`, `clones on [owner ...]`, `clones off` | Shows or changes whether poimo-agent may use this machine's GitHub login on the shared repositories and clone them, its own clones, and what it can do in each repository (see [Repository access and clones](#repository-access-and-clones)). A running agent picks the change up within a minute. |
 | `clones clean [--yes]` | Removes poimo-agent's own clones that no use needs and that hold no unsaved work, after listing them and asking (see [Removing clones](#removing-clones)). |
@@ -158,6 +158,24 @@ The service gets the `PATH` of the shell that ran `service install`, so it finds
 When poimo-agent stops on purpose (the machine was revoked, or the profile is not paired) it exits cleanly and the
 service manager does not restart it.
 
+**Whose service it is.** The service's name comes from the profile's name only, so a poimo-agent with another config
+folder (another `POIMO_AGENT_CONFIG_DIR`, `XDG_CONFIG_HOME` or `HOME`: a test copy, say) finds the machine's real
+service under the same name. It never changes it:
+
+- `run --service` rewrites or moves the service only when launchd or systemd says that this process is the service's
+  main process. Any other `run --service` logs that it left the service alone, and keeps running.
+- `service install`, `uninstall`, `start`, `stop` and `restart` refuse when the installed service uses another config
+  folder. They change nothing, name that folder and print the command that works on that service.
+- They also refuse when they cannot tell the folder (a damaged plist or unit, a folder set in an `EnvironmentFile`):
+  the message names the file and how to remove it by hand. There is no flag to force them.
+
+To move the service to another config folder, uninstall it with the old one and install it with the new one:
+
+```sh
+POIMO_AGENT_CONFIG_DIR=/old/folder poimo-agent service uninstall
+POIMO_AGENT_CONFIG_DIR=/new/folder poimo-agent service install    # paired there before
+```
+
 ### Updating
 
 In collie, **Settings → Machines** shows when a machine runs an older poimo-agent than the latest release, with an
@@ -181,8 +199,8 @@ An update can also change the service itself (the plist or unit `service install
 starts and finds the installed one is not what its version writes, it rewrites it, keeping the binary it names, and
 has the service manager reload it before any session starts: systemd restarts the unit; launchd only rereads a plist
 when the job is loaded again, so a one-shot helper job (`ai.poimo.poimo-agent.reload`, its plist in the profile's
-directory) boots the agent out and loads it again. `POIMO_AGENT_NO_SERVICE_REFRESH=1` in the service's environment
-keeps a plist or unit edited by hand.
+directory) boots the agent out and loads it again. Only the service's own process does this.
+`POIMO_AGENT_NO_SERVICE_REFRESH=1` in the service's environment keeps a plist or unit edited by hand.
 
 poimo-agent tells collie it cannot update itself (and why) for a `dev` build, an OS other than macOS and Linux, a
 binary installed by Nix or Homebrew, and a binary in a folder it cannot write to (e.g. `/usr/local/bin` installed as

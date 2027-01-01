@@ -96,12 +96,17 @@ func TestMigrateBinaryLeavesAnExistingPoimoAgentAlone(t *testing.T) {
 	}
 }
 
+// oldUnit is a unit collie-agent installed for the harness's config folder.
+func oldUnit(h *harness) string {
+	return "[Service]\nExecStart=\"/usr/local/bin/collie-agent\" \"run\" \"--service\"\nEnvironment=\"COLLIE_AGENT_CONFIG_DIR=" + h.base + "\"\n"
+}
+
 func TestMigrateServiceOnSystemd(t *testing.T) {
 	h := newHarness(t, "linux")
 	p, _ := config.Resolve("")
 	units := filepath.Join(h.home, ".config", "systemd", "user")
 	_ = os.MkdirAll(units, 0o755)
-	_ = os.WriteFile(filepath.Join(units, "collie-agent.service"), []byte("[Service]\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(units, "collie-agent.service"), []byte(oldUnit(h)), 0o644)
 
 	if !h.app.migrateService(p, "/usr/local/bin/poimo-agent", log.New(&bytes.Buffer{}, "", 0)) {
 		t.Fatalf("migrateService = false; commands:\n%s", strings.Join(h.commands, "\n"))
@@ -134,6 +139,7 @@ func TestMigrateServiceOnLaunchd(t *testing.T) {
 	_ = os.MkdirAll(agents, 0o755)
 	old := filepath.Join(agents, "sh.collies.collie-agent-work.plist")
 	_ = os.WriteFile(old, []byte("<plist/>"), 0o644)
+	h.services.loaded["sh.collies.collie-agent-work"] = old
 
 	if !h.app.migrateService(p, "/Users/ana/.local/bin/poimo-agent", log.New(&bytes.Buffer{}, "", 0)) {
 		t.Fatalf("migrateService = false; commands:\n%s", strings.Join(h.commands, "\n"))
@@ -147,8 +153,7 @@ func TestMigrateServiceOnLaunchd(t *testing.T) {
 		t.Errorf("the old plist is still there: %v", err)
 	}
 	// The new job is loaded and then started (launchd may leave a loaded job waiting for a "speculative" spawn), both
-	// before the old one is booted out. This harness's launchctl never reports a job as loaded, so the start shows
-	// up as a second bootstrap; on a real system it is a kickstart.
+	// before the old one is booted out.
 	install, start, bootout := -1, -1, -1
 	for i, c := range h.commands {
 		switch {
@@ -170,7 +175,7 @@ func TestServiceCommandsReachTheOldServiceUntilItMoves(t *testing.T) {
 	h := newHarness(t, "linux")
 	units := filepath.Join(h.home, ".config", "systemd", "user")
 	_ = os.MkdirAll(units, 0o755)
-	_ = os.WriteFile(filepath.Join(units, "collie-agent.service"), []byte("[Service]\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(units, "collie-agent.service"), []byte(oldUnit(h)), 0o644)
 	h.commands = nil
 	h.run("service", "stop")
 	if got := strings.Join(h.commands, "\n"); !strings.Contains(got, "systemctl --user stop collie-agent.service") {
@@ -185,7 +190,7 @@ func TestMigrateServiceKeepsTheNewUnitWhenTheOldOneIsGoneButItsStopFailed(t *tes
 	p, _ := config.Resolve("")
 	units := filepath.Join(h.home, ".config", "systemd", "user")
 	_ = os.MkdirAll(units, 0o755)
-	_ = os.WriteFile(filepath.Join(units, "collie-agent.service"), []byte("[Service]\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(units, "collie-agent.service"), []byte(oldUnit(h)), 0o644)
 	next := h.app.Commander
 	h.app.Commander = func(name string, args ...string) (string, error) {
 		out, err := next(name, args...)

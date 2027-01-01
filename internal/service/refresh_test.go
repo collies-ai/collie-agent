@@ -20,7 +20,7 @@ func TestLaunchdRefreshRewritesAnOutdatedPlistAndReloadsItThroughAHelperJob(t *t
 	l := &Launchd{Home: home, UID: 501, Run: f.run, Profile: p, Sleep: func(time.Duration) {}}
 
 	// Nothing installed: nothing to refresh.
-	if changed, err := l.Refresh(spec(p)); changed || err != nil || len(f.calls) > 0 {
+	if changed, err := l.refresh(spec(p)); changed || err != nil || len(f.calls) > 0 {
 		t.Fatalf("Refresh without a plist = %v, %v, calls %v", changed, err, f.calls)
 	}
 
@@ -37,7 +37,7 @@ func TestLaunchdRefreshRewritesAnOutdatedPlistAndReloadsItThroughAHelperJob(t *t
 	}
 	running := spec(p) // what run --service resolved: another path for the same binary
 	running.Executable = "/opt/homebrew/Cellar/poimo-agent/0.25.0/bin/poimo-agent"
-	changed, err := l.Refresh(running)
+	changed, err := l.refresh(running)
 	if !changed || err != nil {
 		t.Fatalf("Refresh = %v, %v", changed, err)
 	}
@@ -85,7 +85,7 @@ func TestLaunchdRefreshRewritesAnOutdatedPlistAndReloadsItThroughAHelperJob(t *t
 
 	// Current now: a second Refresh does nothing.
 	f.calls = nil
-	if changed, err := l.Refresh(running); changed || err != nil || len(f.calls) > 0 {
+	if changed, err := l.refresh(running); changed || err != nil || len(f.calls) > 0 {
 		t.Errorf("Refresh of a current plist = %v, %v, calls %v", changed, err, f.calls)
 	}
 }
@@ -99,7 +99,7 @@ func TestLaunchdRefreshThatCannotLoadTheHelperSaysSo(t *testing.T) {
 	if err := writeFile(l.Path(), "<plist/>"); err != nil {
 		t.Fatal(err)
 	}
-	changed, err := l.Refresh(spec(p))
+	changed, err := l.refresh(spec(p))
 	if !changed || err == nil {
 		t.Fatalf("Refresh = %v, %v; want the plist rewritten and the error", changed, err)
 	}
@@ -112,7 +112,7 @@ func TestSystemdRefreshRewritesAnOutdatedUnitAndQueuesARestart(t *testing.T) {
 	p := profile(t, "")
 	f := &fakeRun{}
 	d := &Systemd{ConfigHome: t.TempDir(), UID: 1000, Run: f.run, Profile: p}
-	if changed, err := d.Refresh(spec(p)); changed || err != nil || len(f.calls) > 0 {
+	if changed, err := d.refresh(spec(p)); changed || err != nil || len(f.calls) > 0 {
 		t.Fatalf("Refresh without a unit = %v, %v, calls %v", changed, err, f.calls)
 	}
 
@@ -122,7 +122,7 @@ func TestSystemdRefreshRewritesAnOutdatedUnitAndQueuesARestart(t *testing.T) {
 	if err := writeFile(d.Path(), strings.Replace(current, "RestartSec=10", "RestartSec=5", 1)); err != nil {
 		t.Fatal(err)
 	}
-	changed, err := d.Refresh(spec(p))
+	changed, err := d.refresh(spec(p))
 	if !changed || err != nil {
 		t.Fatalf("Refresh = %v, %v", changed, err)
 	}
@@ -135,7 +135,7 @@ func TestSystemdRefreshRewritesAnOutdatedUnitAndQueuesARestart(t *testing.T) {
 	}
 
 	f.calls = nil
-	if changed, err := d.Refresh(spec(p)); changed || err != nil || len(f.calls) > 0 {
+	if changed, err := d.refresh(spec(p)); changed || err != nil || len(f.calls) > 0 {
 		t.Errorf("Refresh of a current unit = %v, %v, calls %v", changed, err, f.calls)
 	}
 }

@@ -354,7 +354,7 @@ func TestLaunchdInstallUninstallStatus(t *testing.T) {
 		"launchctl print gui/501/ai.poimo.poimo-agent-work": {{"Could not find service", 113}, {running, 0}},
 	}}
 	l := &Launchd{Home: home, UID: 501, Run: f.run, Profile: p, Sleep: func(time.Duration) {}}
-	if err := l.Install(spec(p)); err != nil {
+	if err := l.install(spec(p)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(l.Path()); err != nil {
@@ -372,7 +372,7 @@ func TestLaunchdInstallUninstallStatus(t *testing.T) {
 	if !st.Installed || !st.Running || st.Detail != "running" {
 		t.Errorf("status = %+v", st)
 	}
-	if err := l.Uninstall(); err != nil {
+	if err := l.uninstall(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(l.Path()); !os.IsNotExist(err) {
@@ -386,7 +386,7 @@ func TestSystemdInstallUninstallStatus(t *testing.T) {
 	f := &fakeRun{answers: map[string]string{"systemctl --user is-active poimo-agent.service": "inactive"},
 		fail: map[string]bool{"systemctl --user is-active poimo-agent.service": true}}
 	d := &Systemd{ConfigHome: cfg, Run: f.run, Profile: p}
-	if err := d.Install(spec(p)); err != nil {
+	if err := d.install(spec(p)); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
@@ -401,7 +401,7 @@ func TestSystemdInstallUninstallStatus(t *testing.T) {
 	if !st.Installed || st.Running || st.Detail != "inactive" {
 		t.Errorf("status = %+v", st)
 	}
-	if err := d.Uninstall(); err != nil {
+	if err := d.uninstall(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(d.Path()); !os.IsNotExist(err) {
@@ -414,7 +414,7 @@ func TestSystemdInstallReportsFailures(t *testing.T) {
 	f := &fakeRun{answers: map[string]string{"systemctl --user daemon-reload": "Failed to connect to bus"},
 		fail: map[string]bool{"systemctl --user daemon-reload": true}}
 	d := &Systemd{ConfigHome: t.TempDir(), Run: f.run, Profile: p}
-	err := d.Install(spec(p))
+	err := d.install(spec(p))
 	if err == nil || !strings.Contains(err.Error(), "Failed to connect to bus") {
 		t.Fatalf("err = %v", err)
 	}
@@ -442,7 +442,7 @@ func TestSystemdUninstallKeepsTheUnitWhenStopFails(t *testing.T) {
 		fail: map[string]bool{"systemctl --user disable --now poimo-agent.service": true}}
 	d := &Systemd{ConfigHome: t.TempDir(), Run: f.run, Profile: p}
 	_ = writeFile(d.Path(), "[Unit]\n")
-	err := d.Uninstall()
+	err := d.uninstall()
 	if err == nil || !strings.Contains(err.Error(), "Failed to connect to bus") {
 		t.Fatalf("err = %v", err)
 	}
@@ -456,7 +456,7 @@ func TestSystemdUninstallReportsReloadFailure(t *testing.T) {
 	f := &fakeRun{fail: map[string]bool{"systemctl --user daemon-reload": true}}
 	d := &Systemd{ConfigHome: t.TempDir(), Run: f.run, Profile: p}
 	_ = writeFile(d.Path(), "[Unit]\n")
-	if err := d.Uninstall(); err == nil || !strings.Contains(err.Error(), "daemon-reload") {
+	if err := d.uninstall(); err == nil || !strings.Contains(err.Error(), "daemon-reload") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -483,7 +483,7 @@ func TestSystemdUninstallWithoutUnitFile(t *testing.T) {
 				f.exits[stop] = c.exit
 			}
 			d := &Systemd{ConfigHome: t.TempDir(), Run: f.run, Profile: p}
-			err := d.Uninstall()
+			err := d.uninstall()
 			if (err != nil) != c.wantErr {
 				t.Fatalf("err = %v, want error: %v", err, c.wantErr)
 			}
@@ -501,7 +501,7 @@ func TestLaunchdUninstallKeepsThePlistWhenBootoutFails(t *testing.T) {
 		fail: map[string]bool{"launchctl bootout " + target: true}}
 	l := &Launchd{Home: t.TempDir(), UID: 501, Run: f.run, Profile: p}
 	_ = writeFile(l.Path(), "<plist/>")
-	err := l.Uninstall()
+	err := l.uninstall()
 	if err == nil || !strings.Contains(err.Error(), "Input/output error") {
 		t.Fatalf("err = %v", err)
 	}
@@ -517,7 +517,7 @@ func TestLaunchdUninstallOfAnUnloadedAgent(t *testing.T) {
 		fail: map[string]bool{"launchctl print " + target: true}}
 	l := &Launchd{Home: t.TempDir(), UID: 501, Run: f.run, Profile: p}
 	_ = writeFile(l.Path(), "<plist/>")
-	if err := l.Uninstall(); err != nil {
+	if err := l.uninstall(); err != nil {
 		t.Fatalf("err = %v", err)
 	}
 	if strings.Contains(strings.Join(f.calls, "\n"), "bootout") {
@@ -535,7 +535,7 @@ func TestLaunchdUninstallKeepsThePlistWhenTheLookupFails(t *testing.T) {
 		fail: map[string]bool{"launchctl print " + target: true}}
 	l := &Launchd{Home: t.TempDir(), UID: 501, Run: f.run, Profile: p}
 	_ = writeFile(l.Path(), "<plist/>")
-	if err := l.Uninstall(); err == nil || !strings.Contains(err.Error(), "Operation not permitted") {
+	if err := l.uninstall(); err == nil || !strings.Contains(err.Error(), "Operation not permitted") {
 		t.Fatalf("err = %v", err)
 	}
 	if _, err := os.Stat(l.Path()); err != nil {
@@ -565,7 +565,7 @@ func TestLaunchdUninstallKeepsThePlistOnNoSuchProcessWithAnotherExit(t *testing.
 			f := &fakeRun{answers: map[string]string{line: "Boot-out failed: 3: No such process"}, exits: map[string]int{line: 5}}
 			l := &Launchd{Home: t.TempDir(), UID: 501, Run: f.run, Profile: p}
 			_ = writeFile(l.Path(), "<plist/>")
-			if err := l.Uninstall(); err == nil {
+			if err := l.uninstall(); err == nil {
 				t.Fatal("uninstall succeeded without launchd confirming the job is gone")
 			}
 			if _, err := os.Stat(l.Path()); err != nil {
@@ -581,7 +581,7 @@ func TestLaunchdUninstallAcceptsExit113(t *testing.T) {
 	f := &fakeRun{exits: map[string]int{"launchctl print " + target: 113}}
 	l := &Launchd{Home: t.TempDir(), UID: 501, Run: f.run, Profile: p}
 	_ = writeFile(l.Path(), "<plist/>")
-	if err := l.Uninstall(); err != nil {
+	if err := l.uninstall(); err != nil {
 		t.Fatalf("err = %v", err)
 	}
 	if _, err := os.Stat(l.Path()); !os.IsNotExist(err) {
@@ -622,7 +622,7 @@ func TestLaunchdInstallRetriesBootstrapAfterBootout(t *testing.T) {
 	}}
 	var slept []time.Duration
 	l.Run, l.Sleep = f.run, func(d time.Duration) { slept = append(slept, d) }
-	if err := l.Install(spec(p)); err != nil {
+	if err := l.install(spec(p)); err != nil {
 		t.Fatalf("install: %v\ncalls:\n%s", err, strings.Join(f.calls, "\n"))
 	}
 	if n := count(f.calls, bootstrap); n != 2 {
@@ -656,7 +656,7 @@ func TestLaunchdInstallGivesUpAndSaysHowToLoad(t *testing.T) {
 	}}
 	var total time.Duration
 	l.Run, l.Sleep = f.run, func(d time.Duration) { total += d }
-	err := l.Install(spec(p))
+	err := l.install(spec(p))
 	if err == nil {
 		t.Fatal("install succeeded with a bootstrap that always fails")
 	}
@@ -683,7 +683,7 @@ func TestLaunchdInstallDoesNotRetryOtherFailures(t *testing.T) {
 		bootstrap: {{"Bootstrap failed: 1: Operation not permitted", 1}},
 	}}
 	l.Run, l.Sleep = f.run, func(time.Duration) {}
-	if err := l.Install(spec(p)); err == nil || !strings.Contains(err.Error(), "Operation not permitted") {
+	if err := l.install(spec(p)); err == nil || !strings.Contains(err.Error(), "Operation not permitted") {
 		t.Fatalf("err = %v", err)
 	}
 	if n := count(f.calls, bootstrap); n != 1 {
@@ -701,7 +701,7 @@ func TestLaunchdInstallStopsWaitingForAStuckBootout(t *testing.T) {
 	}}
 	var total time.Duration
 	l.Run, l.Sleep = f.run, func(d time.Duration) { total += d }
-	if err := l.Install(spec(p)); err != nil {
+	if err := l.install(spec(p)); err != nil {
 		t.Fatal(err)
 	}
 	if count(f.calls, bootstrap) != 1 {
@@ -724,7 +724,7 @@ func TestLaunchdInstallMakesALastAttemptAfterTheRetries(t *testing.T) {
 		bootstrap: {busy, busy, busy, busy, busy, {"", 0}},
 	}}
 	l.Run, l.Sleep = f.run, func(time.Duration) {}
-	if err := l.Install(spec(p)); err != nil {
+	if err := l.install(spec(p)); err != nil {
 		t.Fatalf("install: %v", err)
 	}
 	if n := count(f.calls, bootstrap); n != len(launchdBootstrapBackoff)+2 {
@@ -746,7 +746,7 @@ func TestLaunchdInstallErrorQuotesThePlistPath(t *testing.T) {
 		"launchctl bootstrap gui/501 " + l.Path():      {{"Bootstrap failed: 1: Operation not permitted", 1}},
 	}}
 	l.Run, l.Sleep = f.run, func(time.Duration) {}
-	err := l.Install(spec(p))
+	err := l.install(spec(p))
 	if err == nil {
 		t.Fatal("install succeeded")
 	}
@@ -772,7 +772,7 @@ func TestLaunchdStartStopRestart(t *testing.T) {
 	// Not installed: start and restart refuse, stop of an unknown agent too.
 	f := &fakeRun{seq: map[string][]step{print: {{"Could not find service", 113}}}}
 	l := newLaunchd(f)
-	for name, do := range map[string]func() error{"start": l.Start, "stop": l.Stop, "restart": l.Restart} {
+	for name, do := range map[string]func() error{"start": l.start, "stop": l.stop, "restart": l.restart} {
 		if err := do(); !errors.Is(err, ErrNotInstalled) {
 			t.Errorf("%s without a plist = %v, want ErrNotInstalled", name, err)
 		}
@@ -782,7 +782,7 @@ func TestLaunchdStartStopRestart(t *testing.T) {
 	}
 
 	// Not loaded: start and restart bootstrap the plist; stop has nothing to do.
-	for name, do := range map[string]func(*Launchd) error{"start": (*Launchd).Start, "restart": (*Launchd).Restart} {
+	for name, do := range map[string]func(*Launchd) error{"start": (*Launchd).start, "restart": (*Launchd).restart} {
 		f := &fakeRun{seq: map[string][]step{print: {{"Could not find service", 113}}}}
 		if err := do(newLaunchd(f)); err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -793,21 +793,21 @@ func TestLaunchdStartStopRestart(t *testing.T) {
 		}
 	}
 	f = &fakeRun{seq: map[string][]step{print: {{"Could not find service", 113}}}}
-	if err := newLaunchd(f).Stop(); err != nil || len(f.calls) != 1 {
+	if err := newLaunchd(f).stop(); err != nil || len(f.calls) != 1 {
 		t.Errorf("stop of an unloaded agent = %v, calls %v", err, f.calls)
 	}
 
 	// Loaded: start kickstarts, restart kickstarts -k, stop boots out and waits for launchd to let go.
 	f = &fakeRun{seq: map[string][]step{print: {{running, 0}}}}
-	if err := newLaunchd(f).Start(); err != nil || f.calls[1] != "launchctl kickstart "+target {
+	if err := newLaunchd(f).start(); err != nil || f.calls[1] != "launchctl kickstart "+target {
 		t.Errorf("start = %v, calls %v", err, f.calls)
 	}
 	f = &fakeRun{seq: map[string][]step{print: {{running, 0}}}}
-	if err := newLaunchd(f).Restart(); err != nil || f.calls[1] != "launchctl kickstart -k "+target {
+	if err := newLaunchd(f).restart(); err != nil || f.calls[1] != "launchctl kickstart -k "+target {
 		t.Errorf("restart = %v, calls %v", err, f.calls)
 	}
 	f = &fakeRun{seq: map[string][]step{print: {{running, 0}, {"Could not find service", 113}}}}
-	if err := newLaunchd(f).Stop(); err != nil {
+	if err := newLaunchd(f).stop(); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{print, "launchctl bootout " + target, print}
@@ -820,7 +820,7 @@ func TestLaunchdStartStopRestart(t *testing.T) {
 
 	// A lookup that fails for another reason is reported, not taken for "stopped".
 	f = &fakeRun{seq: map[string][]step{print: {{"Operation not permitted", 1}}}}
-	if err := newLaunchd(f).Stop(); err == nil {
+	if err := newLaunchd(f).stop(); err == nil {
 		t.Error("stop ignored a failed lookup")
 	}
 }
@@ -830,7 +830,7 @@ func TestSystemdStartStopRestart(t *testing.T) {
 	cfg := t.TempDir()
 	f := &fakeRun{exits: map[string]int{"systemctl --user stop poimo-agent.service": 5}}
 	d := &Systemd{ConfigHome: cfg, Run: f.run, Profile: p}
-	for name, do := range map[string]func() error{"start": d.Start, "stop": d.Stop, "restart": d.Restart} {
+	for name, do := range map[string]func() error{"start": d.start, "stop": d.stop, "restart": d.restart} {
 		if err := do(); !errors.Is(err, ErrNotInstalled) {
 			t.Errorf("%s without a unit = %v, want ErrNotInstalled", name, err)
 		}
@@ -841,13 +841,13 @@ func TestSystemdStartStopRestart(t *testing.T) {
 	}
 	f = &fakeRun{}
 	d.Run = f.run
-	if err := d.Start(); err != nil {
+	if err := d.start(); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.Restart(); err != nil {
+	if err := d.restart(); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.Stop(); err != nil {
+	if err := d.stop(); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
@@ -864,7 +864,7 @@ func TestSystemdStartStopRestart(t *testing.T) {
 
 	f = &fakeRun{fail: map[string]bool{"systemctl --user restart poimo-agent.service": true}, answers: map[string]string{"systemctl --user restart poimo-agent.service": "Failed to connect to bus"}}
 	d.Run = f.run
-	if err := d.Restart(); err == nil || !strings.Contains(err.Error(), "Failed to connect to bus") {
+	if err := d.restart(); err == nil || !strings.Contains(err.Error(), "Failed to connect to bus") {
 		t.Errorf("restart failure = %v", err)
 	}
 }
@@ -940,7 +940,7 @@ func TestSystemdStatusWarnsWhenLingeringIsOff(t *testing.T) {
 		f := &fakeRun{answers: map[string]string{"systemctl --user is-active poimo-agent.service": "active", showLinger: c.linger}}
 		p := profile(t, "")
 		d := &Systemd{ConfigHome: t.TempDir(), UID: 1000, Run: f.run, Profile: p}
-		if err := d.Install(spec(p)); err != nil {
+		if err := d.install(spec(p)); err != nil {
 			t.Fatal(err)
 		}
 		st, _ := d.Status()

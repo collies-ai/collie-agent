@@ -31,6 +31,7 @@ func installOutdatedPlist(t *testing.T, h *harness) string {
 	if err := os.WriteFile(m.Path(), []byte(doc), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	h.services.loaded[m.Name()] = m.Path()
 	return m.Path()
 }
 
