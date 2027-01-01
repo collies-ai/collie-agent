@@ -78,11 +78,12 @@ func installFor(t *testing.T, h *harness, dir, profile string, legacy bool) (pat
 	if err != nil {
 		t.Fatal(err)
 	}
+	if v, ok := env["POIMO_AGENT_CONFIG_DIR"]; ok && legacy {
+		delete(env, "POIMO_AGENT_CONFIG_DIR")
+		env["COLLIE_AGENT_CONFIG_DIR"] = v
+	}
 	if doc, err = m.Render(service.Spec{Profile: p, Executable: "/usr/local/bin/poimo-agent", Env: env}); err != nil {
 		t.Fatal(err)
-	}
-	if legacy {
-		doc = strings.ReplaceAll(doc, "POIMO_AGENT_CONFIG_DIR", "COLLIE_AGENT_CONFIG_DIR")
 	}
 	if !strings.HasPrefix(m.Path(), h.home) {
 		t.Fatalf("%s is outside the test's home", m.Path())
