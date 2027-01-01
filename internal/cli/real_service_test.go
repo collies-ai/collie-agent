@@ -90,8 +90,9 @@ func TestRealService(t *testing.T) {
 	if out, err := r.command(inA, "service", "install", "--no-linger"); err != nil {
 		t.Fatalf("install: %v: %s", err, out)
 	}
-	pid := r.waitRunning("")
-	installed := r.file()
+	// The service manager may have variables of its own for its services (GitHub's systemd sets XDG_CONFIG_HOME): then
+	// the service writes them in its file when it first starts, and restarts.
+	pid, installed := r.settled()
 	same := func(what string) {
 		t.Helper()
 		if got := r.file(); got != installed {
@@ -170,10 +171,7 @@ func TestRealService(t *testing.T) {
 		t.Fatalf("restart: %v: %s", err, out)
 	}
 	r.until("the service to refresh its own file", func() bool { return r.file() == installed })
-	pid = r.waitRunning(pid)
-	time.Sleep(5 * time.Second)
-	pid = r.waitRunning("")
-	time.Sleep(3 * time.Second)
+	pid, _ = r.settled()
 	same("the refresh, once done,")
 }
 
@@ -245,6 +243,19 @@ func (r *realService) waitRunning(old string) string {
 	var pid string
 	r.until("the service to run", func() bool { pid = r.pid(); return pid != "" && pid != old })
 	return pid
+}
+
+// settled waits until the service has run for five seconds as one process and with one file, and returns both.
+func (r *realService) settled() (pid, file string) {
+	r.t.Helper()
+	since := time.Now()
+	r.until("the service to settle", func() bool {
+		if p, f := r.pid(), r.file(); p == "" || p != pid || f != file {
+			pid, file, since = p, f, time.Now()
+		}
+		return time.Since(since) > 5*time.Second
+	})
+	return pid, file
 }
 
 func (r *realService) until(what string, ok func() bool) {
