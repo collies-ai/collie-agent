@@ -727,6 +727,8 @@ const serviceRefreshWait = 2 * time.Minute
 // not the one this version writes, it is rewritten and reloaded, which restarts this process: refreshService then
 // waits to be stopped and returns true. It runs before any session starts, so the restart drops nothing. Any failure
 // is logged and the agent goes on as it is; the new file applies at the next login anyway.
+// Only the service itself does this: another `run --service` finds the same service by its name, with another config
+// folder or PATH to write in it, and leaves it alone.
 // POIMO_AGENT_NO_SERVICE_REFRESH=1 keeps a plist or unit edited by hand.
 func (a *App) refreshService(p config.Profile, exe string, logger *log.Logger) bool {
 	if exe == "" {
@@ -741,7 +743,21 @@ func (a *App) refreshService(p config.Profile, exe string, logger *log.Logger) b
 		logger.Printf("kept the %s service as it is: %v", m.Name(), err)
 		return false
 	}
-	changed, err := m.Refresh(service.Spec{Profile: p, Executable: exe, Env: env})
+	spec := service.Spec{Profile: p, Executable: exe, Env: env}
+	outdated, err := m.Outdated(spec)
+	if err != nil {
+		logger.Printf("could not check the %s service: %v", m.Name(), err)
+		return false
+	}
+	if !outdated {
+		return false
+	}
+	own, err := m.OwnedByProcess()
+	if err != nil {
+		logger.Printf("left the installed %s service alone: %v", m.Name(), err)
+		return false
+	}
+	changed, err := own.Refresh(spec)
 	if err != nil {
 		if changed {
 			logger.Printf("rewrote %s but could not reload it (%v): it applies at the next login", m.Path(), err)
@@ -1091,6 +1107,15 @@ func (a *App) service(p config.Profile, args []string) int {
 		if err := fs.Parse(args[1:]); err != nil {
 			return exitUsage
 		}
+		// Both services are checked before either is changed.
+		own, err := m.OwnedByFolder()
+		if err != nil {
+			return a.refused(p, args, err)
+		}
+		old, oldService, err := a.legacyService(p)
+		if err != nil {
+			return a.refused(p, args, err)
+		}
 		if _, err := p.LoadCredentials(); err != nil {
 			return a.fail(err)
 		}
@@ -1103,14 +1128,13 @@ func (a *App) service(p config.Profile, args []string) int {
 			return a.fail(err)
 		}
 		spec := service.Spec{Profile: p, Executable: exe, Env: env}
-		old, err := a.retireLegacyService(p)
-		if err != nil {
-			return a.fail(err)
+		if oldService != nil {
+			if err := oldService.Uninstall(); err != nil {
+				return a.fail(err)
+			}
+			fmt.Fprintf(a.Stdout, "Removed the old %s service.\n", old.Name())
 		}
-		if old != "" {
-			fmt.Fprintf(a.Stdout, "Removed the old %s service.\n", old)
-		}
-		if err := m.Install(spec); err != nil {
+		if err := own.Install(spec); err != nil {
 			return a.fail(err)
 		}
 		fmt.Fprintf(a.Stdout, "Installed and started %s (%s).\n", m.Name(), m.Path())
@@ -1123,24 +1147,39 @@ func (a *App) service(p config.Profile, args []string) int {
 		}
 		return exitOK
 	case "uninstall":
-		if err := m.Uninstall(); err != nil {
+		m, own, err := a.ownService(p)
+		if err != nil {
+			return a.refused(p, args, err)
+		}
+		if err := own.Uninstall(); err != nil {
 			return a.fail(err)
 		}
 		fmt.Fprintf(a.Stdout, "Stopped and removed %s.\n", m.Name())
-		if old, err := a.retireLegacyService(p); err != nil {
-			return a.fail(err)
-		} else if old != "" && old != m.Name() {
-			fmt.Fprintf(a.Stdout, "Stopped and removed the old %s.\n", old)
+		// The old service may be another folder's: removing this one's is still what was asked.
+		old, oldService, err := a.legacyService(p)
+		switch {
+		case old.Name() == m.Name(): // it was the old one
+		case err != nil:
+			fmt.Fprintf(a.Stderr, "Left the old %s service alone: %v\n", old.Name(), err)
+		case oldService != nil:
+			if err := oldService.Uninstall(); err != nil {
+				return a.fail(err)
+			}
+			fmt.Fprintf(a.Stdout, "Stopped and removed the old %s.\n", old.Name())
 		}
 		return exitOK
 	case "start", "restart":
+		m, own, err := a.ownService(p)
+		if err != nil {
+			return a.refused(p, args, err)
+		}
 		// An unpaired agent exits at once: say so instead of starting it.
 		if _, err := p.LoadCredentials(); err != nil {
 			return a.fail(err)
 		}
-		do, done := m.Start, "Started"
+		do, done := own.Start, "Started"
 		if args[0] == "restart" {
-			do, done = m.Restart, "Restarted"
+			do, done = own.Restart, "Restarted"
 		}
 		if err := do(); err != nil {
 			return a.fail(err)
@@ -1148,7 +1187,11 @@ func (a *App) service(p config.Profile, args []string) int {
 		fmt.Fprintf(a.Stdout, "%s %s.\n", done, m.Name())
 		return exitOK
 	case "stop":
-		if err := m.Stop(); err != nil {
+		m, own, err := a.ownService(p)
+		if err != nil {
+			return a.refused(p, args, err)
+		}
+		if err := own.Stop(); err != nil {
 			return a.fail(err)
 		}
 		fmt.Fprintf(a.Stdout, "Stopped %s. It starts again at your next login, or with `poimo-agent service start`.\n", m.Name())
@@ -1174,6 +1217,28 @@ func (a *App) service(p config.Profile, args []string) int {
 		fmt.Fprintf(a.Stderr, "poimo-agent: unknown service command %q (install, uninstall, status, start, stop or restart)\n", args[0])
 		return exitUsage
 	}
+}
+
+// refused says why `service <args>` may not touch the installed service and, when that service uses another config
+// folder, the command that works on it.
+func (a *App) refused(p config.Profile, args []string, err error) int {
+	a.fail(err)
+	var other *service.OtherFolderError
+	if !errors.As(err, &other) {
+		return exitError
+	}
+	command := func(args ...string) string {
+		args = append([]string{"service"}, args...)
+		if !p.IsDefault() || a.agentEnv("PROFILE") != "" {
+			args = append(args, "--profile", p.Name)
+		}
+		return other.Command(args...)
+	}
+	fmt.Fprintf(a.Stderr, "To run this on that service:\n  %s\n", command(args...))
+	if args[0] == "install" {
+		fmt.Fprintf(a.Stderr, "To move the service to %s, remove it there first and then run this command again:\n  %s\n", other.Ours, command("uninstall"))
+	}
+	return exitError
 }
 
 // ensureLinger turns systemd lingering on after a Linux install, so the service outlives the session (often SSH) that

@@ -50,9 +50,10 @@ func migrateBinary(exe string, logger *log.Logger) string {
 	return target
 }
 
-// migrateService moves the profile from collie-agent's service to poimo-agent's. It returns true when the new service
-// is installed and the old one retired while this process kept running (it was not the old service itself): then
-// this process must stop and leave the profile to the new service.
+// migrateService moves the profile from collie-agent's service to poimo-agent's, when this process is the old service:
+// a copy of poimo-agent started some other way leaves it alone (service.Owned). It returns true when the new service
+// is installed and the old one retired: then this process, which the service manager is about to stop, must leave the
+// profile to the new service.
 func (a *App) migrateService(p config.Profile, exe string, logger *log.Logger) bool {
 	if exe == "" {
 		return false
@@ -65,31 +66,42 @@ func (a *App) migrateService(p config.Profile, exe string, logger *log.Logger) b
 	if err != nil || !fileExists(legacy.Path()) || fileExists(current.Path()) {
 		return false
 	}
+	oldService, err := legacy.OwnedByProcess()
+	if err != nil {
+		logger.Printf("left the installed %s service alone: %v", legacy.Name(), err)
+		return false
+	}
+	// There is no new service's file where this process looks, but there may be one somewhere else.
+	newService, err := current.OwnedByFolder()
+	if err != nil {
+		logger.Printf("kept the %s service: %v", legacy.Name(), err)
+		return false
+	}
 	env, err := envFrom(a.Getenv)
 	if err != nil {
 		logger.Printf("kept the %s service: %v", legacy.Name(), err)
 		return false
 	}
-	if err := current.Install(service.Spec{Profile: p, Executable: exe, Env: env}); err != nil {
+	if err := newService.Install(service.Spec{Profile: p, Executable: exe, Env: env}); err != nil {
 		logger.Printf("kept the %s service: installing %s failed: %v", legacy.Name(), current.Name(), err)
-		_ = current.Uninstall()
+		_ = newService.Uninstall()
 		return false
 	}
 	// launchd may leave a job it just loaded for a "speculative" spawn that never comes: start it now, so it is
 	// waiting for the profile's lock when the old service lets go of it.
-	if err := current.Start(); err != nil {
+	if err := newService.Start(); err != nil {
 		logger.Printf("kept the %s service: starting %s failed: %v", legacy.Name(), current.Name(), err)
-		_ = current.Uninstall()
+		_ = newService.Uninstall()
 		return false
 	}
 	logger.Printf("installed and started the %s service; retiring %s", current.Name(), legacy.Name())
-	// When this process is the old service, the next call ends it and the new service takes the profile's lock.
-	if err := legacy.Retire(); err != nil {
+	// This process is the old service: the next call ends it and the new service takes the profile's lock.
+	if err := oldService.Retire(); err != nil {
 		// Once the old service's file is gone it cannot come back: keep the new one, which is installed and started,
 		// rather than leave the machine with none. Only an old service still in place is kept instead.
 		if fileExists(legacy.Path()) {
 			logger.Printf("could not retire %s (%v): keeping it and removing %s", legacy.Name(), err, current.Name())
-			if err := current.Uninstall(); err != nil {
+			if err := newService.Uninstall(); err != nil {
 				logger.Printf("removing %s: %v", current.Name(), err)
 			}
 			return false
@@ -100,7 +112,7 @@ func (a *App) migrateService(p config.Profile, exe string, logger *log.Logger) b
 }
 
 // serviceManagerFor is the profile's service as it is installed: collie-agent's while a machine set up before the
-// rename has not moved yet (start, stop, restart and status act on it), poimo-agent's otherwise.
+// rename has not moved yet, poimo-agent's otherwise.
 func (a *App) serviceManagerFor(p config.Profile) (service.Manager, error) {
 	current, err := a.serviceManager(p)
 	if err != nil || fileExists(current.Path()) {
@@ -113,17 +125,36 @@ func (a *App) serviceManagerFor(p config.Profile) (service.Manager, error) {
 	return current, nil
 }
 
-// retireLegacyService removes collie-agent's service for `service install` and `service uninstall`, which replace or
-// remove the profile's service as a whole. It returns the name it removed, or "".
-func (a *App) retireLegacyService(p config.Profile) (string, error) {
-	legacy, err := service.New(service.Options{GOOS: a.GOOS, Home: a.Home, UID: a.UID, Run: a.Commander, Profile: p, Legacy: true})
-	if err != nil || !fileExists(legacy.Path()) {
-		return "", nil //nolint:nilerr // an OS without a service manager has no old service either
+// legacyService is collie-agent's service, for the commands that act on it until it moves and for `service install` and
+// `service uninstall`, which replace or remove the profile's service as a whole. owned is nil when there is none; the
+// error says it is not this command's to change.
+func (a *App) legacyService(p config.Profile) (m service.Manager, owned *service.Owned, err error) {
+	m, err = service.New(service.Options{GOOS: a.GOOS, Home: a.Home, UID: a.UID, Run: a.Commander, Profile: p, Legacy: true})
+	if err != nil {
+		return nil, nil, err
 	}
-	if err := legacy.Uninstall(); err != nil {
-		return "", err
+	owned, err = m.OwnedByFolder()
+	if err != nil || !owned.Installed() {
+		return m, nil, err
 	}
-	return legacy.Name(), nil
+	return m, owned, nil
+}
+
+// ownService is the profile's service, proven to be this command's: poimo-agent's, or collie-agent's when only that one
+// is installed. Both are looked for wherever the service manager has them, not only in this command's home.
+func (a *App) ownService(p config.Profile) (service.Manager, *service.Owned, error) {
+	m, err := a.serviceManager(p)
+	if err != nil {
+		return nil, nil, err
+	}
+	own, err := m.OwnedByFolder()
+	if err != nil || own.Installed() {
+		return m, own, err
+	}
+	if legacy, old, err := a.legacyService(p); err != nil || old != nil {
+		return legacy, old, err
+	}
+	return m, own, nil
 }
 
 func fileExists(path string) bool {

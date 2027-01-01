@@ -128,12 +128,12 @@ const (
 // launchdBootstrapBackoff are the waits between bootstrap attempts that fail with EIO.
 var launchdBootstrapBackoff = []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second}
 
-// Install writes the plist and (re)loads it with launchctl bootstrap.
+// install writes the plist and (re)loads it with launchctl bootstrap.
 //
 // bootout returns before launchd has finished tearing the old job down, and a bootstrap in that window fails with
 // "Bootstrap failed: 5: Input/output error". So Install waits until launchctl print no longer knows the label, then
 // bootstraps, retrying on EIO. If it still fails the error says how to load the agent by hand.
-func (l *Launchd) Install(s Spec) error {
+func (l *Launchd) install(s Spec) error {
 	plist, err := l.Render(s)
 	if err != nil {
 		return err
@@ -199,9 +199,9 @@ func (l *Launchd) installed() bool {
 	return err == nil
 }
 
-// Start loads the plist when launchd does not know the agent (stopped, or never loaded since login), and otherwise
+// start loads the plist when launchd does not know the agent (stopped, or never loaded since login), and otherwise
 // asks launchd to run it; an agent already running keeps running.
-func (l *Launchd) Start() error {
+func (l *Launchd) start() error {
 	if !l.installed() {
 		return ErrNotInstalled
 	}
@@ -218,9 +218,9 @@ func (l *Launchd) Start() error {
 	return nil
 }
 
-// Stop unloads the agent (bootout), so KeepAlive does not bring it back. The plist stays: launchd loads it again at
+// stop unloads the agent (bootout), so KeepAlive does not bring it back. The plist stays: launchd loads it again at
 // the next login, or Start does.
-func (l *Launchd) Stop() error {
+func (l *Launchd) stop() error {
 	loaded, err := l.loaded()
 	if err != nil {
 		return err
@@ -238,9 +238,9 @@ func (l *Launchd) Stop() error {
 	return nil
 }
 
-// Restart kills the running agent and starts it again (kickstart -k), or loads it when launchd does not know it.
+// restart kills the running agent and starts it again (kickstart -k), or loads it when launchd does not know it.
 // The agent gets SIGTERM, so it stops its sessions as on any shutdown.
-func (l *Launchd) Restart() error {
+func (l *Launchd) restart() error {
 	if !l.installed() {
 		return ErrNotInstalled
 	}
@@ -292,9 +292,9 @@ func (l *Launchd) sleep(d time.Duration) {
 	time.Sleep(d)
 }
 
-// Uninstall unloads the agent and deletes the plist. A label launchd does not know is already stopped; any other
+// uninstall unloads the agent and deletes the plist. A label launchd does not know is already stopped; any other
 // bootout failure is returned before the plist is touched, so the CLI never says it removed an agent that still runs.
-func (l *Launchd) Uninstall() error {
+func (l *Launchd) uninstall() error {
 	target := l.domain() + "/" + l.Name()
 	if out, err := l.Run("launchctl", "print", target); err != nil {
 		// Only a job launchd confirms it does not know is already stopped. Any other failure (permissions, the
@@ -346,9 +346,9 @@ func (l *Launchd) Status() (Status, error) {
 	return st, nil
 }
 
-// Retire removes the plist and then boots the job out. When the caller is that job, launchd stops it there, so the
+// retire removes the plist and then boots the job out. When the caller is that job, launchd stops it there, so the
 // plist goes first: launchd never starts it again, whether or not the bootout returns.
-func (l *Launchd) Retire() error {
+func (l *Launchd) retire() error {
 	if err := os.Remove(l.Path()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -358,11 +358,11 @@ func (l *Launchd) Retire() error {
 	return nil
 }
 
-// Refresh rewrites the plist when it is not the one Install writes now and reloads the job. launchd reads a plist
+// refresh rewrites the plist when it is not the one Install writes now and reloads the job. launchd reads a plist
 // only when the job is bootstrapped (kickstart -k reuses the loaded one), and a job cannot reload itself: booting it
 // out ends the process that would bootstrap it again. So a one-shot helper job, reloadLabel, does it: it removes its
 // boots the agent out, bootstraps and starts it from the new plist, removes its own plist and boots itself out.
-func (l *Launchd) Refresh(s Spec) (bool, error) {
+func (l *Launchd) refresh(s Spec) (bool, error) {
 	plist, err := refreshed(l.Path(), s, l.Render, plistExecutable)
 	if err != nil || plist == "" {
 		return false, err
@@ -384,6 +384,198 @@ func (l *Launchd) Refresh(s Spec) (bool, error) {
 		return true, fmt.Errorf("launchctl kickstart %s: %v: %s", helper, err, out)
 	}
 	return true, nil
+}
+
+// Outdated reports whether the installed plist is not the one install writes now.
+func (l *Launchd) Outdated(s Spec) (bool, error) {
+	plist, err := refreshed(l.Path(), s, l.Render, plistExecutable)
+	return plist != "", err
+}
+
+// OwnedByProcess compares this process with the pid of launchctl print.
+func (l *Launchd) OwnedByProcess() (*Owned, error) {
+	job, err := l.printed()
+	pid, _ := strconv.Atoi(job.pid)
+	return ownedByProcess(l, pid, err)
+}
+
+// OwnedByFolder reads the plist at Path and the job launchd has loaded under the label: with another HOME, Path is not
+// where the real one is, and a plist can change after it was loaded.
+func (l *Launchd) OwnedByFolder() (*Owned, error) {
+	var defs []definition
+	if def, err := plistDefinition(l.Path()); err == nil {
+		defs = append(defs, def)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, l.unknownFolder(l.Path(), err)
+	}
+	job, err := l.printed()
+	if err != nil {
+		// Without launchd's answer a plist of another folder is still refused as such.
+		var other *OtherFolderError
+		if _, ownErr := l.ownedBy(defs); errors.As(ownErr, &other) {
+			return nil, other
+		}
+		return nil, fmt.Errorf("%w. Nothing was changed", err)
+	}
+	if !job.loaded {
+		return l.ownedBy(defs)
+	}
+	loaded := launchAgentAt(job.path)
+	loaded.env = job.env
+	folder, err := loaded.folder()
+	if err != nil {
+		return nil, l.unknownFolder(job.path, err)
+	}
+	// A plist deleted while its job is loaded leaves only the job.
+	if def, err := plistDefinition(job.path); err == nil {
+		if now, err := def.folder(); err != nil {
+			return nil, l.unknownFolder(job.path, err)
+		} else if !sameFolder(now, folder) {
+			// A job cannot be loaded again in place: unload it, and the plist is all there is.
+			return nil, &StaleError{Name: l.Name(), File: job.path, Folder: folder, fix: "launchctl bootout " + l.target()}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, l.unknownFolder(job.path, err)
+	}
+	return l.ownedBy(append(defs, loaded))
+}
+
+func (l *Launchd) ownedBy(defs []definition) (*Owned, error) {
+	o, err := ownedByFolder(l, l.Name(), l.Path(), l.Profile, defs)
+	var unknown *UnknownFolderError
+	if errors.As(err, &unknown) {
+		return nil, l.unknownFolder(unknown.File, unknown.Err)
+	}
+	return o, err
+}
+
+func (l *Launchd) unknownFolder(file string, err error) error {
+	return &UnknownFolderError{Name: l.Name(), File: file, Err: err,
+		remove: []string{"launchctl bootout " + l.target(), "rm " + shellQuote(file)}}
+}
+
+// launchdJob is what launchctl print says about a job.
+type launchdJob struct {
+	loaded    bool
+	pid, path string
+	env       map[string]string // the ownerVars of its plist
+}
+
+// printed asks launchctl print about the label. Its own fields are indented by one tab, those of the groups inside it
+// by more.
+func (l *Launchd) printed() (launchdJob, error) {
+	out, err := ask(l.Run, "launchctl", "print", l.target())
+	if launchdNotFound(out, err) {
+		return launchdJob{}, nil
+	}
+	if err != nil {
+		return launchdJob{}, fmt.Errorf("launchctl print %s: %v: %s", l.target(), err, out)
+	}
+	job := launchdJob{loaded: true, env: map[string]string{}}
+	group := ""
+	for _, line := range strings.Split(out, "\n") {
+		field, ok := strings.CutPrefix(line, "\t")
+		if !ok {
+			continue
+		}
+		if inner, ok := strings.CutPrefix(field, "\t"); ok {
+			if k, v, ok := strings.Cut(inner, " => "); ok && group == "environment" && isOwnerVar(k) {
+				job.env[k] = v
+			}
+			continue
+		}
+		k, v, _ := strings.Cut(field, " = ")
+		group = ""
+		switch {
+		case v == "{":
+			group = k
+		case k == "pid":
+			job.pid = v
+		case k == "path":
+			job.path = v
+		}
+	}
+	if job.path == "" {
+		return launchdJob{}, fmt.Errorf("launchctl print %s does not say which plist is loaded", l.target())
+	}
+	return job, nil
+}
+
+// launchAgentAt is the definition at path with no environment: what <home>/Library/LaunchAgents says by itself.
+func launchAgentAt(path string) definition {
+	def := definition{file: path, env: map[string]string{}}
+	if home, ok := strings.CutSuffix(filepath.Dir(path), filepath.FromSlash("/Library/LaunchAgents")); ok {
+		def.home = home
+	}
+	return def
+}
+
+// plistDefinition reads the environment of the plist at path.
+func plistDefinition(path string) (definition, error) {
+	def := launchAgentAt(path)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return def, err
+	}
+	def.env, err = plistEnv(b)
+	return def, err
+}
+
+// plistEnv is the ownerVars in a plist's EnvironmentVariables. It fails on anything but a whole XML plist of a job.
+func plistEnv(doc []byte) (map[string]string, error) {
+	type node struct {
+		XMLName xml.Name
+		Text    string `xml:",chardata"`
+		Nodes   []node `xml:",any"`
+	}
+	var root node
+	d := xml.NewDecoder(bytes.NewReader(doc))
+	if err := d.Decode(&root); err != nil {
+		return nil, fmt.Errorf("it is not an XML plist: %v", err)
+	}
+	if root.XMLName.Local != "plist" || len(root.Nodes) != 1 || root.Nodes[0].XMLName.Local != "dict" {
+		return nil, errors.New("it is not the plist of a launchd job")
+	}
+	// pairs calls f for each key of a dict.
+	pairs := func(dict node, f func(key string, value node) error) error {
+		if len(dict.Nodes)%2 != 0 {
+			return errors.New("its plist has a key without a value")
+		}
+		for i := 0; i < len(dict.Nodes); i += 2 {
+			if dict.Nodes[i].XMLName.Local != "key" {
+				return errors.New("its plist has a value without a key")
+			}
+			if err := f(dict.Nodes[i].Text, dict.Nodes[i+1]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	env, job := map[string]string{}, false
+	err := pairs(root.Nodes[0], func(k string, v node) error {
+		switch k {
+		case "ProgramArguments", "Program":
+			job = true
+		case "EnvironmentVariables":
+			if v.XMLName.Local != "dict" {
+				return errors.New("its EnvironmentVariables is not a dict")
+			}
+			return pairs(v, func(k string, v node) error {
+				if isOwnerVar(k) {
+					if v.XMLName.Local != "string" {
+						return fmt.Errorf("its %s is not a string", k)
+					}
+					env[k] = v.Text
+				}
+				return nil
+			})
+		}
+		return nil
+	})
+	if err == nil && !job {
+		err = errors.New("its plist names no program")
+	}
+	return env, err
 }
 
 // plistExecutable is the first of a plist's ProgramArguments, or "".

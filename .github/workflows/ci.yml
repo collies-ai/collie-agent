@@ -54,6 +54,38 @@ jobs:
           CGO_ENABLED: "0"
         run: go build -trimpath -o dist/poimo-agent ./cmd/poimo-agent
 
+  # The service for real, on throwaway machines: a second poimo-agent from another config folder leaves the installed
+  # one alone, and the installed one still refreshes its own definition. The test skips without the variable, so the
+  # step checks that it ran. Never run it on a machine with a poimo-agent service.
+  service:
+    name: service (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: systemd user manager
+        if: runner.os == 'Linux'
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          for _ in $(seq 30); do systemctl --user show -p Version && exit 0; sleep 1; done
+          exit 1
+      - name: only the installed service changes itself
+        env:
+          POIMO_TEST_REAL_SERVICE: "1"
+        run: |
+          go test ./internal/cli -run '^TestRealService$' -v -timeout 8m > out.txt || { cat out.txt; exit 1; }
+          cat out.txt
+          grep -q '^--- PASS: TestRealService' out.txt
+
   # The QA browser for real: downloads the pinned Playwright and its browser, and opens a page with the sandbox on.
   browser:
     runs-on: ubuntu-latest

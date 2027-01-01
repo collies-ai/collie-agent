@@ -49,7 +49,7 @@ func ExecCommander(name string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-// Manager installs, removes and inspects the service of one profile.
+// Manager inspects the service of one profile. To change it, prove first that it is the caller's (owner.go).
 type Manager interface {
 	// Name is the launchd label or the systemd unit name.
 	Name() string
@@ -57,23 +57,15 @@ type Manager interface {
 	Path() string
 	// Render returns the plist or unit file contents.
 	Render(Spec) (string, error)
-	Install(Spec) error
-	Uninstall() error
 	Status() (Status, error)
-	// Start starts the installed service; one already running keeps running.
-	Start() error
-	// Stop stops the service until the next login or Start. It stays installed.
-	Stop() error
-	// Restart stops the service if it runs and starts it again, so it rereads its config and binary. It does not
-	// rewrite the plist or unit: Install does that.
-	Restart() error
-	// Retire removes the plist or unit first and then stops the service, so it is never started again. Unlike
-	// Uninstall it works from inside the service itself, which stopping it ends.
-	Retire() error
-	// Refresh brings an installed plist or unit up to what Install writes for the spec now, after an update changed
-	// it, and has the service manager reload it, which restarts the service: called from inside the service, it ends
-	// the calling process soon after. It returns false and does nothing when the file is current or not installed.
-	Refresh(Spec) (bool, error)
+	// Outdated reports whether the plist or unit is installed and is not what Install writes for the spec now.
+	Outdated(Spec) (bool, error)
+	// OwnedByProcess returns the service when this process is its main process, as the service manager tells it.
+	OwnedByProcess() (*Owned, error)
+	// OwnedByFolder returns the service when the installed one uses this profile's config folder, or when none is
+	// installed. It fails with an *OtherFolderError or an *UnknownFolderError, or when the service manager does not
+	// answer.
+	OwnedByFolder() (*Owned, error)
 }
 
 // ErrNotInstalled means start or restart found no plist or unit file.

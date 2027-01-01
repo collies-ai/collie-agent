@@ -30,6 +30,8 @@ type harness struct {
 	home     string
 	commands []string
 	opened   []string
+	// services is the machine's service manager.
+	services *fakeServices
 }
 
 func newHarness(t *testing.T, goos string) *harness {
@@ -38,16 +40,9 @@ func newHarness(t *testing.T, goos string) *harness {
 	t.Setenv("COLLIE_AGENT_CONFIG_DIR", h.base)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("COLLIE_AGENT_PROFILE", "")
+	h.services = &fakeServices{home: h.home, pid: os.Getpid(), loaded: map[string]string{}}
 	h.app = &App{
 		Stdout: h.out, Stderr: h.err, Getenv: os.Getenv, GOOS: goos, Home: h.home, UID: 501,
-		Commander: func(name string, args ...string) (string, error) {
-			h.commands = append(h.commands, strings.Join(append([]string{name}, args...), " "))
-			if name == "launchctl" && len(args) > 0 && args[0] == "print" {
-				// No agent is loaded: service install does not wait for one to go away.
-				return "Could not find service", errors.New("exit status 113")
-			}
-			return "", nil
-		},
 		Executable:  func() (string, error) { return "/usr/local/bin/poimo-agent", nil },
 		OpenBrowser: func(u string) error { h.opened = append(h.opened, u); return nil },
 		Hostname:    func() (string, error) { return "ana-mbp", nil },
@@ -67,6 +62,10 @@ func newHarness(t *testing.T, goos string) *harness {
 		FindAgents: func(context.Context) []machine.Agent { return nil },
 		CheckLogin: func(context.Context, string) discovery.LoginCheck {
 			return discovery.LoginCheck{Status: discovery.LoginOK}
+		},
+		Commander: func(name string, args ...string) (string, error) {
+			h.commands = append(h.commands, strings.Join(append([]string{name}, args...), " "))
+			return h.services.run(name, args...)
 		},
 	}
 	return h
@@ -621,8 +620,8 @@ func TestServiceStartStopRestart(t *testing.T) {
 		"systemctl --user stop poimo-agent.service",
 		"systemctl --user start poimo-agent.service",
 	}
-	if strings.Join(h.commands, "\n") != strings.Join(want, "\n") {
-		t.Errorf("commands:\n%s", strings.Join(h.commands, "\n"))
+	if strings.Join(h.changes(), "\n") != strings.Join(want, "\n") {
+		t.Errorf("commands:\n%s", strings.Join(h.changes(), "\n"))
 	}
 	if code := h.run("service", "bogus"); code != exitUsage {
 		t.Errorf("service bogus = %d", code)
@@ -650,7 +649,7 @@ func lingerHarness(t *testing.T, linger, enableOut string, enableFails bool) *ha
 			}
 			return enableOut, nil
 		}
-		return "", nil
+		return h.services.run(name, args...)
 	}
 	h.commands = nil
 	h.out.Reset()
