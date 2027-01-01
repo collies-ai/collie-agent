@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/collies-ai/collie-agent/internal/bindings"
 	"github.com/collies-ai/collie-agent/internal/clones"
 	"github.com/collies-ai/collie-agent/internal/discovery"
 	"github.com/collies-ai/collie-agent/internal/dispatch"
@@ -280,11 +281,35 @@ func (m *Manager) stopGroup(cmd *exec.Cmd, waited <-chan error) {
 }
 
 // redactor redacts this machine's secrets and the session's token, besides what looks like a credential.
+// A running QA session has one for all its uses, which learnQA teaches.
 func (m *Manager) redactor(s dispatch.Session) *transcript.Redactor {
+	m.mu.Lock()
+	known := m.qaRedactors[s.ID]
+	m.mu.Unlock()
+	if known != nil {
+		return known
+	}
 	secrets, account := m.secretsOf(s)
 	r := transcript.NewRedactor(secrets...)
 	for _, v := range account {
 		r.AddExact(v)
+	}
+	if s.Dispatch.Purpose != bindings.QAPurpose {
+		return r
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if known := m.qaRedactors[s.ID]; known != nil {
+		return known
+	}
+	for _, v := range m.qaSecrets[s.ID] { // one learnt meanwhile
+		r.AddExact(v)
+	}
+	if _, running := m.running[s.ID]; running {
+		if m.qaRedactors == nil {
+			m.qaRedactors = map[int64]*transcript.Redactor{}
+		}
+		m.qaRedactors[s.ID] = r
 	}
 	return r
 }

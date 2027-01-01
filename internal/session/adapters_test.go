@@ -269,5 +269,5 @@ func qaLaunchFor(purpose string) *QALaunch {
 	if purpose != "qa-browser" {
 		return nil
 	}
-	return &QALaunch{Program: "poimo-agent", Node: "node", MCPServer: "cli.js", Executable: "chrome", Shots: "/work"}
+	return &QALaunch{Program: "poimo-agent", Shots: "/work"}
 }

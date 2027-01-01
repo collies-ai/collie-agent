@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -305,6 +306,24 @@ func NewClient(server, token, userAgent string) *Client {
 type StatusError struct {
 	Status int
 	Body   string
+	// Code is the "error" of a JSON answer when it is one of collie's codes (not_held), and not a sentence, as the "Not
+	// Found" of an address the server does not have.
+	Code string
+}
+
+var errorCode = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
+func codeOf(body []byte) string {
+	var said struct {
+		Error any `json:"error"`
+	}
+	if json.Unmarshal(body, &said) != nil {
+		return ""
+	}
+	if code, _ := said.Error.(string); errorCode.MatchString(code) {
+		return code
+	}
+	return ""
 }
 
 func (e *StatusError) Error() string {
@@ -416,7 +435,7 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 		if len(snippet) > 200 {
 			snippet = snippet[:200]
 		}
-		return &StatusError{Status: resp.StatusCode, Body: snippet}
+		return &StatusError{Status: resp.StatusCode, Body: snippet, Code: codeOf(b)}
 	}
 	if out != nil && len(b) > 0 {
 		if err := json.Unmarshal(b, out); err != nil {

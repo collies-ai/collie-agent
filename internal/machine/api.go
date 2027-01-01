@@ -400,6 +400,36 @@ func (c *Client) SessionResumeFailed(ctx context.Context, sessionID int64, reaso
 	return c.sessionEvent(ctx, sessionID, map[string]any{"event": "resume_failed", "reason": reason})
 }
 
+// TestAccount is a test account of a project, by its name there. It never has a password.
+type TestAccount struct {
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	Address string `json:"address"`
+}
+
+// ErrNoTestAccounts means this collie does not know of named test accounts.
+var ErrNoTestAccounts = errors.New("collie has no named test accounts")
+
+// TestAccounts are the ones the task of a QA session names, none when it names none. collie answers only while the session
+// holds its task: any error but ErrNoTestAccounts says nothing about which accounts there are.
+func (c *Client) TestAccounts(ctx context.Context, sessionID int64) ([]TestAccount, error) {
+	var out struct {
+		Accounts *[]TestAccount `json:"accounts"`
+	}
+	err := c.do(ctx, http.MethodGet, fmt.Sprintf("/machine/v1/sessions/%d/test_accounts", sessionID), nil, &out)
+	var se *StatusError
+	if errors.As(err, &se) && se.Status == http.StatusNotFound && se.Code == "" {
+		return nil, ErrNoTestAccounts
+	}
+	if err != nil {
+		return nil, err
+	}
+	if out.Accounts == nil {
+		return nil, errors.New("unexpected answer from collie: it has no accounts")
+	}
+	return *out.Accounts, nil
+}
+
 func (c *Client) sessionEvent(ctx context.Context, sessionID int64, body map[string]any) error {
 	return sessionError(c.do(ctx, http.MethodPost, fmt.Sprintf("/machine/v1/sessions/%d/events", sessionID), body, nil))
 }

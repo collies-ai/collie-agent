@@ -25,14 +25,13 @@ import (
 
 // QABrowserServer is Playwright's MCP server for one QA session, with poimo-agent between it and the agent.
 type QABrowserServer struct {
-	Node, Server, Executable string
 	// Dir is the session's folder, which the agent reads.
 	Dir string
 	// Files is where Serve makes a new folder, with a name that starts like this, for all Playwright writes: pages, logs and
 	// downloads can have the password. It is next to Dir and not in it, and it is removed at the end.
 	Files string
-	// Values is what the session may type. Nil: this machine has no test account for it.
-	Values QAValues
+	// Service names the browser and hands out what the session types.
+	Service QAService
 }
 
 // qaBrowserTools are the tools of Playwright's a QA session gets. One that is not here (a new version's, one a page
@@ -78,6 +77,8 @@ type qaBrowser struct {
 	hider             atomic.Pointer[transcript.Hider] // every value, for what the agent reads
 	passwords, packed *transcript.Hider                // the passwords, and without their spaces, for screenshots
 	known             map[string]bool
+	account           bool     // the session has a test account
+	names             []string // what stands for the passwords of the accounts its task names, once that is known
 	hidden            []transcript.Hidden
 	secret, pack      []transcript.Hidden
 	copied            map[string]os.FileInfo // Playwright's files, as they were when they were looked at last
@@ -125,7 +126,11 @@ type clientMessage struct {
 // taken out.
 func (q QABrowserServer) Serve(ctx context.Context, in io.Reader, out, errw io.Writer) error {
 	b := &qaBrowser{q: q, waiting: map[int64]chan browserAnswer{}, gone: make(chan struct{}), known: map[string]bool{}, copied: map[string]os.FileInfo{}}
-	if _, err := b.values(ctx); err != nil {
+	if q.Service == nil {
+		return errors.New("no session started this browser")
+	}
+	start, err := b.service(ctx, QARequest{Op: qaStart})
+	if err != nil {
 		return err
 	}
 	// Always a new one, which only this run has: what is removed at the end is only what it made.
@@ -135,8 +140,8 @@ func (q QABrowserServer) Serve(ctx context.Context, in io.Reader, out, errw io.W
 	}
 	defer os.RemoveAll(files)
 	q.Files, b.q.Files = files, files
-	cmd := exec.CommandContext(ctx, q.Node, q.Server, "--headless", "--isolated", "--ignore-roots", "--no-webmcp",
-		"--executable-path", q.Executable, "--output-dir", q.Files)
+	cmd := exec.CommandContext(ctx, start.Browser.Node, start.Browser.Server, "--headless", "--isolated", "--ignore-roots", "--no-webmcp",
+		"--executable-path", start.Browser.Executable, "--output-dir", q.Files)
 	// The session's folder: its processes are found by it, and the files a page is given (browser_file_upload) are there.
 	cmd.Dir = q.Dir
 	cmd.Env = withoutToken(discovery.BrowserEnv(os.Environ()))
@@ -327,6 +332,8 @@ func (b *qaBrowser) serve(ctx context.Context, m clientMessage) map[string]any {
 		}
 		if m.Method == "tools/list" {
 			onlyQATools(a.result)
+			tools, _ := a.result["tools"].([]any)
+			a.result["tools"] = append(tools, passwordTools...)
 		}
 		return map[string]any{"result": a.result}
 	case "tools/call":
@@ -357,38 +364,39 @@ func onlyQATools(result map[string]any) {
 	})
 }
 
-// values are what the session may type now.
-func (b *qaBrowser) values(ctx context.Context) ([]QAValue, error) {
-	var values []QAValue
-	if b.q.Values != nil {
-		var err error
-		if values, err = b.q.Values.Values(ctx); err != nil {
-			return nil, err
-		}
+// service asks poimo-agent's service. What it hands out is kept out of all the agent reads from here on.
+func (b *qaBrowser) service(ctx context.Context, r QARequest) (QAReply, error) {
+	reply, err := b.q.Service.Ask(ctx, r)
+	if err != nil {
+		return QAReply{}, err
 	}
-	return values, b.remember(values)
+	if len(reply.Names) > 0 {
+		b.names = reply.Names
+	}
+	b.account = b.account || len(reply.Names)+len(reply.Values) > 0
+	return reply, b.remember(reply.Values)
 }
 
 // call runs one tool of the agent's.
 func (b *qaBrowser) call(ctx context.Context, name string, args map[string]any) map[string]any {
-	values, err := b.values(ctx)
-	if err != nil {
-		return toolText(err.Error()+". Call pass_task and say so.", true)
-	}
-	if why := b.refused(values, name, args); why != "" {
+	if why := b.refused(ctx, name, args); why != "" {
 		return toolText(why, true)
 	}
 	switch name {
+	case qaCreateTool:
+		return b.createPassword(ctx, args)
+	case qaResultTool:
+		return b.passwordResult(ctx, args)
 	case qaScreenshotTool:
 		return b.screenshot(ctx, args)
 	case "browser_type":
-		if v, ok := named(values, args["text"]); ok {
+		if v := nameIn(args["text"]); v != "" {
 			return b.typeValue(ctx, v, args)
 		}
 	case "browser_fill_form":
 		fields, _ := args["fields"].([]any)
-		if slices.ContainsFunc(fields, func(f any) bool { _, ok := named(values, field(f)["value"]); return ok }) {
-			return b.fillForm(ctx, values, fields)
+		if slices.ContainsFunc(fields, func(f any) bool { return nameIn(field(f)["value"]) != "" }) {
+			return b.fillForm(ctx, fields)
 		}
 	}
 	return b.pass(ctx, name, args)
@@ -396,14 +404,16 @@ func (b *qaBrowser) call(ctx context.Context, name string, args map[string]any) 
 
 func field(f any) map[string]any { m, _ := f.(map[string]any); return m }
 
-// named is the value whose name is the whole of text.
-func named(values []QAValue, text any) (QAValue, bool) {
+// valueName is how a name looks: the ones of this machine's account, and one for each account a task names.
+var valueName = regexp.MustCompile(`\b(?:QA_USERNAME|[A-Z0-9_]+_PASSWORD)\b`)
+
+// nameIn is the name that is the whole of a text, or "".
+func nameIn(text any) string {
 	s, _ := text.(string)
-	i := slices.IndexFunc(values, func(v QAValue) bool { return v.Name == s })
-	if i < 0 {
-		return QAValue{}, false
+	if s == "" || valueName.FindString(s) != s {
+		return ""
 	}
-	return values[i], true
+	return s
 }
 
 // pass runs a call as the agent made it.
@@ -438,12 +448,12 @@ func (b *qaBrowser) forAgent(a browserAnswer) string {
 }
 
 // typeValue is browser_type with a name as its text.
-func (b *qaBrowser) typeValue(ctx context.Context, v QAValue, args map[string]any) map[string]any {
+func (b *qaBrowser) typeValue(ctx context.Context, name string, args map[string]any) map[string]any {
 	target, _ := args["target"].(string)
-	if why := b.fill(ctx, target, v); why != "" {
+	if why := b.fill(ctx, target, name); why != "" {
 		return toolText(why, true)
 	}
-	done := "Typed " + v.Name + " in the field."
+	done := "Typed " + name + " in the field."
 	if submit, _ := args["submit"].(bool); !submit {
 		return toolText(done, false)
 	}
@@ -452,7 +462,7 @@ func (b *qaBrowser) typeValue(ctx context.Context, v QAValue, args map[string]an
 
 // fillForm is browser_fill_form with names among its values: in its order, each name on its own and what is between them
 // as Playwright fills it. It ends at the first field that fails.
-func (b *qaBrowser) fillForm(ctx context.Context, values []QAValue, fields []any) map[string]any {
+func (b *qaBrowser) fillForm(ctx context.Context, fields []any) map[string]any {
 	var said []string
 	var rest []any
 	flush := func() (failed bool) {
@@ -466,8 +476,8 @@ func (b *qaBrowser) fillForm(ctx context.Context, values []QAValue, fields []any
 		return failed
 	}
 	for _, f := range fields {
-		v, ok := named(values, field(f)["value"])
-		if !ok {
+		name := nameIn(field(f)["value"])
+		if name == "" {
 			rest = append(rest, f)
 			continue
 		}
@@ -475,10 +485,10 @@ func (b *qaBrowser) fillForm(ctx context.Context, values []QAValue, fields []any
 			return toolText(strings.Join(said, "\n"), true)
 		}
 		target, _ := field(f)["target"].(string)
-		if why := b.fill(ctx, target, v); why != "" {
+		if why := b.fill(ctx, target, name); why != "" {
 			return toolText(strings.Join(append(said, why), "\n"), true)
 		}
-		said = append(said, "Typed "+v.Name+" in the field.")
+		said = append(said, "Typed "+name+" in the field.")
 	}
 	failed := flush()
 	return toolText(strings.Join(said, "\n"), failed)
@@ -611,7 +621,10 @@ func (b *qaBrowser) write(name string, content []byte) error {
 }
 
 // refused says why a call is not passed on, or "".
-func (b *qaBrowser) refused(values []QAValue, tool string, args map[string]any) string {
+func (b *qaBrowser) refused(ctx context.Context, tool string, args map[string]any) string {
+	if tool == qaCreateTool || tool == qaResultTool {
+		return ""
+	}
 	if !slices.Contains(qaBrowserTools, tool) {
 		return tool + " is not allowed in a QA session."
 	}
@@ -646,19 +659,23 @@ func (b *qaBrowser) refused(values []QAValue, tool string, args map[string]any) 
 			return "A QA session opens only whole http:// and https:// addresses."
 		}
 	}
-	if why := misplacedName(values, tool, args); why != "" {
+	if why := b.misplacedName(ctx, tool, args); why != "" {
 		return why
 	}
-	if len(values) == 0 {
+	// What a page shows for a moment could be carried to a field of another site.
+	key, _ := args["key"].(string)
+	if tool != "browser_drag" && !(tool == "browser_press_key" && carriesText(key)) &&
+		!(tool == "browser_click" && args["button"] == "middle") { // it pastes the selection on Linux
 		return ""
 	}
-	// What a page shows for a moment could be carried to a field of another site.
-	const carries = "A session with a test account does not copy, cut, paste or drag: type the text instead."
-	if key, _ := args["key"].(string); tool == "browser_drag" || tool == "browser_press_key" && carriesText(key) {
-		return carries
+	if !b.account {
+		// The task may name accounts, and nothing asked for them yet.
+		if _, err := b.service(ctx, QARequest{Op: qaNames}); err != nil {
+			return "Nothing was copied, cut, pasted or dragged: " + err.Error()
+		}
 	}
-	if tool == "browser_click" && args["button"] == "middle" {
-		return carries // it pastes the selection on Linux
+	if b.account {
+		return "A session with a test account does not copy, cut, paste or drag: type the text instead."
 	}
 	return ""
 }
@@ -686,25 +703,15 @@ func carriesText(key string) bool {
 // describes are the arguments that only tell a person what a target is.
 var describes = []string{"element", "startElement", "endElement"}
 
-// misplacedName says why a call with the name of a value anywhere but where it is typed is refused: it would do
-// something else than the agent thinks, as looking for the name on a page.
-func misplacedName(values []QAValue, tool string, args map[string]any) string {
-	names := []string{qaUsernameName, qaPasswordName}
-	for _, v := range values {
-		if !slices.Contains(names, v.Name) {
-			names = append(names, v.Name)
-		}
-	}
-	found := ""
+// misplacedName says why a call with a name anywhere but where it is typed is refused: it would do something else than
+// the agent thinks, as looking for the name on a page.
+func (b *qaBrowser) misplacedName(ctx context.Context, tool string, args map[string]any) string {
+	var found []string
 	var look func(v any)
 	look = func(v any) {
 		switch t := v.(type) {
 		case string:
-			for _, name := range names {
-				if strings.Contains(t, name) {
-					found = name
-				}
-			}
+			found = append(found, valueName.FindAllString(t, -1)...)
 		case []any:
 			for _, x := range t {
 				look(x)
@@ -720,7 +727,7 @@ func misplacedName(values []QAValue, tool string, args map[string]any) string {
 		switch {
 		case slices.Contains(describes, k):
 		case tool == "browser_type" && k == "text":
-			if _, ok := named(values, v); !ok {
+			if nameIn(v) == "" {
 				look(v)
 			}
 		case tool == "browser_fill_form" && k == "fields":
@@ -728,7 +735,7 @@ func misplacedName(values []QAValue, tool string, args map[string]any) string {
 			for _, f := range fields {
 				for k, x := range field(f) {
 					kind, _ := field(f)["type"].(string)
-					if _, ok := named(values, x); k == "name" || k == "value" && ok && (kind == "" || kind == "textbox") {
+					if k == "name" || k == "value" && nameIn(x) != "" && (kind == "" || kind == "textbox") {
 						continue
 					}
 					look(x)
@@ -738,14 +745,98 @@ func misplacedName(values []QAValue, tool string, args map[string]any) string {
 			look(v)
 		}
 	}
-	switch {
-	case found == "":
-		return ""
-	case !slices.ContainsFunc(values, func(v QAValue) bool { return v.Name == found }):
-		return "This session has no value for " + found + ": this machine has no test account for this project. If the check needs one to sign in, call pass_task and say so."
+	own := func(name string) bool { return name == qaUsernameName || name == qaPasswordName }
+	if slices.ContainsFunc(found, func(name string) bool { return !own(name) && !slices.Contains(b.names, name) }) {
+		// An app can have a text like it (WRONG_PASSWORD). It is a name only when an account has it.
+		_, _ = b.service(ctx, QARequest{Op: qaNames})
 	}
-	return fmt.Sprintf("%s stands for the test account only as the whole text of browser_type, or the whole value of a textbox in browser_fill_form. In what the browser answers, it is written where the page has the value.", found)
+	i := slices.IndexFunc(found, func(name string) bool { return own(name) || slices.Contains(b.names, name) })
+	if i < 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s stands for a test account only as the whole text of browser_type, or the whole value of a textbox in browser_fill_form. In what the browser answers, it is written where the page has the value.", found[i])
 }
+
+// The two tools of poimo-agent's own, next to the browser's.
+const (
+	qaCreateTool = "create_password"
+	qaResultTool = "password_result"
+)
+
+var passwordTools = []any{
+	map[string]any{
+		"name": qaCreateTool,
+		"description": "Makes and saves a new password for a test account your task names, to sign up or to reset it. You never see it: the answer has the name to type in its place. " +
+			"Call it with the sign-up or reset form on screen.",
+		"inputSchema": map[string]any{"type": "object", "required": []string{"account", "target"}, "properties": map[string]any{
+			"account": map[string]any{"type": "string", "description": "The account's name, as in test_accounts"},
+			"target":  map[string]any{"type": "string", "description": "The ref of the form's password field in the page snapshot, e.g. e5. It says which site the password is for"},
+			"pattern": map[string]any{"type": "string", "description": "What the app takes, as characters, classes and repeats: [A-Za-z0-9/]{16}. A repeat such as {12,20} gives its longest. 8 to 128 characters. Left out: " + defaultPattern},
+			"must_match": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
+				"description": "Regular expressions (Go's, with no lookahead) the password must match, one for each rule the pattern does not say: [\"^[^/]*/[^/]*$\"] for exactly one slash, [\"[0-9]\", \"[A-Z]\"] for a digit and a capital"},
+		}},
+	},
+	map[string]any{
+		"name": qaResultTool,
+		"description": "Says whether the app took the password of a named test account that was typed last. Call it after every sign-in with one: true once the app let the account in, false when it said the password is wrong. " +
+			"After false, the answer says whether there is another saved password to type.",
+		"inputSchema": map[string]any{"type": "object", "required": []string{"account", "accepted"}, "properties": map[string]any{
+			"account":  map[string]any{"type": "string", "description": "The account's name, as in test_accounts"},
+			"accepted": map[string]any{"type": "boolean"},
+		}},
+	},
+}
+
+func (b *qaBrowser) createPassword(ctx context.Context, args map[string]any) map[string]any {
+	const nothing = "No password was made: "
+	r := QARequest{Op: qaCreate}
+	r.Account, _ = args["account"].(string)
+	r.Pattern, _ = args["pattern"].(string)
+	switch must := args["must_match"].(type) {
+	case nil:
+	case string:
+		r.MustMatch = []string{must}
+	case []any:
+		for _, m := range must {
+			text, ok := m.(string)
+			if !ok {
+				return toolText(nothing+"must_match takes a list of regular expressions.", true)
+			}
+			r.MustMatch = append(r.MustMatch, text)
+		}
+	default:
+		return toolText(nothing+"must_match takes a list of regular expressions.", true)
+	}
+	target, _ := args["target"].(string)
+	at, why := b.locate(ctx, target, "The password", true)
+	if why != "" {
+		return toolText(nothing+why, true)
+	}
+	r.Origin, r.Room = at.Origin, at.Room
+	reply, err := b.service(ctx, r)
+	if err != nil {
+		return toolText(nothing+sentence(err), true)
+	}
+	return toolText(reply.Said, false)
+}
+
+func (b *qaBrowser) passwordResult(ctx context.Context, args map[string]any) map[string]any {
+	r := QARequest{Op: qaResult}
+	r.Account, _ = args["account"].(string)
+	accepted, ok := args["accepted"].(bool)
+	if !ok {
+		return toolText("accepted must be true or false.", true)
+	}
+	r.Accepted = accepted
+	reply, err := b.service(ctx, r)
+	if err != nil {
+		return toolText("Nothing was saved: "+sentence(err), true)
+	}
+	return toolText(reply.Said, false)
+}
+
+// sentence is an error as one the agent reads.
+func sentence(err error) string { return strings.TrimSuffix(err.Error(), ".") + "." }
 
 // hidingWriter writes whole lines without the account: what Playwright says on stderr ends in a log of Claude Code's.
 type hidingWriter struct {

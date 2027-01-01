@@ -37,11 +37,11 @@ func realServer(t *testing.T, address, user, password string) (g *guarded, dir s
 	base, _ := filepath.EvalSymlinks(t.TempDir())
 	dir = filepath.Join(base, "work")
 	_ = os.MkdirAll(dir, 0o700)
-	q := QABrowserServer{Node: node, Server: b.MCPServer(), Executable: b.Executable(), Dir: dir, Files: filepath.Join(base, browserFiles)}
+	var own *QAProfileAccount
 	if address != "" {
-		q.Values = &QAProfileAccount{Profile: qaProfile(t, config.QAAccount{Project: "shop", AppURL: address, Username: user, Password: password}), Project: "shop"}
+		own = &QAProfileAccount{Profile: qaProfile(t, config.QAAccount{Project: "shop", AppURL: address, Username: user, Password: password}), Project: "shop"}
 	}
-	g = openGuarded(t, context.Background(), q)
+	g = openGuarded(t, context.Background(), QABrowserServer{Dir: dir, Files: filepath.Join(base, browserFiles), Service: ownService(own, node, b.MCPServer(), b.Executable())})
 	t.Cleanup(func() {
 		g.in.Close()
 		select {
@@ -65,7 +65,7 @@ func TestRealQABrowser(t *testing.T) {
 	var wg sync.WaitGroup
 	for i, password := range []string{"it's #1", "a'b`c\"d", `x"q" \n $HOME\`} {
 		app, signedIn := loginApp(t, "ana", password)
-		values := &QAProfileAccount{Profile: qaProfile(t, config.QAAccount{Project: "shop", AppURL: app.URL, Username: "ana", Password: password}), Project: "shop"}
+		own := &QAProfileAccount{Profile: qaProfile(t, config.QAAccount{Project: "shop", AppURL: app.URL, Username: "ana", Password: password}), Project: "shop"}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -73,8 +73,8 @@ func TestRealQABrowser(t *testing.T) {
 			_ = os.MkdirAll(dir, 0o700)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			g := openGuarded(t, ctx, QABrowserServer{Node: node, Server: b.MCPServer(), Executable: b.Executable(), Dir: dir, Files: filepath.Join(filepath.Dir(dir), browserFiles), Values: values})
-			if tools := g.ask("tools/list", nil); strings.Contains(tools, "browser_evaluate") || strings.Count(tools, `"inputSchema"`) != len(qaBrowserTools) {
+			g := openGuarded(t, ctx, QABrowserServer{Dir: dir, Files: filepath.Join(filepath.Dir(dir), browserFiles), Service: ownService(own, node, b.MCPServer(), b.Executable())})
+			if tools := g.ask("tools/list", nil); strings.Contains(tools, "browser_evaluate") || strings.Count(tools, `"inputSchema"`) != len(qaBrowserTools)+len(passwordTools) {
 				t.Errorf("tools: %.300s", tools)
 			}
 			g.call("browser_navigate", map[string]any{"url": app.URL})

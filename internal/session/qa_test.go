@@ -123,7 +123,6 @@ func TestAQASessionGetsTheBrowserAndNothingElse(t *testing.T) {
 		}
 	}
 
-	b := m.QA.Browser
 	var mcp struct {
 		Servers map[string]struct {
 			Command string
@@ -135,8 +134,7 @@ func TestAQASessionGetsTheBrowserAndNothingElse(t *testing.T) {
 	if len(mcp.Servers) != 3 || mcp.Servers["playwright"].Command != "/opt/poimo-agent" {
 		t.Errorf("MCP servers: %s", config)
 	}
-	if want := []string{"qa-mcp", "browser", "--node", mcp.Servers["playwright"].Args[3], "--server", b.MCPServer(), "--executable", b.Executable(), "--dir", work, "--files", filepath.Join(dir, "browser-files"),
-		"--account-dir", filepath.Join(filepath.Dir(m.Dir), "profile"), "--account-profile", "default", "--project", "shop", "--codebase", "web"}; !slices.Equal(mcp.Servers["playwright"].Args, want) {
+	if want := []string{"qa-mcp", "browser", "--socket", mcp.Servers["playwright"].Args[3], "--dir", work, "--files", filepath.Join(dir, "browser-files")}; !slices.Equal(mcp.Servers["playwright"].Args, want) {
 		t.Errorf("playwright %q\nwant %q", mcp.Servers["playwright"].Args, want)
 	}
 	if want := []string{"qa-mcp", "upload", "--dir", work, "--origin", "https://collies.test", "--alias", "https://poimo.test"}; !slices.Equal(mcp.Servers["poimo_screenshots"].Args, want) {
@@ -180,7 +178,7 @@ func TestTheAccountsATaskNamesWinOverTheMachines(t *testing.T) {
 		withNone  string
 		neverSaid string
 	}{
-		{"with a machine account", QALaunch{AppURL: "https://web.example.com", Account: &QAProfileAccount{}}, own, machine, without},
+		{"with a machine account", QALaunch{AppURL: "https://web.example.com", Account: true}, own, machine, without},
 		{"without one", QALaunch{}, own, without, machine},
 		{"in the owner's Chrome", QALaunch{Chrome: true}, []string{"do not sign in with them here", "call pass_task and say that the task names test accounts"},
 			"use the app as Chrome is already signed in to it", machine},
@@ -230,15 +228,16 @@ func TestThreeQASessionsAtOnce(t *testing.T) {
 		found, _ := filepath.Glob(filepath.Join(out, "*", "browser"))
 		return len(found) == 3
 	})
-	for id, want := range map[string]string{"1": `"--codebase","web"`, "2": `"--codebase",""`} {
-		if text := strings.Join(strings.Fields(read(t, filepath.Join(out, id, "mcp.json"))), ""); !strings.Contains(text, want) || !strings.Contains(text, `"--project","shop"`) {
-			t.Errorf("session %s got %q", id, text)
+	for id, want := range map[string]string{"1": qaPassword, "2": "whole-project"} {
+		n, _ := strconv.ParseInt(id, 10, 64)
+		if _, account := m.secretsOf(qaSession(n, "shop", "", "")); !slices.Contains(account, want) || len(account) != 2 {
+			t.Errorf("session %s does not have the account of its codebase, or has another", id)
 		}
 		if pwd := read(t, filepath.Join(out, id, "pwd")); pwd != ScratchPath(filepath.Join(m.Dir, id)) {
 			t.Errorf("session %s ran in %s", id, pwd)
 		}
 	}
-	if args := read(t, filepath.Join(out, "3", "args")); !strings.Contains(args, "no test account for this project") || strings.Contains(read(t, filepath.Join(out, "3", "mcp.json")), "--account-dir") {
+	if args := read(t, filepath.Join(out, "3", "args")); !strings.Contains(args, "no test account for this project") {
 		t.Error("the session with no account was not told so")
 	}
 }

@@ -4,13 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
-	"fmt"
 	"regexp"
 	"strings"
 	"time"
 	"unicode/utf16"
 
-	"github.com/collies-ai/collie-agent/internal/site"
 	"github.com/collies-ai/collie-agent/internal/transcript"
 )
 
@@ -35,12 +33,19 @@ const checkField = `(el, a) => {
   return '';
 }`
 
-// whereField is the origin of the frame an element is in, as the browser has it, not the page.
+// whereField is the origin of the frame an element is in, as the browser has it, not the page, whether it is one to type
+// in, and its maxlength. It comes before a value is asked for: one that was handed out counts as typed.
 const whereField = `async (page) => {
+  const say = (more) => ({nonce: {nonce}, ...more});
   let el;
-  try { el = await {locator}.elementHandle({timeout: 5000}); } catch (e) { return {nonce: {nonce}, why: 'target'}; }
-  const frame = await el.ownerFrame();
-  return {nonce: {nonce}, origin: frame ? {origin}(frame.url()) : ''};
+  try { el = await {locator}.elementHandle({timeout: 5000}); } catch (e) { return say({why: 'target'}); }
+  try { await el.waitForElementState('visible', {timeout: 2000}); } catch (e) { return say({why: 'hidden'}); }
+  try {
+    const frame = await el.ownerFrame();
+    const why = await el.evaluate({check}, {password: {password}, length: 0});
+    const room = why ? -1 : await el.evaluate((el) => el.maxLength);
+    return say({why, room, origin: frame ? {origin}(frame.url()) : ''});
+  } catch (e) { return say({why: 'gone'}); }
 }`
 
 const pageOrigin = `((url) => (/^https?:\/\/[^\/?#]+/i.exec(url) || [''])[0])`
@@ -161,43 +166,75 @@ func (b *qaBrowser) private(ctx context.Context, code string, with map[string]st
 	return json.Unmarshal([]byte(result), &said) == nil && said.Nonce == nonce && json.Unmarshal([]byte(result), into) == nil
 }
 
-// fill types v in the field target names. why says, for the agent, what kept it from that.
-func (b *qaBrowser) fill(ctx context.Context, target string, v QAValue) (why string) {
-	const nothing = "Nothing was typed: "
-	locator := "page.locator(" + js(target) + ")"
+const (
+	pageNoField = "target does not name one element of the page. Take a browser_snapshot and pass the field's ref (e.g. e5)."
+	pageSilent  = "the page did not answer. If it has a dialog open, use browser_handle_dialog; then look at the page and try again."
+)
+
+func locatorOf(target string) string {
 	if snapshotRef.MatchString(target) {
-		locator = "page.getByRef(" + js(target) + ")"
+		return "page.getByRef(" + js(target) + ")"
 	}
-	const noField = "target does not name one element of the page. Take a browser_snapshot and pass the field's ref (e.g. e5)."
-	const noAnswer = "the page did not answer. If it has a dialog open, use browser_handle_dialog; then look at the page and try again."
-	var where struct{ Why, Origin string }
-	if !b.private(ctx, whereField, map[string]string{"locator": locator}, &where) {
-		return nothing + noAnswer
+	return "page.locator(" + js(target) + ")"
+}
+
+// place is a field something can be typed in.
+type place struct {
+	Why, Origin string
+	Room        int // its maxlength, less than 0 for none
+}
+
+// locate looks at the field target names, before name is typed there. why is for the agent.
+func (b *qaBrowser) locate(ctx context.Context, target, name string, password bool) (at place, why string) {
+	at.Room = -1
+	if !b.private(ctx, whereField, map[string]string{"locator": locatorOf(target), "password": js(password)}, &at) {
+		return at, pageSilent
 	}
-	if where.Why != "" {
-		return nothing + noField
+	if at.Why != "" {
+		return at, unfit(at.Why, name, password)
 	}
-	here, err := site.OfPage(where.Origin)
-	if err == site.ErrNotSecure {
-		return nothing + v.Name + " is typed only in https pages, and in http ones of this machine (localhost)."
+	return at, ""
+}
+
+// unfit is why a field is not one to type name in.
+func unfit(why, name string, password bool) string {
+	switch why {
+	case "target":
+		return pageNoField
+	case "type":
+		if password {
+			return name + " goes only in a password field, and this is not one. If the page shows what is typed, hide it first."
+		}
+		return "this is not a text field."
+	case "locked":
+		return "the field is disabled or read-only."
+	case "hidden":
+		return "the field is not visible."
+	case "long":
+		return name + " is longer than the field takes (its maxlength)."
 	}
+	return "the page changed meanwhile. Take a browser_snapshot and try again."
+}
+
+// fill types what name stands for in the field target names. why says, for the agent, what kept it from that.
+func (b *qaBrowser) fill(ctx context.Context, target, name string) (why string) {
+	const nothing = "Nothing was typed: "
+	at, why := b.locate(ctx, target, name, name != qaUsernameName)
+	if why != "" {
+		return nothing + why
+	}
+	reply, err := b.service(ctx, QARequest{Op: qaFill, Name: name, Origin: at.Origin, Room: at.Room})
 	if err != nil {
-		return nothing + "the field is not in a web page with an address of its own."
+		return nothing + sentence(err)
 	}
-	allowed := false
-	var names []string
-	for _, s := range v.Sites {
-		allowed = allowed || s == here
-		names = append(names, string(s))
+	if len(reply.Values) != 1 {
+		return nothing + "poimo-agent had no value for it."
 	}
-	if !allowed {
-		return fmt.Sprintf("%sthis field is on the site %s, and %s is typed only on %s. If the app really signs in there, a person allows it on this machine with:\n%s %s\nDo not look for another way: call pass_task and quote that command.",
-			nothing, here, v.Name, strings.Join(names, ", "), v.Allow, shellWord(string(here)))
-	}
+	v := reply.Values[0]
 	var filled struct{ Why string }
-	if !b.private(ctx, fillField, map[string]string{"locator": locator, "approved": js(where.Origin), "password": js(v.Password),
-		"length": js(len(utf16.Encode([]rune(v.Value)))), "value": js(v.Value)}, &filled) {
-		return "It is not known whether " + v.Name + " was typed: " + noAnswer
+	if !b.private(ctx, fillField, map[string]string{"locator": locatorOf(target), "approved": js(at.Origin), "password": js(v.Password),
+		"length": js(utf16Len(v.Value)), "value": js(v.Value)}, &filled) {
+		return "It is not known whether " + v.Name + " was typed: " + pageSilent
 	}
 	switch filled.Why {
 	case "typed":
@@ -208,24 +245,14 @@ func (b *qaBrowser) fill(ctx context.Context, target string, v QAValue) (why str
 		return "Typed " + v.Name + " in the field, and the page then moved the focus: Enter was not pressed, nor any later field filled. Look at the page and go on from there."
 	case "changed":
 		return "The page changed what was typed for " + v.Name + ": look at the field before you go on."
-	case "target":
-		return nothing + noField
-	case "type":
-		if v.Password {
-			return nothing + v.Name + " goes only in a password field, and this is not one. If the page shows what is typed, hide it first."
-		}
-		return nothing + "this is not a text field."
-	case "locked":
-		return nothing + "the field is disabled or read-only."
-	case "hidden":
-		return nothing + "the field is not visible."
-	case "long":
-		return nothing + v.Name + " is longer than the field takes (its maxlength)."
 	case "unknown":
 		return "The page changed while " + v.Name + " was being typed: look at it before you go on."
 	}
-	return nothing + "the page changed meanwhile. Take a browser_snapshot and try again."
+	return nothing + unfit(filled.Why, name, v.Password)
 }
+
+// utf16Len is a text's length as a page counts it.
+func utf16Len(s string) int { return len(utf16.Encode([]rune(s))) }
 
 // showsPassword says whether a password can be read on the page now; ok is false when that could not be found out.
 func (b *qaBrowser) showsPassword(ctx context.Context) (shows, ok bool) {
