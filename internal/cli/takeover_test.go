@@ -270,9 +270,6 @@ func TestServiceCommandsFromAnotherConfigFolderAreRefused(t *testing.T) {
 				for _, other := range others {
 					for _, args := range typed {
 						name := fmt.Sprintf("%s/collie-agent %v/%s/%s/%s", goos, legacy, own.name, other.name, strings.Join(args, " "))
-						if legacy && other.name != "another POIMO_AGENT_CONFIG_DIR" && args[len(args)-1] != "install" {
-							continue // these act on the new name only: TestAnotherHomeDoesNotReachTheOldService
-						}
 						t.Run(name, func(t *testing.T) {
 							h := newHarness(t, goos)
 							dir := own.dir(t)
@@ -351,20 +348,62 @@ func paste(t *testing.T, h *harness, bin, line string) []string {
 	return args
 }
 
-func TestAnotherHomeDoesNotReachTheOldService(t *testing.T) {
+// The service manager can have another definition in memory than the file's: neither folder's commands may act on it,
+// since one of the two is another's.
+func TestServiceCommandsRefuseAFileThatIsNotWhatIsLoaded(t *testing.T) {
 	for _, goos := range []string{"linux", "darwin"} {
-		for _, args := range typed[1:] {
-			h := newHarness(t, goos)
-			path, before := installFor(t, h, "", "", true)
-			useEnv(t, h, t.TempDir(), nil)
-			h.run(args...)
-			if got, _ := os.ReadFile(path); string(got) != before {
-				t.Errorf("%s %v changed the old service's file", goos, args)
-			}
-			for _, c := range h.changes() {
-				if strings.Contains(c, "collie-agent") {
-					t.Errorf("%s %v sent %s", goos, args, c)
+		for _, legacy := range []bool{false, true} {
+			for _, from := range []string{"the loaded folder", "the file's folder", "a third folder"} {
+				for _, args := range typed {
+					t.Run(fmt.Sprintf("%s/collie-agent %v/%s/%s", goos, legacy, from, strings.Join(args, " ")), func(t *testing.T) {
+						h := newHarness(t, goos)
+						loadedDir, fileDir := t.TempDir(), t.TempDir()
+						path, loaded := installFor(t, h, loadedDir, "", legacy)
+						path, doc := installFor(t, h, fileDir, "", legacy)
+						h.services.cached = map[string]string{strings.TrimSuffix(filepath.Base(path), ".plist"): loaded}
+						useFolder(t, h, map[string]string{"the loaded folder": loadedDir, "the file's folder": fileDir, "a third folder": t.TempDir()}[from])
+						if code := h.run(args...); code == exitOK {
+							t.Errorf("%v succeeded", args)
+						}
+						untouched(t, h, path, doc)
+						if !strings.Contains(h.err.String(), loadedDir) {
+							t.Errorf("does not name the loaded service's folder:\n%s", h.err)
+						}
+						fix := "systemctl --user daemon-reload"
+						if goos == "darwin" {
+							fix = "launchctl bootout gui/501/"
+						}
+						if !strings.Contains(h.err.String(), fix) {
+							t.Errorf("does not say how to go on:\n%s", h.err)
+						}
+					})
 				}
+			}
+		}
+	}
+}
+
+// With the same config folder and another HOME the file is not where the command would change it.
+func TestServiceCommandsRefuseAServiceInstalledElsewhere(t *testing.T) {
+	bin := standIn(t)
+	for _, goos := range []string{"linux", "darwin"} {
+		for _, legacy := range []bool{false, true} {
+			for _, args := range typed {
+				t.Run(fmt.Sprintf("%s/collie-agent %v/%s", goos, legacy, strings.Join(args, " ")), func(t *testing.T) {
+					h := newHarness(t, goos)
+					dir := t.TempDir()
+					path, doc := installFor(t, h, dir, "", legacy)
+					useEnv(t, h, t.TempDir(), map[string]string{"POIMO_AGENT_CONFIG_DIR": dir})
+					if code := h.run(args...); code == exitOK {
+						t.Errorf("%v succeeded", args)
+					}
+					untouched(t, h, path, doc)
+					_, after, _ := strings.Cut(h.err.String(), "To run this on that service:\n  ")
+					line, _, _ := strings.Cut(after, "\n")
+					if code := h.run(paste(t, h, bin, line)...); code != exitOK || len(h.changes()) == 0 {
+						t.Errorf("%q = %d: %s", line, code, h.err)
+					}
+				})
 			}
 		}
 	}

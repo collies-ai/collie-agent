@@ -157,7 +157,7 @@ func TestSystemdOwnerComesFromSystemd(t *testing.T) {
 // A plist that was deleted while its job is loaded: launchd still knows its environment.
 func TestLaunchdOwnerOfADeletedPlist(t *testing.T) {
 	l := &Launchd{Home: t.TempDir(), UID: 501, Profile: inFolder("/a")}
-	gone := filepath.Join(t.TempDir(), "Library", "LaunchAgents", l.Name()+".plist")
+	gone := l.Path()
 	print := "gui/501/x = {\n\tpath = " + gone + "\n\tinherited environment = {\n\t\tPOIMO_AGENT_CONFIG_DIR => /no\n\t}\n\n" +
 		"\tenvironment = {\n\t\tPATH => /bin\n\t\tPOIMO_AGENT_CONFIG_DIR => %s\n\t}\n}"
 	for folder, ours := range map[string]bool{"/a": true, "/b": false} {

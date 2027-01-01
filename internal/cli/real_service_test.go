@@ -64,7 +64,7 @@ func TestRealService(t *testing.T) {
 	}))
 	defer srv.Close()
 	// A's name has what both the files and the service managers quote.
-	a, b := filepath.Join(t.TempDir(), "Ana's 100% folder"), t.TempDir()
+	a, b := filepath.Join(t.TempDir(), "Ana's 100% añil folder"), t.TempDir()
 	for _, dir := range []string{a, b} {
 		t.Setenv("POIMO_AGENT_CONFIG_DIR", dir)
 		p, err := config.Resolve("")
@@ -146,6 +146,21 @@ func TestRealService(t *testing.T) {
 	}
 	pid = r.waitRunning(pid)
 	same("restart from its own folder")
+
+	// A file edited to another folder after it was loaded: neither folder's command may act on the service.
+	writeService(t, r.path, strings.Replace(installed, "POIMO_AGENT_CONFIG_DIR", "POIMO_AGENT_NO_DIR", 1))
+	for name, env := range map[string][]string{"the loaded folder": inA, "the file's folder": {"POIMO_AGENT_CONFIG_DIR="}} {
+		for _, verb := range []string{"uninstall", "stop"} {
+			if out, err := r.command(env, "service", verb); err == nil || !strings.Contains(out, "before its file last changed") {
+				t.Errorf("service %s from %s, with the file edited = %v:\n%s", verb, name, err, out)
+			}
+		}
+	}
+	writeService(t, r.path, installed)
+	if runtime.GOOS == "linux" {
+		r.reload()
+	}
+	same("a stale definition")
 
 	// A drop-in moves the service to another folder without a trace in its file.
 	if runtime.GOOS == "linux" {

@@ -3,8 +3,10 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"html"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -16,9 +18,14 @@ type fakeServices struct {
 	pid int
 	// loaded are launchd's jobs, label to plist. systemd needs none: it has every unit in its folder.
 	loaded map[string]string
+	// cached is the definition the service manager has in memory, by service name, when it is not the file's: the file
+	// was edited and not loaded again.
+	cached map[string]string
 	// down makes every command fail.
 	down bool
 }
+
+var plistVariable = regexp.MustCompile(`<key>([A-Z_]+)</key>\s*<string>([^<]*)</string>`)
 
 func (f *fakeServices) run(name string, args ...string) (string, error) {
 	if f.down {
@@ -33,7 +40,16 @@ func (f *fakeServices) run(name string, args ...string) (string, error) {
 			if !ok {
 				return "Could not find service", errors.New("exit status 113")
 			}
-			return fmt.Sprintf("%s = {\n\tactive count = 1\n\tpath = %s\n\tstate = running\n\n\tpid = %d\n\tcoalition = {\n\t\tpid = 1\n\t}\n}", args[1], plist, f.pid), nil
+			b, _ := os.ReadFile(plist)
+			doc := string(b)
+			if c, ok := f.cached[label]; ok {
+				doc = c
+			}
+			env := ""
+			for _, kv := range plistVariable.FindAllStringSubmatch(doc, -1) {
+				env += "\t\t" + kv[1] + " => " + html.UnescapeString(kv[2]) + "\n"
+			}
+			return fmt.Sprintf("%s = {\n\tactive count = 1\n\tpath = %s\n\tstate = running\n\n\tenvironment = {\n%s\t}\n\n\tpid = %d\n\tcoalition = {\n\t\tpid = 1\n\t}\n}", args[1], plist, env, f.pid), nil
 		case "bootout":
 			delete(f.loaded, label)
 		case "bootstrap":
@@ -46,6 +62,10 @@ func (f *fakeServices) run(name string, args ...string) (string, error) {
 		if err != nil {
 			return "LoadState=not-found\nMainPID=0\nFragmentPath=\nEnvironment=", nil
 		}
+		stale := "no"
+		if c, ok := f.cached[unit]; ok {
+			b, stale = []byte(c), "yes"
+		}
 		if !strings.Contains(string(b), "ExecStart=") {
 			return "LoadState=bad-setting\nMainPID=0\nEnvironment=\nFragmentPath=" + path, nil
 		}
@@ -55,7 +75,7 @@ func (f *fakeServices) run(name string, args ...string) (string, error) {
 				env = append(env, v)
 			}
 		}
-		return fmt.Sprintf("MainPID=%d\nLoadState=loaded\nEnvironment=%s\nFragmentPath=%s", f.pid, strings.Join(env, " "), path), nil
+		return fmt.Sprintf("MainPID=%d\nLoadState=loaded\nNeedDaemonReload=%s\nEnvironment=%s\nFragmentPath=%s", f.pid, stale, strings.Join(env, " "), path), nil
 	}
 	return "", nil
 }

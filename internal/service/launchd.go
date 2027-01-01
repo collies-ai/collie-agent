@@ -399,8 +399,8 @@ func (l *Launchd) OwnedByProcess() (*Owned, error) {
 	return ownedByProcess(l, pid, err)
 }
 
-// OwnedByFolder reads the plist at Path and the one launchd has loaded under the label when it is another: with
-// another HOME, Path is not where the real one is.
+// OwnedByFolder reads the plist at Path and the job launchd has loaded under the label: with another HOME, Path is not
+// where the real one is, and a plist can change after it was loaded.
 func (l *Launchd) OwnedByFolder() (*Owned, error) {
 	var defs []definition
 	if def, err := plistDefinition(l.Path()); err == nil {
@@ -408,30 +408,40 @@ func (l *Launchd) OwnedByFolder() (*Owned, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, l.unknownFolder(l.Path(), err)
 	}
-	// A plist of another folder is refused whatever launchd says.
-	if o, err := l.ownedBy(defs); err != nil {
-		return o, err
-	}
 	job, err := l.printed()
 	if err != nil {
+		// Without launchd's answer a plist of another folder is still refused as such.
+		var other *OtherFolderError
+		if _, ownErr := l.ownedBy(defs); errors.As(ownErr, &other) {
+			return nil, other
+		}
 		return nil, fmt.Errorf("%w. Nothing was changed", err)
 	}
-	if job.loaded && (len(defs) == 0 || !sameFolder(job.path, l.Path())) {
-		def, err := plistDefinition(job.path)
-		if errors.Is(err, os.ErrNotExist) { // deleted while its job is loaded
-			def, err = launchAgentAt(job.path), nil
-			def.env = job.env
-		}
-		if err != nil {
-			return nil, l.unknownFolder(job.path, err)
-		}
-		defs = append(defs, def)
+	if !job.loaded {
+		return l.ownedBy(defs)
 	}
-	return l.ownedBy(defs)
+	loaded := launchAgentAt(job.path)
+	loaded.env = job.env
+	folder, err := loaded.folder()
+	if err != nil {
+		return nil, l.unknownFolder(job.path, err)
+	}
+	// A plist deleted while its job is loaded leaves only the job.
+	if def, err := plistDefinition(job.path); err == nil {
+		if now, err := def.folder(); err != nil {
+			return nil, l.unknownFolder(job.path, err)
+		} else if !sameFolder(now, folder) {
+			// A job cannot be loaded again in place: unload it, and the plist is all there is.
+			return nil, &StaleError{Name: l.Name(), File: job.path, Folder: folder, fix: "launchctl bootout " + l.target()}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, l.unknownFolder(job.path, err)
+	}
+	return l.ownedBy(append(defs, loaded))
 }
 
 func (l *Launchd) ownedBy(defs []definition) (*Owned, error) {
-	o, err := ownedByFolder(l, l.Name(), l.Profile, defs)
+	o, err := ownedByFolder(l, l.Name(), l.Path(), l.Profile, defs)
 	var unknown *UnknownFolderError
 	if errors.As(err, &unknown) {
 		return nil, l.unknownFolder(unknown.File, unknown.Err)

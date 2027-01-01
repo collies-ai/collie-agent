@@ -168,6 +168,9 @@ service under the same name. It never changes it:
   folder. They change nothing, name that folder and print the command that works on that service.
 - They also refuse when they cannot tell the folder (a damaged plist or unit, a folder set in an `EnvironmentFile`):
   the message names the file and how to remove it by hand. There is no flag to force them.
+- They refuse as well while the service manager has something else loaded than the file says, after a plist or unit was
+  edited by hand: the message has the command that loads the file again (`systemctl --user daemon-reload`, or
+  `launchctl bootout` on macOS, which stops the service).
 
 To move the service to another config folder, uninstall it with the old one and install it with the new one:
 

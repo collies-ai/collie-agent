@@ -112,7 +112,7 @@ func (a *App) migrateService(p config.Profile, exe string, logger *log.Logger) b
 }
 
 // serviceManagerFor is the profile's service as it is installed: collie-agent's while a machine set up before the
-// rename has not moved yet (start, stop, restart and status act on it), poimo-agent's otherwise.
+// rename has not moved yet, poimo-agent's otherwise.
 func (a *App) serviceManagerFor(p config.Profile) (service.Manager, error) {
 	current, err := a.serviceManager(p)
 	if err != nil || fileExists(current.Path()) {
@@ -125,18 +125,36 @@ func (a *App) serviceManagerFor(p config.Profile) (service.Manager, error) {
 	return current, nil
 }
 
-// legacyService is collie-agent's service for `service install` and `service uninstall`, which replace or remove the
-// profile's service as a whole. The name is "" when there is none; the error says it is not this command's to change.
-func (a *App) legacyService(p config.Profile) (name string, owned *service.Owned, err error) {
-	legacy, err := service.New(service.Options{GOOS: a.GOOS, Home: a.Home, UID: a.UID, Run: a.Commander, Profile: p, Legacy: true})
+// legacyService is collie-agent's service, for the commands that act on it until it moves and for `service install` and
+// `service uninstall`, which replace or remove the profile's service as a whole. owned is nil when there is none; the
+// error says it is not this command's to change.
+func (a *App) legacyService(p config.Profile) (m service.Manager, owned *service.Owned, err error) {
+	m, err = service.New(service.Options{GOOS: a.GOOS, Home: a.Home, UID: a.UID, Run: a.Commander, Profile: p, Legacy: true})
 	if err != nil {
-		return "", nil, nil //nolint:nilerr // an OS without a service manager has no old service either
+		return nil, nil, err
 	}
-	owned, err = legacy.OwnedByFolder()
-	if err == nil && !fileExists(legacy.Path()) {
-		return "", nil, nil
+	owned, err = m.OwnedByFolder()
+	if err != nil || !owned.Installed() {
+		return m, nil, err
 	}
-	return legacy.Name(), owned, err
+	return m, owned, nil
+}
+
+// ownService is the profile's service, proven to be this command's: poimo-agent's, or collie-agent's when only that one
+// is installed. Both are looked for wherever the service manager has them, not only in this command's home.
+func (a *App) ownService(p config.Profile) (service.Manager, *service.Owned, error) {
+	m, err := a.serviceManager(p)
+	if err != nil {
+		return nil, nil, err
+	}
+	own, err := m.OwnedByFolder()
+	if err != nil || own.Installed() {
+		return m, own, err
+	}
+	if legacy, old, err := a.legacyService(p); err != nil || old != nil {
+		return legacy, old, err
+	}
+	return m, own, nil
 }
 
 func fileExists(path string) bool {

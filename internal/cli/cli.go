@@ -1128,11 +1128,11 @@ func (a *App) service(p config.Profile, args []string) int {
 			return a.fail(err)
 		}
 		spec := service.Spec{Profile: p, Executable: exe, Env: env}
-		if old != "" {
+		if oldService != nil {
 			if err := oldService.Uninstall(); err != nil {
 				return a.fail(err)
 			}
-			fmt.Fprintf(a.Stdout, "Removed the old %s service.\n", old)
+			fmt.Fprintf(a.Stdout, "Removed the old %s service.\n", old.Name())
 		}
 		if err := own.Install(spec); err != nil {
 			return a.fail(err)
@@ -1147,7 +1147,7 @@ func (a *App) service(p config.Profile, args []string) int {
 		}
 		return exitOK
 	case "uninstall":
-		own, err := m.OwnedByFolder()
+		m, own, err := a.ownService(p)
 		if err != nil {
 			return a.refused(p, args, err)
 		}
@@ -1156,17 +1156,20 @@ func (a *App) service(p config.Profile, args []string) int {
 		}
 		fmt.Fprintf(a.Stdout, "Stopped and removed %s.\n", m.Name())
 		// The old service may be another folder's: removing this one's is still what was asked.
-		if old, oldService, err := a.legacyService(p); err != nil {
-			fmt.Fprintf(a.Stderr, "Left the old %s service alone: %v\n", old, err)
-		} else if old != "" {
+		old, oldService, err := a.legacyService(p)
+		switch {
+		case old.Name() == m.Name(): // it was the old one
+		case err != nil:
+			fmt.Fprintf(a.Stderr, "Left the old %s service alone: %v\n", old.Name(), err)
+		case oldService != nil:
 			if err := oldService.Uninstall(); err != nil {
 				return a.fail(err)
 			}
-			fmt.Fprintf(a.Stdout, "Stopped and removed the old %s.\n", old)
+			fmt.Fprintf(a.Stdout, "Stopped and removed the old %s.\n", old.Name())
 		}
 		return exitOK
 	case "start", "restart":
-		own, err := m.OwnedByFolder()
+		m, own, err := a.ownService(p)
 		if err != nil {
 			return a.refused(p, args, err)
 		}
@@ -1184,7 +1187,7 @@ func (a *App) service(p config.Profile, args []string) int {
 		fmt.Fprintf(a.Stdout, "%s %s.\n", done, m.Name())
 		return exitOK
 	case "stop":
-		own, err := m.OwnedByFolder()
+		m, own, err := a.ownService(p)
 		if err != nil {
 			return a.refused(p, args, err)
 		}

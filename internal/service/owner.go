@@ -32,7 +32,14 @@ type changer interface {
 }
 
 // Owned is a service that was proven to be the caller's: the only way to change one.
-type Owned struct{ c changer }
+type Owned struct {
+	c         changer
+	installed bool
+}
+
+// Installed reports whether there is a service: OwnedByFolder also returns the one that may be installed when there is
+// none.
+func (o *Owned) Installed() bool { return o.installed }
 
 // Install writes the plist or unit and starts the service on it.
 func (o *Owned) Install(s Spec) error { return o.c.install(s) }
@@ -93,7 +100,7 @@ func ownedByProcess(c changer, pid int, err error) (*Owned, error) {
 	case pid != os.Getpid():
 		return nil, fmt.Errorf("its process is %d, not this one (%d)", pid, os.Getpid())
 	}
-	return &Owned{c}, nil
+	return &Owned{c, true}, nil
 }
 
 // definition is one plist or unit as its service uses it.
@@ -141,23 +148,23 @@ func (d definition) folder() (string, error) {
 	return filepath.Join(home, ".config"), nil
 }
 
-// ownedByFolder returns c as Owned when every definition found under the service's name uses p's config folder. None
-// means there is no service.
-func ownedByFolder(c changer, name string, p config.Profile, defs []definition) (*Owned, error) {
+// ownedByFolder returns c as Owned when every definition found under the service's name uses p's config folder and is
+// at path, where c changes it. None means there is no service.
+func ownedByFolder(c changer, name, path string, p config.Profile, defs []definition) (*Owned, error) {
 	ours := filepath.Dir(p.Dir)
 	for _, d := range defs {
 		folder, err := d.folder()
 		if err != nil {
 			return nil, &UnknownFolderError{Name: name, File: d.file, Err: err}
 		}
-		if !sameFolder(folder, ours) {
-			return nil, &OtherFolderError{Name: name, File: d.file, Folder: folder, Ours: ours, def: d}
+		if !sameFolder(folder, ours) || !sameFolder(d.file, path) {
+			return nil, &OtherFolderError{Name: name, File: d.file, Folder: folder, Ours: ours, path: path, def: d}
 		}
 	}
-	return &Owned{c}, nil
+	return &Owned{c, len(defs) > 0}, nil
 }
 
-// sameFolder compares two absolute paths. Neither has to exist.
+// sameFolder compares two absolute paths, of folders or files. Neither has to exist.
 func sameFolder(a, b string) bool {
 	if filepath.Clean(a) == filepath.Clean(b) {
 		return true
@@ -170,16 +177,22 @@ func sameFolder(a, b string) bool {
 	return err == nil && os.SameFile(ai, bi)
 }
 
-// OtherFolderError means the installed service uses another config folder than the command.
+// OtherFolderError means the installed service uses another config folder than the command, or the same one from a plist
+// or unit that is not where the command looks (another HOME).
 type OtherFolderError struct {
 	Name   string // the launchd label or systemd unit
 	File   string // its plist or unit
 	Folder string // the config folder it uses
 	Ours   string // the command's
+	path   string // where the command looks for File
 	def    definition
 }
 
 func (e *OtherFolderError) Error() string {
+	if sameFolder(e.Folder, e.Ours) {
+		return fmt.Sprintf("the installed %s service uses the config folder %s, but its file is not where this command looks for it. Nothing was changed.\n"+
+			"  Its file: %s\n  This command looks for: %s", e.Name, e.Folder, e.File, e.path)
+	}
 	return fmt.Sprintf("the installed %s service uses the config folder %s, and this command uses %s. Nothing was changed.\n  Its file: %s",
 		e.Name, e.Folder, e.Ours, e.File)
 }
@@ -267,3 +280,21 @@ func (e *UnknownFolderError) Error() string {
 }
 
 func (e *UnknownFolderError) Unwrap() error { return e.Err }
+
+// StaleError means the service manager has another definition of the service loaded than its file says now. One of the
+// two may be another folder's, so no command acts on the service until they are the same.
+type StaleError struct {
+	Name   string
+	File   string
+	Folder string // the config folder of the loaded definition, "" when it cannot be told
+	fix    string // what makes both the same
+}
+
+func (e *StaleError) Error() string {
+	loaded := ""
+	if e.Folder != "" {
+		loaded = " (it uses the config folder " + e.Folder + ")"
+	}
+	return fmt.Sprintf("the %s service was loaded%s before its file last changed. Nothing was changed.\n  Its file: %s\n"+
+		"Load what the file says now, and then run this command again:\n  %s", e.Name, loaded, e.File, e.fix)
+}

@@ -286,9 +286,10 @@ func (d *Systemd) OwnedByProcess() (*Owned, error) {
 }
 
 // OwnedByFolder asks systemd for the environment of the unit it has under the name, wherever its file is: that
-// counts the unit's drop-ins. The unit file at Path is read by itself only when it is not the one systemd has.
+// counts the unit's drop-ins. It does not count what changed on disk after systemd loaded them: then it refuses. The
+// unit file at Path is read by itself only when it is not the one systemd has.
 func (d *Systemd) OwnedByFolder() (*Owned, error) {
-	props, err := d.show("LoadState", "FragmentPath", "Environment", "EnvironmentFiles")
+	props, err := d.show("LoadState", "NeedDaemonReload", "FragmentPath", "Environment", "EnvironmentFiles")
 	if err != nil {
 		// Without systemd's answer a unit of another folder is still refused as such.
 		if def, fileErr := unitDefinition(d.Path()); fileErr == nil {
@@ -304,7 +305,18 @@ func (d *Systemd) OwnedByFolder() (*Owned, error) {
 	switch state := strings.Join(props["LoadState"], ""); state {
 	case "loaded":
 		def := unitAt(fragment)
-		if def.env, err = shownEnv(props["Environment"], props["EnvironmentFiles"]); err != nil {
+		def.env, err = shownEnv(props["Environment"], props["EnvironmentFiles"])
+		if strings.Join(props["NeedDaemonReload"], "") == "yes" {
+			folder := ""
+			if err == nil {
+				folder, _ = def.folder()
+			}
+			return nil, &StaleError{Name: d.Name(), File: fragment, Folder: folder, fix: "systemctl --user daemon-reload"}
+		}
+		if err == nil && fragment == "" {
+			err = errors.New("systemd names no file for it")
+		}
+		if err != nil {
 			return nil, d.unknownFolder(fragment, err)
 		}
 		defs = append(defs, def)
@@ -328,7 +340,7 @@ func (d *Systemd) OwnedByFolder() (*Owned, error) {
 }
 
 func (d *Systemd) ownedBy(defs []definition) (*Owned, error) {
-	o, err := ownedByFolder(d, d.Name(), d.Profile, defs)
+	o, err := ownedByFolder(d, d.Name(), d.Path(), d.Profile, defs)
 	var unknown *UnknownFolderError
 	if errors.As(err, &unknown) {
 		return nil, d.unknownFolder(unknown.File, unknown.Err)
