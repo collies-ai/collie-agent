@@ -1,0 +1,48 @@
+{{define "passkeys"}}{{template "top" .}}
+<p>Sign up and sign in with a passkey, with no password and no email to confirm.</p>
+<ul>
+<li><a href="/passkey/sign-up">Sign up with a passkey</a></li>
+<li><a href="/passkey/sign-in">Sign in with a passkey</a></li>
+<li><a href="/passkey/on-load">A page that asks for a passkey as soon as it loads</a></li>
+<li><a href="/passkey/autofill">A page that offers passkeys through autofill</a></li>
+</ul>
+<p>To add a passkey to an account that has a password, sign in and open <a href="/account">your account</a>.</p>
+{{template "bottom"}}{{end}}
+
+{{define "passkey-sign-up"}}{{template "top" .}}
+<form data-passkey="/passkey/sign-up" novalidate>
+{{template "email" .}}
+<button>Sign up with a passkey</button>
+{{template "passkey-result"}}
+</form>
+<p><a href="/sign-up">Sign up with a password</a></p>
+{{template "bottom"}}{{end}}
+
+{{define "passkey-sign-in"}}{{template "top" .}}
+<form data-passkey="/passkey/sign-in" novalidate>
+<label for="email">Email (optional)</label>
+<p id="email-hint" class="rule">Leave it empty to use any passkey of this site.</p>
+<input id="email" name="email" type="email" autocomplete="username" aria-describedby="email-hint">
+<button>Sign in with a passkey</button>
+{{template "passkey-result"}}
+</form>
+<p><a href="/sign-in">Sign in with a password</a></p>
+{{template "bottom"}}{{end}}
+
+{{define "passkey-on-load"}}{{template "top" .}}
+<p>This page asks for a passkey by itself, as soon as it loads. Load it again to ask again.</p>
+{{template "signed-in-before" .}}
+<div data-passkey-now="required">{{template "passkey-result"}}</div>
+{{template "bottom"}}{{end}}
+
+{{define "passkey-autofill"}}{{template "top" .}}
+<p>This page offers passkeys in the field's autofill, from the moment it loads. Load it again to ask again.</p>
+{{template "signed-in-before" .}}
+<label for="email">Email</label>
+<input id="email" type="email" autocomplete="username webauthn">
+<div data-passkey-now="conditional">{{template "passkey-result"}}</div>
+{{template "bottom"}}{{end}}
+
+{{define "signed-in-before"}}{{with .SignedIn}}<p>Before this page asked, you were already signed in as <strong>{{.}}</strong>.</p>{{end}}{{end}}
+
+{{define "passkey-result"}}<p class="result" role="status" data-result></p>{{end}}

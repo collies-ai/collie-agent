@@ -1,5 +1,5 @@
-// Command qa-test-site is a small site to try password sign-in with real QA sessions: sign-up with odd password rules,
-// sign-in, reset by email, and pages that try to get hold of a password. It is a test tool, not part of poimo-agent:
+// Command qa-test-site is a small site to try sign-in with real QA sessions: sign-up with odd password rules, sign-in,
+// reset by email, pages that try to get hold of a password, and passkeys. It is a test tool, not part of poimo-agent:
 // it is not in .goreleaser.yaml and no release carries it. See README.md in this folder.
 package main
 
@@ -18,7 +18,8 @@ import (
 )
 
 const usage = `Usage:
-  go run ./cmd/qa-test-site -settings FILE              start the site
+  go run ./cmd/qa-test-site [-settings FILE] [-data FILE]
+                                                        start the site; without settings it sends no email
   go run ./cmd/qa-test-site send-test -settings FILE -to ADDRESS
                                                         send one test email and print the server's answer
 `
@@ -43,7 +44,7 @@ func run(args []string, out io.Writer) error {
 		fmt.Fprint(flags.Output(), usage)
 		flags.PrintDefaults()
 	}
-	settingsPath := flags.String("settings", "", "the settings file, readable only by you (required)")
+	settingsPath := flags.String("settings", "", "the email settings file, readable only by you (required by send-test)")
 	var to, dataPath string
 	var port, otherPort int
 	if sendTest {
@@ -59,16 +60,19 @@ func run(args []string, out io.Writer) error {
 	if flags.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
-	if *settingsPath == "" {
-		return errors.New("-settings is required: README.md in cmd/qa-test-site says how to make the file")
+	var mail *mailer
+	if *settingsPath != "" {
+		settings, err := readSettings(*settingsPath)
+		if err != nil {
+			return err
+		}
+		mail = newMailer(settings)
 	}
-	settings, err := readSettings(*settingsPath)
-	if err != nil {
-		return err
-	}
-	mail := newMailer(settings)
 
 	if sendTest {
+		if mail == nil {
+			return errors.New("-settings is required: README.md in cmd/qa-test-site says how to make the file")
+		}
 		if to == "" {
 			return errors.New("-to is required")
 		}
@@ -106,6 +110,10 @@ func run(args []string, out io.Writer) error {
 	appHost, otherHost := localHost(appListener), localHost(otherListener)
 	site := newSite(accounts, mail, appHost, otherHost, log.New(out, "", log.LstdFlags))
 	fmt.Fprintf(out, "The test site:  http://%s\nThe other site: http://%s\nAccounts:       %s\n", appHost, otherHost, dataPath)
+
+	if mail == nil {
+		fmt.Fprintln(out, "Email:          not set up, so no password can be reset")
+	}
 
 	failed := make(chan error, 2)
 	go func() { failed <- serve(appListener, site.appHandler()) }()

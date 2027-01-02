@@ -36,6 +36,7 @@ button.quiet { color: var(--accent); background: transparent; }
 .rule { margin: .1rem 0 .4rem; color: var(--dim); }
 .choices { display: flex; flex-wrap: wrap; gap: .25rem 1rem; }
 .choices [aria-current] { color: var(--text); font-weight: 650; text-decoration: none; }
+.result { margin: 1rem 0 0; overflow-wrap: anywhere; }
 .notice, .error { padding: .6rem .8rem; background: var(--panel); border: 1px solid currentColor; border-radius: 6px; }
 .notice { color: var(--accent); }
 .error { color: var(--bad); }
