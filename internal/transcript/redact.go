@@ -23,12 +23,11 @@ const (
 	maxStringInBigEvent = 8 * 1024
 )
 
-// secretPattern is a secret of a known shape. Each match is replaced whole, except a keep group (a header name, a
-// variable name) and a tail group (the @ after a URL's userinfo): only what is between them is. A match whose name group
-// is an ordinaryKey is not a secret. hints are lower-case strings one of which is in every match, checked first so a long
+// secretPattern is a secret of a known shape. Each match is replaced whole, except a keep group at its start (a
+// header name, a variable name). A match whose name group is an ordinaryKey is not a secret. hints are lower-case strings one of which is in every match, checked first so a long
 // text without any skips the regexp.
 //
-// A change to a pattern or to a key-name rule below adds at least one case that must be hidden and one that must be kept
+// A change to a pattern, to urlCredentials or to a key-name rule below adds at least one case that must be hidden and one that must be kept
 // to TestRedactorOpsSecrets.
 type secretPattern struct {
 	re    *regexp.Regexp
@@ -53,9 +52,6 @@ var secretPatterns = []secretPattern{
 	// Stripe secret and restricted keys, live or test, and webhook signing secrets.
 	{regexp.MustCompile(`\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}`), []string{"sk_live_", "sk_test_", "rk_live_", "rk_test_"}},
 	{regexp.MustCompile(`\bwhsec_[A-Za-z0-9+/=]{10,}`), []string{"whsec_"}},
-	// Credentials in a URL's userinfo (postgres://user:password@host, https://user:token@github.com): the whole
-	// user:password is redacted, the scheme and the @host kept.
-	{regexp.MustCompile(`(?i)(?P<keep>\b[a-z][a-z0-9+.-]*://)` + urlUser + `:` + urlPassword + `(?P<tail>@)`), []string{"://"}},
 	// Authorization headers.
 	{regexp.MustCompile(`(?i)(?P<keep>\b(?:bearer|basic|token)\s+)[A-Za-z0-9._~+/=-]{8,}`), []string{"bearer", "basic", "token"}},
 	// Private key blocks, and the start of one cut before its end.
@@ -68,16 +64,81 @@ var secretPatterns = []secretPattern{
 	{regexp.MustCompile(`(?i)(?P<keep>[?&](?:[a-z0-9_.-]*token|sig|signature|x-amz-signature|x-amz-credential|key|api_key|secret)=)(?P<value>[^&\s"'#\\]+)`), []string{"token=", "sig", "key=", "secret="}},
 }
 
-// urlUser is the user of a URL with a password; it can be empty (redis://:password@host). One that starts with a [ needs a
-// character no IPv6 address has, so the host of http://[::1]:3000/@scope/pkg is not taken for a user.
-const urlUser = `(?:[^\s/?#@:"'<>\\\[][^\s/?#@:"'<>\\]*|\[[^\s/?#@:"'<>\\]*[^\s/?#@:"'<>\\0-9a-f][^\s/?#@:"'<>\\]*)?`
+// span is where a secret starts and ends in a text.
+type span struct{ start, end int }
 
-// urlPassword is the password of a URL, up to the last @ of its word: one written as it is can have an @ or a / of its
-// own, so when the path has an @ too, the host is hidden with the password rather than a part of the password shown.
+var urlScheme = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://`)
+
+// urlUser is the user of a URL with a password, and the : after it. It can be empty (redis://:password@host).
+var urlUser = regexp.MustCompile(`^(?:[^\s/?#@:"'<>\\]|'[^\s/?#@:"'<>\\,;)\]}])*:`)
+
+// port is what follows the : of a host and port instead of a password.
+const port = `[0-9]{1,5}(?:[/?#]|'(?:[\s"<>\\,;:)\]}]|$))`
+
+var urlPort = regexp.MustCompile(`^` + port)
+
+// ipv6Host is a host that is an IPv6 address (http://[::1]:3000/), which has colons of its own.
+var ipv6Host = regexp.MustCompile(`(?i)^\[[0-9a-f:.]+(?:%[^\s/?#@\]]*)?\](?:[\s/?#"'<>\\,;)]|$|:` + port + `)`)
+
+// closingQuote is a ' that ends a quoted text.
+var closingQuote = regexp.MustCompile(`'(?:[,;:)\]}]|$)`)
+
+// urlCredentials finds the user:password of every URL in s that has one (postgres://user:password@host,
+// https://user:token@github.com). The scheme and the @host are not part of it.
 //
-// One that starts as a port does, with up to 5 digits and then a /, ? or #, cannot be told from a host and port
+// A password ends at the last @ before a space, a ", a <, a > or a \. One written as it is can have an @, a / or a ' of its
+// own, so when the path has an @ too, the host is hidden with the password rather than a part of the password shown. A '
+// ends the URL only when it closes a quote that was opened before the URL.
+//
+// A password that starts as a port does, with up to 5 digits and then a /, ? or #, cannot be told from a host and port
 // (http://localhost:3000/@scope/pkg). The URL without a password wins: such a password is not redacted.
-const urlPassword = `(?:[0-9]{6,}[^\s"'<>\\]*|[0-9]+[^\s"'<>\\0-9/?#][^\s"'<>\\]*|[^\s"'<>\\0-9][^\s"'<>\\]*|[0-9]+)`
+func urlCredentials(s string) []span {
+	var found []span
+	quoted, seen := false, 0 // whether the word the URL is in has a ' before it, and up to where that was looked at
+	wordEnd, lastAt := 0, 0  // where that word ends, and its last @
+	for at := 0; ; {
+		m := urlScheme.FindStringIndex(s[at:])
+		if m == nil {
+			return found
+		}
+		for _, c := range s[seen : at+m[0]] {
+			switch c {
+			case ' ', '\t', '\r', '\n', '"':
+				quoted = false
+			case '\'':
+				quoted = true
+			}
+		}
+		seen = at + m[0]
+		at += m[1]
+		user := urlUser.FindString(s[at:])
+		if user == "" || ipv6Host.MatchString(s[at:]) || urlPort.MatchString(s[at+len(user):]) {
+			continue
+		}
+		if wordEnd < at {
+			wordEnd = len(s)
+			if i := strings.IndexAny(s[at:], " \t\r\n\f\"<>\\"); i >= 0 {
+				wordEnd = at + i
+			}
+			lastAt = at + strings.LastIndexByte(s[at:wordEnd], '@')
+		}
+		if lastAt < at+len(user) {
+			at = wordEnd // no other URL of this word has an @ either
+			continue
+		}
+		password := s[at+len(user) : wordEnd]
+		if quoted {
+			if i := closingQuote.FindStringIndex(password); i != nil {
+				password = password[:i[0]]
+			}
+		}
+		if i := strings.LastIndexByte(password, '@'); i > 0 {
+			end := at + len(user) + i
+			found = append(found, span{at, end})
+			at = end
+		}
+	}
+}
 
 // uploadToken is the token of a collie upload URL, in its value group.
 var uploadToken = regexp.MustCompile(`(?P<keep>/uploads/)(?P<value>[A-Za-z0-9_-]{40,})`)
@@ -134,38 +195,35 @@ func (p secretPattern) find(s, lower string) [][]int {
 				m[i] += at
 			}
 		}
+		value := m[2*p.re.SubexpIndex("keep")+1]
 		if ordinaryKey.MatchString(s[m[2*name]:m[2*name+1]]) {
-			at = m[2*p.re.SubexpIndex("keep")+1] // its value can have a credential with a name of its own
+			at = value // its value can have a credential with a name of its own
 			continue
 		}
 		found = append(found, m)
+		// The value can end with the next name: signing_key: in api_token=signing_key: value.
 		at = m[1]
+		for at > value && (s[at-1] == ':' || s[at-1] == '=') {
+			at--
+		}
+		for at > value && (alphanumeric(rune(s[at-1])) || s[at-1] == '_' || s[at-1] == '-') {
+			at--
+		}
 	}
 }
 
-// redact replaces the secrets p finds in s.
-func (p secretPattern) redact(s string) string {
-	found := p.find(s, strings.ToLower(s))
-	if len(found) == 0 {
-		return s
-	}
-	keep, tail := p.re.SubexpIndex("keep"), p.re.SubexpIndex("tail")
-	var b strings.Builder
-	last := 0
-	for _, m := range found {
-		start, end := m[0], m[1]
+// spans are the secrets p finds in s, without what it keeps.
+func (p secretPattern) spans(s, lower string) []span {
+	keep := p.re.SubexpIndex("keep")
+	var found []span
+	for _, m := range p.find(s, lower) {
+		start := m[0]
 		if keep >= 0 {
 			start = m[2*keep+1]
 		}
-		if tail >= 0 {
-			end = m[2*tail]
-		}
-		b.WriteString(s[last:start])
-		b.WriteString(Redacted)
-		last = end
+		found = append(found, span{start, m[1]})
 	}
-	b.WriteString(s[last:])
-	return b.String()
+	return found
 }
 
 // Redactor removes secrets from events: the exact secrets it is given (the session token, every token a resume
@@ -284,13 +342,30 @@ func (r *Redactor) known(s string) string {
 	return strings.NewReplacer(pairs...).Replace(s)
 }
 
-// String redacts one string.
+// String redacts one string. Every pattern looks at the same text, and secrets that overlap are replaced as one: what one
+// pattern redacts can have the start of what another one needs to see (?token= in what is taken for a password).
 func (r *Redactor) String(s string) string {
 	s = r.known(s)
+	lower := strings.ToLower(s)
+	found := urlCredentials(s)
 	for _, p := range slices.Concat(secretPatterns, keyedPatterns) {
-		s = p.redact(s)
+		found = append(found, p.spans(s, lower)...)
 	}
-	return s
+	if len(found) == 0 {
+		return s
+	}
+	slices.SortFunc(found, func(a, b span) int { return a.start - b.start })
+	var b strings.Builder
+	last := 0
+	for i, f := range found {
+		if i == 0 || f.start >= last {
+			b.WriteString(s[last:f.start])
+			b.WriteString(Redacted)
+		}
+		last = max(last, f.end)
+	}
+	b.WriteString(s[last:])
+	return b.String()
 }
 
 // value redacts every string in v (a decoded JSON value), map keys included.

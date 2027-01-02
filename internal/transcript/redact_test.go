@@ -134,6 +134,16 @@ func TestRedactorOpsSecrets(t *testing.T) {
 		"postgres://app:12345678/9@db.internal/app": "postgres://[REDACTED]@db.internal/app",
 		// Where the password ends is unclear: too much is hidden, not too little.
 		"https://bot:q7Zk9fT@npm.internal/@scope/pkg": "https://[REDACTED]@scope/pkg",
+		// Its last @ is in the value of a query parameter that is a credential too: both are hidden.
+		"GET https://user:pa55w0rd@host/path?token=abc123@tail-of-it&page=2": "GET https://[REDACTED]&page=2",
+		"GET https://user:pa55w0rd@host/path?secret=abc123@tail-of-it end":   "GET https://[REDACTED] end",
+		// An apostrophe in the password or the user, also when the URL is in quotes.
+		"postgres://app:abc@def'ghi@db/app":                           "postgres://[REDACTED]@db/app",
+		"postgres://app:abc@def',ghi'@db/app":                         "postgres://[REDACTED]@db/app",
+		"postgres://o'brien:pa55w0rd@db/app":                          "postgres://[REDACTED]@db/app",
+		"psql 'postgres://app:abc@def'ghi@db/app' -c x":               "psql 'postgres://[REDACTED]@db/app' -c x",
+		"['postgres://app:pa55w0rd@db/app','someone@example.com']":    "['postgres://[REDACTED]@db/app','someone@example.com']",
+		"['DB=postgres://app:pa55w0rd@db/app','someone@example.com']": "['DB=postgres://[REDACTED]@db/app','someone@example.com']",
 		// A URL with a password inside one without.
 		"http://localhost:3000/?db=postgres://app:q7Zk/9fT@db/app": "http://localhost:3000/?db=postgres://[REDACTED]@db/app",
 		"SECRET_KEY_BASE=" + strings.Repeat("f0", 32) + " rails":   "SECRET_KEY_BASE=[REDACTED] rails",
@@ -144,6 +154,8 @@ func TestRedactorOpsSecrets(t *testing.T) {
 		// Not known to be ordinary, though it ends as one that is.
 		"COSMOS_PRIMARY_KEY=opaque-value-1234":  "COSMOS_PRIMARY_KEY=[REDACTED]",
 		"cosmos-primary_key: opaque-value-1234": "cosmos-primary_key: [REDACTED]",
+		// A value that ends with the next name.
+		"api_token=signing_key: opaque-value-1234": "api_token=[REDACTED] [REDACTED]",
 		// A credential under an ordinary name, by its shape or by a name of its own.
 		"cache_key: sk_live_" + stripe:               "cache_key: [REDACTED]",
 		"cache_key=STRIPE_KEY=opaque-value-1234 end": "cache_key=STRIPE_KEY=[REDACTED] end",
@@ -157,6 +169,10 @@ func TestRedactorOpsSecrets(t *testing.T) {
 		"GET http://localhost:3000?to=someone@example.com",
 		"GET http://[::1]:3000/@scope/pkg and http://[fe80::1]/@scope/pkg",
 		"https://registry.npmjs.org/@scope/pkg",
+		"['http://localhost:3000','someone@example.com']",
+		"['see http://localhost:3000','someone@example.com']",
+		"['https://example.com','git:someone@example.com']",
+		"['http://host:port/path','someone@example.com']",
 		"open http://localhost:3000/path and mail someone@example.com",
 		"open https://example.com/a:b and mail someone@example.com",
 		"set STRIPE_SECRET_KEY in the environment",
