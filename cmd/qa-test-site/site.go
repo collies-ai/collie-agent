@@ -39,7 +39,7 @@ type reset struct {
 }
 
 type site struct {
-	mail      *mailer
+	mail      *mailer // nil: the site has no email settings
 	appHost   string
 	otherHost string
 	log       *log.Logger // never an address, a code, a password or a request's body
@@ -50,6 +50,8 @@ type site struct {
 	sessions map[string]string // cookie: email
 	resets   map[string]*reset // cookie
 	sent     map[string]time.Time
+	// Requests for a passkey, by their challenge.
+	ceremonies map[string]ceremony
 }
 
 func newSite(accounts *store, mail *mailer, appHost, otherHost string, logger *log.Logger) *site {
@@ -57,6 +59,7 @@ func newSite(accounts *store, mail *mailer, appHost, otherHost string, logger *l
 		mail: mail, appHost: appHost, otherHost: otherHost, log: logger, now: time.Now,
 		accounts: accounts,
 		sessions: map[string]string{}, resets: map[string]*reset{}, sent: map[string]time.Time{},
+		ceremonies: map[string]ceremony{},
 	}
 }
 
@@ -74,6 +77,9 @@ type view struct {
 	WasTyped  bool
 	Received  int // other site: how many characters reached it
 	Submitted bool
+	NoEmail   bool // the site cannot send any
+	Password  bool // the account has, or had, a password
+	Passkeys  []passkey
 }
 
 func (s *site) appHandler() http.Handler {
@@ -83,7 +89,13 @@ func (s *site) appHandler() http.Handler {
 			s.render(w, r, http.StatusOK, name, view{Title: title})
 		}
 	}
-	mux.HandleFunc("GET /{$}", page("home", "Test site"))
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		v := view{Title: "Test site"}
+		if r.URL.Query().Has("deleted") {
+			v.Notice = "The account was deleted."
+		}
+		s.render(w, r, http.StatusOK, "home", v)
+	})
 	mux.HandleFunc("GET /sign-up", func(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, http.StatusOK, "sign-up", view{Title: "Sign up", Rule: ruleByID(r.URL.Query().Get("rule"))})
 	})
@@ -98,7 +110,20 @@ func (s *site) appHandler() http.Handler {
 	mux.HandleFunc("POST /sign-in", s.signIn)
 	mux.HandleFunc("GET /account", s.account)
 	mux.HandleFunc("POST /account/stop-password", s.stopPassword)
+	mux.HandleFunc("POST /account/delete", s.deleteAccount)
 	mux.HandleFunc("POST /sign-out", s.signOut)
+
+	mux.HandleFunc("GET /passkey", page("passkeys", "Passkeys"))
+	mux.HandleFunc("GET /passkey/sign-up", page("passkey-sign-up", "Sign up with a passkey"))
+	mux.HandleFunc("GET /passkey/sign-in", page("passkey-sign-in", "Sign in with a passkey"))
+	mux.HandleFunc("GET /passkey/on-load", page("passkey-on-load", "Asks as it loads"))
+	mux.HandleFunc("GET /passkey/autofill", page("passkey-autofill", "Passkey autofill"))
+	mux.HandleFunc("POST /passkey/sign-up", s.passkeySignUp)
+	mux.HandleFunc("POST /passkey/add", s.addPasskey)
+	mux.HandleFunc("POST /passkey/sign-in", s.passkeySignIn)
+	mux.HandleFunc("POST /passkey/created", s.passkeyCreated)
+	mux.HandleFunc("POST /passkey/used", s.passkeyUsed)
+
 	mux.HandleFunc("GET /reset", page("reset", "Reset password"))
 	mux.HandleFunc("POST /reset", s.askReset)
 	mux.HandleFunc("GET /reset/code", s.codePage)
@@ -144,7 +169,7 @@ func addStatic(mux *http.ServeMux) {
 	if err != nil {
 		panic(err)
 	}
-	for _, name := range []string{"site.css", "site.js"} {
+	for _, name := range []string{"site.css", "site.js", "passkey.js"} {
 		mux.HandleFunc("GET /"+name, func(w http.ResponseWriter, r *http.Request) {
 			http.ServeFileFS(w, r, files, name)
 		})
@@ -181,6 +206,7 @@ func (s *site) render(w http.ResponseWriter, r *http.Request, status int, name s
 func (s *site) write(w http.ResponseWriter, status int, name string, v view) {
 	v.Rules = rules
 	v.Other = "http://" + s.otherHost
+	v.NoEmail = s.mail == nil
 	var page bytes.Buffer
 	if err := pages.ExecuteTemplate(&page, name, v); err != nil {
 		s.log.Printf("page %s: %v", name, err)
@@ -214,7 +240,7 @@ func (s *site) createAccount(w http.ResponseWriter, r *http.Request, email strin
 	if _, taken := s.accounts.accounts[email]; taken {
 		return "There is already an account with this email. Sign in or reset its password."
 	}
-	if err := s.accounts.put(email, newAccount(rule.ID, password)); err != nil {
+	if err := s.accounts.put(email, account{}.withPassword(rule.ID, password)); err != nil {
 		return s.notSaved(err)
 	}
 	s.startSession(w, r, email)
@@ -260,14 +286,14 @@ func (s *site) account(w http.ResponseWriter, r *http.Request) {
 func (s *site) accountPage(w http.ResponseWriter, r *http.Request, failure string) {
 	s.mu.Lock()
 	email := s.sessions[cookie(r, sessionCookie)]
-	stopped := len(s.accounts.accounts[email].Hash) == 0
+	a := s.accounts.accounts[email]
 	s.mu.Unlock()
 	if email == "" {
 		http.Redirect(w, r, "/sign-in", http.StatusSeeOther)
 		return
 	}
-	v := view{Title: "Your account", Email: email, Error: failure}
-	if stopped {
+	v := view{Title: "Your account", Email: email, Error: failure, Password: a.hasPassword(), Passkeys: a.Passkeys}
+	if v.Password && len(a.Hash) == 0 {
 		v.Notice = "The password of this account no longer works, as if another machine had reset it. Sign out to try it."
 	}
 	s.render(w, r, http.StatusOK, "account", v)
@@ -278,8 +304,10 @@ func (s *site) accountPage(w http.ResponseWriter, r *http.Request, failure strin
 func (s *site) stopPassword(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	failure := ""
-	if email := s.sessions[cookie(r, sessionCookie)]; email != "" {
-		if err := s.accounts.put(email, account{Rule: s.accounts.accounts[email].Rule}); err != nil {
+	email := s.sessions[cookie(r, sessionCookie)]
+	if a := s.accounts.accounts[email]; a.hasPassword() {
+		a.Salt, a.Hash = nil, nil
+		if err := s.accounts.put(email, a); err != nil {
 			failure = s.notSaved(err)
 		}
 	}
@@ -289,6 +317,45 @@ func (s *site) stopPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/account", http.StatusSeeOther)
+}
+
+// deleteAccount lets a trial start again with the same email. The passkeys stay in their authenticator, and the site no
+// longer knows them.
+func (s *site) deleteAccount(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	email := s.sessions[cookie(r, sessionCookie)]
+	failure := ""
+	if email != "" {
+		if err := s.accounts.remove(email); err != nil {
+			failure = s.notSaved(err)
+		} else {
+			s.signOutEverywhere(email)
+			for id, request := range s.resets { // or a code sent before would bring the account back
+				if request.email == email {
+					delete(s.resets, id)
+				}
+			}
+		}
+	}
+	s.mu.Unlock()
+	switch {
+	case email == "":
+		http.Redirect(w, r, "/sign-in", http.StatusSeeOther)
+	case failure != "":
+		s.accountPage(w, r, failure)
+	default:
+		clearCookie(w, sessionCookie)
+		http.Redirect(w, r, "/?deleted", http.StatusSeeOther)
+	}
+}
+
+// signOutEverywhere needs the lock.
+func (s *site) signOutEverywhere(email string) {
+	for id, signedIn := range s.sessions {
+		if signedIn == email {
+			delete(s.sessions, id)
+		}
+	}
 }
 
 func (s *site) signOut(w http.ResponseWriter, r *http.Request) {
@@ -329,6 +396,9 @@ func (s *site) askReset(w http.ResponseWriter, r *http.Request) {
 func (s *site) startReset(email string) (id, code, failure string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.mail == nil {
+		return "", "", noEmail
+	}
 	if _, ok := s.accounts.accounts[email]; !ok {
 		return "", "", "There is no account with this email."
 	}
@@ -349,6 +419,8 @@ func (s *site) startReset(email string) (id, code, failure string) {
 	s.resets[id] = &reset{email: email, code: code, guesses: codeGuesses, expires: now.Add(codeLife)}
 	return id, code, ""
 }
+
+const noEmail = "Email is not set up on this site, so it cannot send a code."
 
 const codeGone = "This code no longer works. Ask for a new one."
 
@@ -415,17 +487,13 @@ func (s *site) setNewPassword(w http.ResponseWriter, r *http.Request) {
 		v.Email, v.Rule = request.email, ruleByID(s.accounts.accounts[request.email].Rule)
 		password := r.PostFormValue("password")
 		if v.Error = v.Rule.check(password); v.Error == "" {
-			if err := s.accounts.put(request.email, newAccount(v.Rule.ID, password)); err != nil {
+			if err := s.accounts.put(request.email, s.accounts.accounts[request.email].withPassword(v.Rule.ID, password)); err != nil {
 				v.Error = s.notSaved(err)
 			}
 		}
 		if v.Error == "" {
 			delete(s.resets, cookie(r, resetCookie))
-			for id, email := range s.sessions { // whoever was signed in with the old password is out
-				if email == request.email {
-					delete(s.sessions, id)
-				}
-			}
+			s.signOutEverywhere(request.email) // whoever was signed in with the old password is out
 		}
 	}
 	s.mu.Unlock()

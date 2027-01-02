@@ -133,6 +133,7 @@ const (
 )
 
 func TestLostPassword(t *testing.T) {
+	t.Parallel()
 	data := filepath.Join(t.TempDir(), "site", "accounts.json")
 	ts := startSite(t, data)
 	b := ts.browser()
@@ -195,6 +196,7 @@ func TestLostPassword(t *testing.T) {
 }
 
 func TestResetCodeLimits(t *testing.T) {
+	t.Parallel()
 	ts := startSite(t, filepath.Join(t.TempDir(), "accounts.json"))
 	b := ts.browser()
 	b.post("/sign-up", "email", testTo, "password", "ordinary password")
