@@ -5,7 +5,9 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -19,7 +21,8 @@ import (
 // the mcp_config.json it saw. FAKE_AGY is how the run goes: nomcp (exit 0, a successful result, poimo never called),
 // denied (a refused tool), limit, signedout (a result with an auth error), noresult, crash, refused (the first run
 // ends on a command nobody could approve, as 1.6.3 does) and refusedalways (every run does; see refused_test.go for
-// FAKE_REFUSAL_FD, FAKE_AFTER and FAKE_HANG_RUN). FAKE_SERVERS are the MCP servers it says it loaded (poimo_agent by default).
+// FAKE_REFUSAL_FD, FAKE_AFTER and FAKE_HANG_RUN). FAKE_SERVERS are the MCP servers it says it loaded (poimo_agent by default); with FAKE_MCP_FILE
+// the folder it lists them in is a file, which nobody, root included, can list.
 const fakeAgy = `#!/bin/sh
 out="$FAKE_OUT/agy"; mkdir -p "$out"
 if [ "$1 $2" = "login --status" ]; then
@@ -40,6 +43,7 @@ ls -A1 "$HOME" "$HOME/.gemini" "$HOME/.gemini/antigravity-cli" > "$out/session.h
 echo "$id" >> "$out/ids"
 c="$HOME/.gemini/antigravity-cli"; mkdir -p "$c/conversations"; touch "$c/conversations/$id.db"
 for s in ${FAKE_SERVERS:-poimo_agent}; do mkdir -p "$c/mcp/$s"; done
+if [ -n "$FAKE_MCP_FILE" ]; then rm -rf "$c/mcp"; echo x > "$c/mcp"; fi
 cv='"conversation_id":"'$id'"'
 echo '{"event":"init",'$cv',"init":{"cwd":"'"$PWD"'","tools":["run_command"],"permission_mode":"request-review"}}'
 echo '{"event":"step_update","step_update":{'$cv',"step_index":0,"state":"DONE","step_type":"user_input"}}'
@@ -332,6 +336,125 @@ func TestAgyLoadingAnotherServerEndsTheSessionAndBlocksIt(t *testing.T) {
 	}
 }
 
+// A check that cannot be made is a failed one: the run is over for good, as when agy loaded another server.
+func TestAgyServersThatCannotBeListedEndTheSessionAndBlockIt(t *testing.T) {
+	unchecked := func(t *testing.T, m *Manager, api *fakeAPI, out string) {
+		t.Helper()
+		if len(api.finished) != 1 || api.finished[0] == 0 || !strings.Contains(api.reasons[0], "could not check which MCP servers Antigravity loaded") {
+			t.Errorf("finished %v, reasons %q", api.finished, api.reasons)
+		}
+		if len(api.suspended) != 0 {
+			t.Errorf("suspended %v", api.suspended)
+		}
+		if ids := strings.Fields(read(t, filepath.Join(out, "ids"))); len(ids) != 1 {
+			t.Errorf("agy ran %d times", len(ids))
+		}
+		if err := m.CanRun("agy", "code", "auto"); err == nil || !strings.Contains(err.Error(), "could not check") {
+			t.Errorf("agy is not blocked: %v", err)
+		}
+		noTokenOnDisk(t, m.Dir)
+	}
+	t.Run("a review", func(t *testing.T) {
+		m, api, repo, out, _ := agyEnv(t)
+		t.Setenv("FAKE_MCP_FILE", "1")
+		t.Setenv("FAKE_REVIEW", validReview)
+		run(t, m, agyReview(t, repo, "full"))
+		unchecked(t, m, api, out)
+		if len(api.reviews) != 1 || api.reviews[0] != nil {
+			t.Errorf("reviews %s", api.reviews)
+		}
+	})
+	t.Run("a run that would go on after a refused command", func(t *testing.T) {
+		m, api, repo, out, _ := agyEnv(t)
+		t.Setenv("FAKE_MCP_FILE", "1")
+		t.Setenv("FAKE_AGY", "refused")
+		run(t, m, session(7, "agy", repo, "auto"))
+		unchecked(t, m, api, out)
+	})
+	t.Run("a shutdown that would suspend it", func(t *testing.T) {
+		m, api, repo, out, _ := agyEnv(t)
+		t.Setenv("FAKE_MCP_FILE", "1")
+		suspend(t, m, session(7, "agy", repo, "auto"), func() bool { _, err := os.Stat(filepath.Join(out, "turn")); return err == nil })
+		unchecked(t, m, api, out)
+	})
+}
+
+// agy may end before it loads any server: it then has no folder for them.
+func TestAnAgyRunThatLoadedNoServerPassesTheCheck(t *testing.T) {
+	m, api, repo, _, _ := agyEnv(t)
+	t.Setenv("FAKE_SERVERS", " ")
+	run(t, m, session(7, "agy", repo, "auto"))
+	if api.finished[0] != 0 || m.Blocked("agy") != "" {
+		t.Errorf("finished %v %q, blocked %q", api.finished, api.reasons, m.Blocked("agy"))
+	}
+}
+
+// tooLongFolder makes a folder called name in root whose path is longer than the system takes, in one that is not:
+// nobody, root included, can list it by its path.
+func tooLongFolder(t *testing.T, root, name string) {
+	t.Helper()
+	longest := 4095 // Linux's PATH_MAX, without the final NUL
+	if runtime.GOOS == "darwin" {
+		longest = 1023
+	}
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	rel := ""
+	for left := longest - len(root); left > 0; {
+		n := min(left-1, 200)
+		if rest := left - 1 - n; rest == 1 {
+			n-- // no room for a slash and a name
+		}
+		rel = filepath.Join(rel, strings.Repeat("d", n))
+		left -= n + 1
+		if err := r.Mkdir(rel, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.Mkdir(filepath.Join(rel, name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadDir(filepath.Join(root, rel)); err != nil {
+		t.Fatalf("its parent cannot be listed either: %v", err)
+	}
+	if _, err := os.ReadDir(filepath.Join(root, rel, name)); err == nil {
+		t.Fatal("the folder can be listed")
+	}
+}
+
+// What cannot be read may hold configuration agy would load: the session does not start.
+func TestAgyDoesNotStartWhereItsConfigurationCannotBeRead(t *testing.T) {
+	for _, name := range []string{"ordinary-folder", ".agents"} {
+		t.Run(name, func(t *testing.T) {
+			_, _, _, out, _ := agyEnv(t)
+			agy, err := exec.LookPath("agy")
+			if err != nil {
+				t.Fatal(err)
+			}
+			worktree, err := filepath.EvalSymlinks(t.TempDir()) // the system counts the resolved path
+			if err != nil {
+				t.Fatal(err)
+			}
+			l := Launch{Binary: agy, Worktree: worktree, SessionDir: t.TempDir()}
+			if _, err := (Agy{}).Preflight(context.Background(), l, os.Environ()); err != nil {
+				t.Fatalf("an empty worktree: %v", err)
+			}
+			_ = os.Remove(filepath.Join(out, "login.env"))
+			tooLongFolder(t, l.Worktree, name)
+			_, err = (Agy{}).Preflight(context.Background(), l, os.Environ())
+			if err == nil || !strings.Contains(err.Error(), "/"+name) || !strings.Contains(err.Error(), "could not check") {
+				t.Errorf("Preflight = %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(out, "login.env")); err == nil {
+				t.Error("agy was started")
+			}
+		})
+	}
+}
+
 func TestAgyRunsCodeResearchAndReviewsOnly(t *testing.T) {
 	m, _, _, _, _ := agyEnv(t)
 	if got := AgentPurposes()["agy"]; !slices.Equal(got, []string{"code", "research", "reviewer"}) {
@@ -595,8 +718,8 @@ func TestAgyPRCheckoutIsTheDefaultBranchsWhateverThePRChanged(t *testing.T) {
 	if !maps.Equal(got, want) {
 		t.Errorf("worktree %v,\nwant %v", got, want)
 	}
-	if found := agyRepoConfigIn(wt); len(found) > 0 {
-		t.Errorf("preflight still finds %v", found)
+	if _, err := (Agy{}).Preflight(context.Background(), Launch{Binary: "true", Worktree: wt, SessionDir: t.TempDir()}, os.Environ()); err != nil {
+		t.Errorf("preflight still refuses it: %v", err)
 	}
 	// The tracked ones show no change; GEMINI.md, which the PR deleted, is back as an untracked file.
 	if status := gitRun(t, wt, "status", "--porcelain", "--untracked-files=all"); status != "?? GEMINI.md" {

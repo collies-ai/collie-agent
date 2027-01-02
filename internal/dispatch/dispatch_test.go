@@ -167,6 +167,46 @@ func TestDeclineReasons(t *testing.T) {
 	}
 }
 
+// An ops binding operates one environment: an offer that names another one is declined. Names are compared as poimo
+// does, without letter case or the spaces around them.
+func TestAnOpsOfferForAnotherEnvironmentIsDeclined(t *testing.T) {
+	for _, c := range []struct {
+		name, offer, binding, reason string
+	}{
+		{"another environment", "production", "staging", `this dispatch is for the environment "production", and runner 1 operates "staging"`},
+		{"another one, with spaces", " production ", "Staging", `this dispatch is for the environment "production", and runner 1 operates "Staging"`},
+		{"the same", "production", "production", ""},
+		{"another letter case", "Production", "production", ""},
+		{"spaces around it", " production", "production ", ""},
+		{"only the offer names one", "production", "", ""},
+		{"only the binding names one", "", "production", ""},
+		{"only spaces in the offer", "  ", "production", ""},
+		{"only spaces in the binding", "production", "  ", ""},
+		{"none", "", "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			api, sess := &fakeAPI{}, &fakeSessions{}
+			d := &Dispatcher{API: api, Sessions: sess, MaxConcurrency: 4}
+			b := binding(1, "/code/collie", 1)
+			b.Purpose, b.Environment, b.Agents = "ops", c.binding, map[string]string{"ops": "claude"}
+			setBindings(t, d, []bindings.Binding{b})
+			o := offer(1, 1)
+			o.Purpose, o.Kind, o.Environment = "ops", "ops", c.offer
+			if err := d.Handle(context.Background(), o); err != nil {
+				t.Fatal(err)
+			}
+			if len(api.acks) != 1 || api.acks[0].Accept != (c.reason == "") || api.acks[0].Reason != c.reason {
+				t.Errorf("acks = %+v, want reason %q", api.acks, c.reason)
+			}
+			if started := len(sess.started) == 1; started != (c.reason == "") {
+				t.Errorf("started = %+v", sess.started)
+			} else if started && (sess.started[0].Dispatch.Environment != c.offer || sess.started[0].Binding.Environment != c.binding) {
+				t.Errorf("the session got %q and %q", sess.started[0].Dispatch.Environment, sess.started[0].Binding.Environment)
+			}
+		})
+	}
+}
+
 // An agent may take a purpose in some permission modes only, so the binding's mode decides the offer, before it is
 // accepted: for the agent the dispatch names and for the one that runs instead.
 func TestTheBindingsPermissionModeIsChecked(t *testing.T) {

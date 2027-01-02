@@ -2554,12 +2554,13 @@ func sessionEnv(s dispatch.Session) []string {
 }
 
 // sessionEnvironment is the environment a session acts on: the dispatch's, else its binding's (an ops binding is
-// scoped to one environment), else none.
+// scoped to one environment), else none. A name that is only spaces is none. When both name one, it is the same: an offer
+// where they differ is declined (dispatch.Dispatcher).
 func sessionEnvironment(s dispatch.Session) string {
-	if s.Dispatch.Environment != "" {
-		return s.Dispatch.Environment
+	if e := strings.TrimSpace(s.Dispatch.Environment); e != "" {
+		return e
 	}
-	return s.Binding.Environment
+	return strings.TrimSpace(s.Binding.Environment)
 }
 
 // writeReviewSchema writes the review shape to the session dir and returns its path.

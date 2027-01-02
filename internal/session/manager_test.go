@@ -1575,6 +1575,25 @@ func TestOpsSessionsRunInAWorktreeWithTheirEnvironment(t *testing.T) {
 	}
 }
 
+// Only spaces is no environment, and spaces around a name are not part of it, as in the check of the offer.
+func TestASessionsEnvironmentIsTheOneThatIsNamed(t *testing.T) {
+	for _, c := range []struct{ dispatch, binding, want string }{
+		{"production", "production", "production"},
+		{"Production", "production", "Production"},
+		{" production ", "production", "production"},
+		{"production", "", "production"},
+		{"production", "  ", "production"},
+		{"", " staging ", "staging"},
+		{"  ", "staging", "staging"},
+		{" ", " ", ""},
+	} {
+		s := dispatch.Session{ID: 1, Dispatch: machine.Dispatch{Purpose: "ops", Environment: c.dispatch}, Binding: bindings.Binding{Binding: machine.Binding{Environment: c.binding}}}
+		if got := sessionEnv(s); !slices.Contains(got, "POIMO_ENVIRONMENT="+c.want) || !slices.Contains(got, "COLLIE_ENVIRONMENT="+c.want) {
+			t.Errorf("dispatch %q, binding %q: %q, want %q", c.dispatch, c.binding, got, c.want)
+		}
+	}
+}
+
 // The local config's session_setup runs in the worktree before the agent, with the session's details.
 func TestSessionSetupRunsInTheWorktreeBeforeTheAgent(t *testing.T) {
 	m, api, repo, out := env(t)
