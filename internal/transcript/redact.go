@@ -86,7 +86,7 @@ var ipv6Host = regexp.MustCompile(`(?i)^\[[0-9a-f:.]+(?:%[^\s/?#@\]]*)?\](?:[\s/
 // A password ends at the last @ before a space, a ", a <, a > or a \. One written as it is can have an @, a / or a ' of its
 // own, and nothing tells a ' of the password from one that closes a quote. So when there is an @ later in the path, or in
 // the next value of a list written without spaces ('postgres://user:password@host','someone@example.com'), what is before
-// it is hidden too, rather than a part of the password shown.
+// it is hidden too. That is on purpose: hiding too much is better than showing a part of the password.
 //
 // A password that starts as a port does, with up to 5 digits and then a /, ? or #, or a ' that looks like a closing one,
 // cannot be told from a host and port (http://localhost:3000/@scope/pkg). The URL without a password wins: such a password

@@ -174,6 +174,7 @@ func TestRedactorOpsSecrets(t *testing.T) {
 		"GET http://[::1]:3000/@scope/pkg and http://[fe80::1]/@scope/pkg",
 		"https://registry.npmjs.org/@scope/pkg",
 		"['http://localhost:3000','someone@example.com']",
+		"['https://example.com/a:b','http://localhost:3000/path','someone@example.com']",
 		"['see http://localhost:3000','someone@example.com']",
 		"['https://example.com','git:someone@example.com']",
 		"['http://host:port/path', 'someone@example.com']",
