@@ -36,11 +36,12 @@ import (
 //   - agy expands no variable in an MCP server's headers, so that mcp_config.json holds the session token itself
 //     (0600, in the session dir, 0700): written right before agy starts, once Preflight passed, and removed when it
 //     ends (WriteToken);
-//   - Preflight refuses a worktree that carries agy configuration of its own (MCP servers, plugins, hooks) before any
-//     process holds the token, and checks the session's login;
+//   - Preflight refuses a worktree that carries agy configuration of its own (MCP servers, plugins, hooks), or where it
+//     cannot read whether it does, before any process holds the token, and checks the session's login;
 //   - out of full mode, agy runs only shell commands and poimo's tools without asking (an allow list), and refuses
 //     every other MCP server's;
-//   - once it ended, the servers it loaded are checked: any but poimo's ends the session and blocks agy here.
+//   - once it ended, the servers it loaded are checked: any but poimo's, or a check that cannot be made, ends the session
+//     and blocks agy here.
 //
 // It runs with --no-server: no shared agy server outlives the session.
 //
@@ -74,6 +75,9 @@ var agyInstructions = []string{"agents.md", "gemini.md", "agent.md"}
 
 // Timeouts of the checks before a launch; tests shorten them.
 var agyLoginTimeout = discovery.LoginTimeout
+
+// agyReadDir lists a folder for the checks of what agy loads; tests make it fail.
+var agyReadDir = os.ReadDir
 
 // agyLimit is how agy's own UI tells a quota failure (found in its binary, T4437).
 var agyLimit = regexp.MustCompile(`(?i)RESOURCE_EXHAUSTED|quota|\b429\b|exhausted your capacity|rate.?limit`)
@@ -289,7 +293,8 @@ func agyServersDir(home string) string {
 
 // WriteToken writes the session HOME's mcp_config.json with poimo's server and the session token (0600): agy expands no
 // variable in its headers. The returned func, called once agy ended, removes it and says why the session was not
-// limited to poimo's server ("" when it was): the servers agy loaded, by the folders it keeps for them.
+// limited to poimo's server ("" when it was): the servers agy loaded, by the folders it keeps for them, or that they
+// cannot be listed. No folder at all is fine: agy ended before it loaded any.
 func (Agy) WriteToken(l Launch, token string) (func() string, error) {
 	home := filepath.Join(l.SessionDir, agyHomeDir)
 	config := agyMCPConfig(home)
@@ -309,7 +314,11 @@ func (Agy) WriteToken(l Launch, token string) (func() string, error) {
 	return func() string {
 		_ = os.Remove(config)
 		var others []string
-		entries, _ := os.ReadDir(agyServersDir(home))
+		entries, err := agyReadDir(agyServersDir(home))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Sprintf("poimo-agent could not check which MCP servers Antigravity loaded (reading %s in its home: %v), so it runs no Antigravity session until this is looked at",
+				filepath.ToSlash(agyServersDir("")), withoutPath(err))
+		}
 		for _, e := range entries {
 			if e.IsDir() && e.Name() != MCPServerName {
 				others = append(others, e.Name())
@@ -543,10 +552,15 @@ func agyFoldIn(names []string, name string) bool {
 }
 
 // Preflight checks, with env (which has no session token) and before agy starts: that the worktree carries no agy
-// configuration that would give the session more than poimo's tools, and that agy is signed in with the session's
-// HOME. An error refuses the session.
+// configuration that would give the session more than poimo's tools (a folder that cannot be read may hold some), and that agy is
+// signed in with the session's HOME. An error refuses the session.
 func (a Agy) Preflight(ctx context.Context, l Launch, env []string) (Observed, error) {
-	if found := agyRepoConfigIn(l.Worktree); len(found) > 0 {
+	found, err := agyRepoConfigIn(l.Worktree)
+	if err != nil {
+		return Observed{}, fmt.Errorf("poimo-agent could not check whether this repository carries Antigravity configuration of its own, "+
+			"which agy loads with no trust prompt, so the session was not started: %w", err)
+	}
+	if len(found) > 0 {
 		return Observed{}, fmt.Errorf("this repository carries Antigravity configuration of its own (%s), which agy loads with no trust prompt: "+
 			"its MCP servers, plugins or hooks could reach the session token, so the session was not started", strings.Join(found, ", "))
 	}
@@ -554,7 +568,7 @@ func (a Agy) Preflight(ctx context.Context, l Launch, env []string) (Observed, e
 	defer cancel()
 	cmd := exec.CommandContext(ctx, l.Binary, "login", "--status")
 	cmd.Dir, cmd.Env, cmd.WaitDelay = l.SessionDir, env, time.Second
-	err := cmd.Run() // its output can hold the person's email: not kept
+	err = cmd.Run() // its output can hold the person's email: not kept
 	var exit *exec.ExitError
 	switch {
 	case ctx.Err() != nil:
@@ -568,36 +582,44 @@ func (a Agy) Preflight(ctx context.Context, l Launch, env []string) (Observed, e
 	return Observed{}, nil
 }
 
+// withoutPath is err without the whole path a file error carries: poimo never hears where this machine's folders are.
+func withoutPath(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err
+	}
+	return err
+}
+
 // agyRepoConfigIn lists, relative to root, what of agyRepoConfig the worktree has in one of agyConfigDirs, at any depth
-// (.git left out).
-func agyRepoConfigIn(root string) []string {
+// (.git left out). A folder it cannot read is an error that names it, also relative to root: it may hold some.
+func agyRepoConfigIn(root string) ([]string, error) {
 	var found []string
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	var look func(dir string) error
+	look = func(dir string) error {
+		entries, err := agyReadDir(filepath.Join(root, dir))
 		if err != nil {
-			return nil
+			return fmt.Errorf("reading %s: %w", filepath.ToSlash(dir), withoutPath(err))
 		}
-		if d.IsDir() && d.Name() == ".git" {
-			return filepath.SkipDir
-		}
-		if !agyFoldIn(agyConfigDirs, d.Name()) {
-			return nil
-		}
-		if d.IsDir() {
-			entries, _ := os.ReadDir(path)
-			for _, e := range entries {
-				if agyFoldIn(agyRepoConfig, e.Name()) {
-					rel, _ := filepath.Rel(root, filepath.Join(path, e.Name()))
-					found = append(found, filepath.ToSlash(rel))
+		config := agyFoldIn(agyConfigDirs, filepath.Base(dir))
+		for _, e := range entries {
+			rel := filepath.Join(dir, e.Name())
+			if config && agyFoldIn(agyRepoConfig, e.Name()) {
+				found = append(found, filepath.ToSlash(rel))
+			}
+			if e.Type()&fs.ModeSymlink != 0 && agyFoldIn(agyConfigDirs, e.Name()) {
+				found = append(found, filepath.ToSlash(rel)+" (a link)")
+			}
+			if e.IsDir() && e.Name() != ".git" {
+				if err := look(rel); err != nil {
+					return err
 				}
 			}
 		}
-		if d.Type()&fs.ModeSymlink != 0 {
-			rel, _ := filepath.Rel(root, path)
-			found = append(found, filepath.ToSlash(rel)+" (a link)")
-		}
 		return nil
-	})
-	return found
+	}
+	err := look(".")
+	return found, err
 }
 
 // agyEvent is the part of agy's stream-json events poimo-agent reads.

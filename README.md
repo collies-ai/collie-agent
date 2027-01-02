@@ -374,7 +374,8 @@ instead.
   dispatch's `environment`, else the binding's, and reaches `session_setup` and the agent as `POIMO_ENVIRONMENT`:
   that is where your own setup gives the session access to that environment (credentials stay on this machine; poimo
   never sees them). An older collie that sends no environment still works: `POIMO_ENVIRONMENT` is then the binding's,
-  or empty.
+  or empty. When both name one and they differ, letter case and surrounding spaces aside, the offer is declined with a
+  reason that names both.
 - **Sessions.** An accepted dispatch runs as one agent session:
   - a git worktree of the bound repo in `<repo>/.claude/worktrees/collie-session-<id>` (where Claude Code's own
     `--worktree` puts them; poimo-agent adds `/.claude/worktrees/` to the repo's `.git/info/exclude` when it is not
@@ -1128,10 +1129,12 @@ prompt. A session on poimo's work gets none of them. On every start and every re
 - it runs with `--no-server`, so no shared agy server outlives it, and a stop ends its whole process tree;
 - **a repo that carries agy configuration of its own is refused**: a `mcp_config.json`, `hooks.json` or `plugins/` in
   one of those folders, at any depth and in any letter case (`.Agents` is `.agents` on macOS), ends the session as failed with that reason before any process has the token.
+  So does a folder of the worktree (`.git` aside) that cannot be read, and the reason names it: it may hold such configuration.
   Skills, rules and workflows there are the repo's instructions, as its `AGENTS.md` and `GEMINI.md` are, and agy reads
   them by itself;
 - once agy ended, the MCP servers it loaded are checked (`.gemini/antigravity-cli/mcp/` in its home): any but
-  `poimo_agent` fails the session and the machine declines agy work with the reason, which `poimo-agent status` shows,
+  `poimo_agent`, or a list that cannot be read (none at all is fine: agy loaded no server), fails the session, whose
+  review is not sent and which is not resumed, and the machine declines agy work with the reason, which `poimo-agent status` shows,
   until agy is updated, an hour passes or poimo-agent restarts.
 
 **What a session can reach:** what you can from a shell, through agy's built-in tools: shell commands, files, the web,

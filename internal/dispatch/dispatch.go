@@ -380,6 +380,10 @@ func (d *Dispatcher) reserve(key int64, m machine.Dispatch) (string, bindings.Bi
 	if !takes(b.Purpose, m.Purpose) {
 		return fmt.Sprintf("runner %d is a %s binding and does not take %q dispatches", m.RunnerID, purposeName(b.Purpose), m.Purpose), b, ""
 	}
+	if offered, bound := strings.TrimSpace(m.Environment), strings.TrimSpace(b.Environment); m.Purpose == opsPurpose &&
+		offered != "" && bound != "" && !strings.EqualFold(offered, bound) {
+		return fmt.Sprintf("this dispatch is for the environment %q, and runner %d operates %q", offered, m.RunnerID, bound), b, ""
+	}
 	if m.Purpose == bindings.QAPurpose && m.Kind != qaKind {
 		return fmt.Sprintf("a QA session only verifies: it does not take a %q dispatch", m.Kind), b, ""
 	}
@@ -430,6 +434,9 @@ var uncappedPurposes = map[string]bool{"reviewer": true, bindings.CoordinatorPur
 // Uncapped says whether sessions of this purpose are left out of the machine-wide MaxConcurrency. The session manager
 // asks it too, so the limit is counted the same way when the offer is acked and when the session starts.
 func Uncapped(purpose string) bool { return uncappedPurposes[purpose] }
+
+// opsPurpose is the purpose of the sessions that act on an environment: the one their binding operates.
+const opsPurpose = "ops"
 
 // qaKind is the only kind of work a QA session does.
 const qaKind = "verify"
