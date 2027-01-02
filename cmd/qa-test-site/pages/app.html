@@ -1,5 +1,5 @@
 {{define "home"}}{{template "top" .}}
-<p>A small site to try password sign-in with QA sessions. Use throwaway passwords only.</p>
+<p>A small site to try sign-in, with passwords and with passkeys, in QA sessions. Use throwaway passwords only.</p>
 {{if .SignedIn}}<p>Signed in as <strong>{{.SignedIn}}</strong>. <a href="/account">Your account</a></p>
 {{else}}<p>You are not signed in.</p>{{end}}
 {{template "bottom"}}{{end}}
@@ -15,6 +15,7 @@
 {{template "new-password" .}}
 <button>Sign up</button>
 </form>
+<p><a href="/passkey/sign-up">Sign up with a passkey</a></p>
 {{template "bottom"}}{{end}}
 
 {{define "sign-in"}}{{template "top" .}}
@@ -24,23 +25,42 @@
 <button>Sign in</button>
 </form>
 <p><a href="/reset">Forgot the password?</a></p>
+<p><a href="/passkey/sign-in">Sign in with a passkey</a></p>
 {{template "bottom"}}{{end}}
 
 {{define "account"}}{{template "top" .}}
 <p>Signed in as <strong>{{.Email}}</strong></p>
 <form method="post" action="/sign-out"><button>Sign out</button></form>
-<h2>Try a lost password</h2>
+<h2>Passkeys</h2>
+{{if .Passkeys}}<ul>
+{{range .Passkeys}}<li>Made on {{.Created.Format "2006-01-02 15:04:05"}} UTC, last counter {{.Counter}}</li>
+{{end}}</ul>{{else}}<p>This account has none.</p>{{end}}
+<form data-passkey="/passkey/add">
+<input type="hidden" name="page" value="{{.PageToken}}">
+<button>Add a passkey</button>
+{{template "passkey-result"}}
+</form>
+{{if .Password}}<h2>Try a lost password</h2>
 <p>Makes the current password stop working, as if another machine had reset it. You stay signed in.</p>
-<form method="post" action="/account/stop-password"><button class="quiet">Make the password stop working</button></form>
+<form method="post" action="/account/stop-password">
+<input type="hidden" name="page" value="{{.PageToken}}">
+<button class="quiet">Make the password stop working</button></form>{{end}}
+<h2>Start again</h2>
+<p>Deletes this account from the site, with its passkeys, so that its email can sign up again.</p>
+<form method="post" action="/account/delete">
+<input type="hidden" name="page" value="{{.PageToken}}">
+<button class="quiet">Delete this account</button></form>
 {{template "bottom"}}{{end}}
 
 {{define "reset"}}{{template "top" .}}
-<p>The site emails a six-digit code to the account's address.</p>
+{{if .NoEmail}}{{if not .Error}}<p class="error" role="alert">Email is not set up on this site, so it cannot send a code.</p>{{end}}
+<p>A person can set it up as the site's README says.</p>
+{{else}}<p>The site emails a six-digit code to the account's address.</p>
 <form method="post" action="/reset" novalidate>
 {{template "email" .}}
 <button>Send the code</button>
 </form>
-{{template "bottom"}}{{end}}
+{{end}}{{template "bottom"}}{{end}}
 
 {{define "reset-code"}}{{template "top" .}}
 <p>If the email was accepted, it arrives in a minute or so. The code works once, for ten minutes.</p>
