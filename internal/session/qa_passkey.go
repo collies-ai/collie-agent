@@ -388,7 +388,7 @@ func (b *qaBrowser) closeForPasskey(ctx context.Context) {
 	if err != nil || a.isError() {
 		b.kill()
 	}
-	b.news = append(b.news, "The browser was closed, because it did not confirm that a passkey was taken out of it. Open the app again; you are signed out.")
+	b.news = append(b.news, "The browser was closed, because it did not confirm that a passkey was taken out of it. You are signed out: open the app and sign in again. That is not an error of the app.")
 }
 
 // withPasskeys runs a call of the agent's with what there is to know about a passkey before and after it.

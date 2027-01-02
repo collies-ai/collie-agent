@@ -214,6 +214,7 @@ func TestACallEndsThePasskeyRequestThereIs(t *testing.T) {
 				}
 				expect(t, action, said, want)
 				expect(t, action, said, "The browser was closed")
+				expect(t, action, said, "open the app and sign in again. That is not an error of the app.")
 				if sent, _ := os.ReadFile(log); strings.Count(string(sent), `"browser_close"`) != 1 {
 					t.Errorf("closed %d times", strings.Count(string(sent), `"browser_close"`))
 				}
