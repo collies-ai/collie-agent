@@ -83,9 +83,15 @@ func TestPasskeysAreSavedBesideThePasswords(t *testing.T) {
 		}
 
 		// With no password left they move, and none stays behind.
+		_, from, err := s.use()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A file's move to a stand-in: with no rig of its own, the native store here is the person's.
 		to := File
 		if r.name == File {
-			to = nativeName
+			there := &lossy{items: map[string][]byte{}}
+			to, s.name, s.open = "native", "native", func(string, config.Profile) backend { return there }
 		}
 		if to != r.name {
 			if err := s.Choose(ctx, to); err != nil {
@@ -94,7 +100,7 @@ func TestPasskeysAreSavedBesideThePasswords(t *testing.T) {
 			if got := s.passkey(t, one.ID); got.Key.Reveal() != passkeyKey || got.Counter != 7 {
 				t.Errorf("moved: %v", got)
 			}
-			if _, err := s.open(r.name, s.profile).read(ctx, one.ID); !errors.Is(err, ErrNotFound) {
+			if _, err := from.read(ctx, one.ID); !errors.Is(err, ErrNotFound) {
 				t.Errorf("where it was: %v", err)
 			}
 		}
