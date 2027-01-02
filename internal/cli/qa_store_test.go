@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/collies-ai/collie-agent/internal/config"
 	"github.com/collies-ai/collie-agent/internal/secrets"
@@ -120,4 +122,74 @@ func TestQANamedAccounts(t *testing.T) {
 	}
 	run(exitOK, "", "Forgot the password", append([]string{"remove"}, owner...)...)
 	run(exitOK, "", "Saved: 0", "store", "file")
+}
+
+func TestQAPasskeys(t *testing.T) {
+	h := newHarness(t, "linux")
+	p, _ := config.Resolve("")
+	run := func(code int, want string, args ...string) string {
+		t.Helper()
+		got := h.run(args...)
+		all := h.out.String() + h.err.String()
+		if got != code || !strings.Contains(all, want) || strings.Contains(all, "the-key") {
+			t.Errorf("%v = %d, without %q: %s", args, got, want, all)
+		}
+		return all
+	}
+	type passkey struct {
+		Account, Origin string
+		RPID            string     `json:"rp_id"`
+		LastUsedAt      *time.Time `json:"last_used_at"`
+		Readable        bool
+		Reason          *string
+	}
+	passkeys := func() []passkey {
+		t.Helper()
+		var status struct {
+			Passkeys []passkey `json:"qa_passkeys"`
+		}
+		if run(exitOK, `"qa_passkeys"`, "status", "--json"); json.Unmarshal(h.out.Bytes(), &status) != nil || status.Passkeys == nil || strings.Contains(h.out.String(), qaUser) {
+			t.Fatalf("status --json: %s", h.out)
+		}
+		return status.Passkeys
+	}
+	owner := []string{"qa", "remove", "--project", "shop", "--account", "owner"}
+	all := func(more ...string) []string { return append(append([]string(nil), owner...), more...) }
+	if got := passkeys(); len(got) != 0 {
+		t.Errorf("with none: %v", got)
+	}
+	run(exitError, "no saved passkey for the account owner of shop", all("--passkeys")...)
+	run(exitOK, "", "qa", "store", "file")
+	store := secrets.Open(p)
+	for _, origin := range []string{"http://localhost:3000", "http://localhost:4000", "https://example.com"} {
+		if _, err := store.AddPasskey(context.Background(), secrets.PasskeyRecord{Key: secrets.NewSecret("the-key"), Passkey: secrets.Passkey{Project: "shop", AccountID: 1, Account: "owner", Email: qaUser,
+			RPID: "localhost", Origin: origin, CredentialID: "x", CreatedAt: time.Now()}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(exitOK, "shop, account owner: passkey made at http://localhost:4000 on ", "qa", "list")
+	run(exitOK, "never used, can be read", "qa", "list")
+	run(exitOK, "Their passkeys are there too. Saved: 3.", "qa", "store")
+	run(exitOK, "QA passkeys: shop account owner at http://localhost:3000, shop account owner at http://localhost:4000", "status")
+	if got := passkeys(); len(got) != 3 || got[0].Origin != "http://localhost:3000" || got[0].RPID != "localhost" || !got[0].Readable || got[0].LastUsedAt != nil || got[0].Reason != nil {
+		t.Errorf("status --json: %+v", got)
+	}
+	whole, _ := os.ReadFile(p.SecretsPath())
+	_ = os.WriteFile(p.SecretsPath(), []byte("{"), 0o600)
+	run(exitOK, "cannot be read now", "qa", "list")
+	if got := passkeys(); got[0].Readable || got[0].Reason == nil || *got[0].Reason != "unavailable" {
+		t.Errorf("a damaged store: %+v", got)
+	}
+	_ = os.WriteFile(p.SecretsPath(), whole, 0o600)
+
+	// Without the flag it is the password that is forgotten, and only that.
+	run(exitError, "removed with --passkeys", owner...)
+	run(exitUsage, "only with --account", "qa", "remove", "--project", "shop", "--passkeys")
+	run(exitUsage, "the app's address", all("--passkeys", "--url", "localhost:4000")...)
+	run(exitError, "no saved passkey for the account owner of shop made at http://localhost:5000", all("--passkeys", "--url", "http://localhost:5000")...)
+	run(exitOK, "Forgot 1 passkey of the account owner of shop made at http://localhost:4000", all("--passkeys", "--url", "http://localhost:4000/login")...)
+	run(exitOK, "Forgot 2 passkeys", all("--passkeys")...)
+	if got := passkeys(); len(got) != 0 {
+		t.Errorf("after all were forgotten: %v", got)
+	}
 }

@@ -32,7 +32,9 @@ type statusReport struct {
 	Browser *statusBrowser `json:"browser"`
 	// QAAccounts says which projects and codebases have a test account, never the account.
 	QAAccounts []statusQAAccount `json:"qa_accounts"`
-	// QAStore is where the passwords of the named ones are.
+	// QAPasskeys are the saved passkeys of the named ones.
+	QAPasskeys []statusQAPasskey `json:"qa_passkeys"`
+	// QAStore is where the passwords and passkeys of the named ones are.
 	QAStore *statusQAStore `json:"qa_store"`
 	Service *statusService `json:"service"`
 }
@@ -86,6 +88,18 @@ type statusQAAccount struct {
 	// Readable is whether its password can be read now, and Reason why not.
 	Readable bool    `json:"readable"`
 	Reason   *string `json:"reason"`
+}
+
+// statusQAPasskey is a saved passkey: Origin is the address it was made at, and Readable and Reason as for an account.
+type statusQAPasskey struct {
+	Project    string     `json:"project"`
+	Account    string     `json:"account"`
+	Origin     string     `json:"origin"`
+	RPID       string     `json:"rp_id"`
+	CreatedAt  time.Time  `json:"created_at"`
+	LastUsedAt *time.Time `json:"last_used_at"`
+	Readable   bool       `json:"readable"`
+	Reason     *string    `json:"reason"`
 }
 
 // statusQAStore is where the passwords of named accounts are kept: Backend is null until one is chosen, and State ok,
@@ -183,6 +197,22 @@ func (a *App) statusJSON(p config.Profile) int {
 			q.Reason = &reason
 		}
 		out.QAAccounts = append(out.QAAccounts, q)
+	}
+	passkeys, err := a.namedPasskeys(p, store)
+	if err != nil {
+		return a.fail(err)
+	}
+	out.QAPasskeys = []statusQAPasskey{}
+	for _, k := range passkeys {
+		q := statusQAPasskey{Project: k.Project, Account: k.Account, Origin: k.Origin, RPID: k.RPID, CreatedAt: k.CreatedAt, Readable: k.err == nil}
+		if !k.LastUsedAt.IsZero() {
+			q.LastUsedAt = &k.LastUsedAt
+		}
+		if k.err != nil {
+			reason := stateCode(k.err)
+			q.Reason = &reason
+		}
+		out.QAPasskeys = append(out.QAPasskeys, q)
 	}
 	bst, _ := a.browserState(p, out.Running, st)
 	bs := agent.BrowserStatusOf(bst, agent.BrowserEngine(p.OwnChrome()), time.Now())

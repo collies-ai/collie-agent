@@ -74,7 +74,7 @@ func TestRealQABrowser(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			g := openGuarded(t, ctx, QABrowserServer{Dir: dir, Files: filepath.Join(filepath.Dir(dir), browserFiles), Service: ownService(own, node, b.MCPServer(), b.Executable())})
-			if tools := g.ask("tools/list", nil); strings.Contains(tools, "browser_evaluate") || strings.Count(tools, `"inputSchema"`) != len(qaBrowserTools)+len(passwordTools) {
+			if tools := g.ask("tools/list", nil); strings.Contains(tools, "browser_evaluate") || strings.Count(tools, `"inputSchema"`) != len(qaBrowserTools)+len(passwordTools)+1 {
 				t.Errorf("tools: %.300s", tools)
 			}
 			g.call("browser_navigate", map[string]any{"url": app.URL})

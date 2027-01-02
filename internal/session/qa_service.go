@@ -48,6 +48,9 @@ type QARequest struct {
 	Pattern   string   `json:"pattern,omitempty"`
 	MustMatch []string `json:"must_match,omitempty"`
 	Accepted  bool     `json:"accepted,omitempty"`
+	// Origins are, for a passkey, the ones of the tab's page and of its frames, as the browser has them, the page's first.
+	Origins []string   `json:"origins,omitempty"`
+	Passkey *QAPasskey `json:"passkey,omitempty"`
 }
 
 // QAReply is one line of JSON.
@@ -59,6 +62,8 @@ type QAReply struct {
 	// Values are for the answers' cleaning, and for a fill the one to type, alone.
 	Values []QAValue `json:"values,omitempty"`
 	Names  []string  `json:"names,omitempty"`
+	// Passkey is the one to load in the tab.
+	Passkey *QAPasskey `json:"passkey,omitempty"`
 	// Said is what the agent is told.
 	Said string `json:"said,omitempty"`
 }
@@ -89,12 +94,16 @@ type accountsAPI interface {
 	TestAccounts(ctx context.Context, sessionID int64) ([]machine.TestAccount, error)
 }
 
-// passwordStore is what a session uses of secrets.Store.
-type passwordStore interface {
+// qaStore is what a session uses of secrets.Store.
+type qaStore interface {
 	Entries() ([]secrets.Entry, error)
 	Get(ctx context.Context, id string) (secrets.Record, error)
 	Prepare(ctx context.Context) (chosen string, err error)
 	Update(ctx context.Context, pick func([]secrets.Entry) (secrets.Entry, error), change func(*secrets.Record) error) (secrets.Entry, error)
+	Passkeys() ([]secrets.Passkey, error)
+	AddPasskey(ctx context.Context, r secrets.PasskeyRecord) (secrets.Passkey, error)
+	UpdatePasskey(ctx context.Context, id string, change func(*secrets.PasskeyRecord)) (secrets.PasskeyRecord, error)
+	RemovePasskeys(ctx context.Context, pick func([]secrets.Passkey) []secrets.Passkey) ([]secrets.Passkey, error)
 }
 
 // qaService is the service of one session.
@@ -104,10 +113,10 @@ type qaService struct {
 	project string // its slug
 	start   QAReply
 	own     *QAProfileAccount // this machine's account for the project, nil for none
-	store   passwordStore
-	// teach keeps a value out of all the session logs and sends, from before it is handed out.
-	teach func(value string)
-	logf  func(format string, args ...any)
+	store   qaStore
+	// teach keeps a value out of all the session logs and sends, from before it is handed out, and teachKey a passkey's key.
+	teach, teachKey func(value string)
+	logf            func(format string, args ...any)
 
 	program  string // the only one that is answered
 	listener *net.UnixListener
@@ -119,6 +128,7 @@ type qaService struct {
 	made     map[string]string // by account, the id of the pending one this session made last
 	typed    map[string]typedPassword
 	rejected map[rejection]bool
+	passkeys qaPasskeys
 }
 
 // typedPassword is the last password of an account a page got.
@@ -135,8 +145,9 @@ type rejection struct {
 	value   secrets.Secret
 }
 
-func newQAService(api accountsAPI, session int64, project string, store passwordStore) *qaService {
-	return &qaService{api: api, session: session, project: project, store: store, teach: func(string) {}, logf: func(string, ...any) {},
+func newQAService(api accountsAPI, session int64, project string, store *secrets.Store) *qaService {
+	return &qaService{api: api, session: session, project: project, store: store, teach: func(string) {}, teachKey: func(string) {},
+		passkeys: qaPasskeys{refused: map[refusedPasskey]bool{}, given: map[string]givenPasskey{}}, logf: func(string, ...any) {},
 		made: map[string]string{}, typed: map[string]typedPassword{}, rejected: map[rejection]bool{}}
 }
 
@@ -235,6 +246,12 @@ func (q *qaService) Ask(ctx context.Context, r QARequest) (QAReply, error) {
 		}
 		return reply, nil
 	}
+	if r.Passkey != nil && r.Passkey.Key != "" {
+		q.teachKey(r.Passkey.Key) // whether it is saved or not
+	}
+	if r.Op == qaPasskeyUsed {
+		return q.passkeyUsed(ctx, r)
+	}
 	accounts, err := q.accounts(ctx)
 	if err != nil {
 		return QAReply{}, err
@@ -251,6 +268,14 @@ func (q *qaService) Ask(ctx context.Context, r QARequest) (QAReply, error) {
 		return q.create(ctx, r, accounts)
 	case qaResult:
 		return q.result(ctx, r, accounts)
+	case qaPasskeyReady:
+		return q.passkeyReady(ctx, r, accounts)
+	case qaPasskeyLoad:
+		return q.passkeyLoad(ctx, r, accounts)
+	case qaPasskeySave:
+		return q.passkeySave(ctx, r, accounts)
+	case qaPasskeyResult:
+		return q.passkeyResult(ctx, r, accounts)
 	}
 	return QAReply{}, errors.New("poimo-agent was updated while this session ran. Call pass_task and say so")
 }

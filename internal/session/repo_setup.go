@@ -305,6 +305,9 @@ func (m *Manager) redactor(s dispatch.Session) *transcript.Redactor {
 	for _, v := range m.qaSecrets[s.ID] { // one learnt meanwhile
 		r.AddExact(v)
 	}
+	for _, key := range m.qaKeys[s.ID] {
+		r.AddKey(key)
+	}
 	if _, running := m.running[s.ID]; running {
 		if m.qaRedactors == nil {
 			m.qaRedactors = map[int64]*transcript.Redactor{}

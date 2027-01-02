@@ -9,6 +9,7 @@ import (
 
 	"github.com/collies-ai/collie-agent/internal/config"
 	"github.com/collies-ai/collie-agent/internal/secrets"
+	"github.com/collies-ai/collie-agent/internal/session"
 	"github.com/collies-ai/collie-agent/internal/site"
 )
 
@@ -35,6 +36,35 @@ func (a *App) namedAccounts(p config.Profile) (secrets.Status, []namedAccount) {
 		out = append(out, namedAccount{e, err})
 	}
 	return st, out
+}
+
+// namedPasskey is a saved passkey, and why it cannot be read now.
+type namedPasskey struct {
+	secrets.Passkey
+	err error
+}
+
+// namedPasskeys are the saved passkeys. Each one is read, and nothing of it but the error is kept.
+func (a *App) namedPasskeys(p config.Profile, st secrets.Status) ([]namedPasskey, error) {
+	store := secrets.Open(p)
+	entries, err := store.Passkeys()
+	var out []namedPasskey
+	for _, e := range entries {
+		err := st.Err
+		if err == nil {
+			err = store.PasskeyReadable(a.ctx(), e.ID)
+		}
+		out = append(out, namedPasskey{e, err})
+	}
+	return out, err
+}
+
+// counted is a number of things: "1 passkey", "2 passkeys".
+func counted(n int, what string) string {
+	if n != 1 {
+		what += "s"
+	}
+	return fmt.Sprintf("%d %s", n, what)
 }
 
 // stateCode is a store's error for `status --json`.
@@ -172,7 +202,7 @@ func (a *App) qaRemoveNamed(p config.Profile, q config.QAAccount, name string) i
 		}
 		switch len(saved) {
 		case 0:
-			return secrets.Entry{}, fmt.Errorf("there is no saved password for the account %s of %s%s", name, q.Project, map[bool]string{true: " on " + host}[host != ""])
+			return secrets.Entry{}, fmt.Errorf("there is no saved password for the account %s of %s%s (its passkeys are removed with --passkeys)", name, q.Project, map[bool]string{true: " on " + host}[host != ""])
 		case 1:
 			return saved[0], nil
 		}
@@ -192,7 +222,32 @@ func (a *App) qaRemoveNamed(p config.Profile, q config.QAAccount, name string) i
 	return exitOK
 }
 
-// qaStore shows where the passwords of named accounts are kept, or changes it.
+// qaRemovePasskeys forgets the passkeys of a named account, all of them or the ones made at one address.
+func (a *App) qaRemovePasskeys(p config.Profile, q config.QAAccount, name string) int {
+	origin := ""
+	if q.AppURL != "" {
+		if origin = session.OriginOf(q.AppURL); origin == "" {
+			fmt.Fprintln(a.Stderr, "poimo-agent qa remove: --url must be the app's address, e.g. https://staging.example.com")
+			return exitUsage
+		}
+	}
+	where := map[bool]string{true: " made at " + origin}[origin != ""]
+	gone, err := secrets.Open(p).RemovePasskeys(a.ctx(), func(all []secrets.Passkey) []secrets.Passkey {
+		return slices.DeleteFunc(all, func(e secrets.Passkey) bool {
+			return e.Project != q.Project || e.Account != name || origin != "" && e.Origin != origin
+		})
+	})
+	if err == nil && len(gone) == 0 || errors.Is(err, secrets.ErrNotChosen) {
+		err = fmt.Errorf("there is no saved passkey for the account %s of %s%s", name, q.Project, where)
+	}
+	if err != nil {
+		return a.fail(err)
+	}
+	fmt.Fprintf(a.Stdout, "Forgot %s of the account %s of %s%s. The app still has them: remove them there too if it matters.\n", counted(len(gone), "passkey"), name, q.Project, where)
+	return exitOK
+}
+
+// qaStore shows where the passwords and passkeys of named accounts are kept, or changes it.
 func (a *App) qaStore(p config.Profile, args []string) int {
 	store := secrets.Open(p)
 	if len(args) > 1 || len(args) == 1 && strings.HasPrefix(args[0], "-") {
@@ -216,7 +271,14 @@ func (a *App) qaStore(p config.Profile, args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
+	passkeys, err := store.Passkeys()
+	if err != nil {
+		return a.fail(err)
+	}
 	fmt.Fprintf(a.Stdout, "The passwords of named accounts are kept in this machine's %s, which works. Saved: %d.\n", secrets.Spoken(st.Backend), len(entries))
+	if len(passkeys) > 0 {
+		fmt.Fprintf(a.Stdout, "Their passkeys are there too. Saved: %d.\n", len(passkeys))
+	}
 	if st.Backend == secrets.File {
 		fmt.Fprintf(a.Stdout, "The file is %s. Any program that runs as your user can read it.\n", p.SecretsPath())
 	}
@@ -238,6 +300,27 @@ func (a *App) listNamed(p config.Profile) {
 			read = "cannot be read: " + n.err.Error()
 		}
 		fmt.Fprintf(a.Stdout, "%s, account %s: %s as %s, %s\n", n.Project, n.Account, hostsOf(n.Entry), n.Email, read)
+	}
+	passkeys, err := a.namedPasskeys(p, st)
+	for _, k := range passkeys {
+		read := "can be read"
+		switch {
+		case k.err == nil:
+		case errors.Is(k.err, secrets.ErrNotFound):
+			read = "its key is gone from the " + secrets.Spoken(st.Backend)
+		case st.Err != nil:
+			read = "cannot be read now"
+		default:
+			read = "cannot be read: " + k.err.Error()
+		}
+		used := "never used"
+		if !k.LastUsedAt.IsZero() {
+			used = "last used " + k.LastUsedAt.Local().Format("2006-01-02 15:04")
+		}
+		fmt.Fprintf(a.Stdout, "%s, account %s: passkey made at %s on %s, %s, %s\n", k.Project, k.Account, k.Origin, k.CreatedAt.Local().Format("2006-01-02 15:04"), used, read)
+	}
+	if err != nil {
+		fmt.Fprintf(a.Stdout, "Passkeys of named accounts: unreadable: %v\n", err)
 	}
 	if !errors.Is(st.Err, secrets.ErrNotChosen) {
 		fmt.Fprintf(a.Stdout, "Passwords of named accounts: %s\n", storeState(st))

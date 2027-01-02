@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/collies-ai/collie-agent/internal/config"
+	"github.com/collies-ai/collie-agent/internal/discovery"
 	"github.com/collies-ai/collie-agent/internal/machine"
 )
 
@@ -31,6 +32,15 @@ func TestMain(m *testing.M) {
 	if log := os.Getenv(fakePlaywrightEnv); log != "" {
 		fakePlaywright(log)
 		os.Exit(0)
+	}
+	playwrightEnv = func(base []string) []string {
+		env := discovery.PlaywrightEnv(base)
+		for _, kv := range base {
+			if strings.HasPrefix(kv, "POIMO_FAKE_") {
+				env = append(env, kv)
+			}
+		}
+		return env
 	}
 	os.Exit(m.Run())
 }
@@ -117,10 +127,14 @@ type guarded struct {
 }
 
 func openGuarded(t *testing.T, ctx context.Context, q QABrowserServer) *guarded {
+	return openGuardedTo(t, ctx, q, io.Discard)
+}
+
+func openGuardedTo(t *testing.T, ctx context.Context, q QABrowserServer, errw io.Writer) *guarded {
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	g := &guarded{t: t, in: inW, out: json.NewDecoder(outR), done: make(chan error, 1)}
-	go func() { err := q.Serve(ctx, inR, outW, io.Discard); outW.Close(); g.done <- err }()
+	go func() { err := q.Serve(ctx, inR, outW, errw); outW.Close(); g.done <- err }()
 	g.ask("initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{"roots": map[string]any{}}, "clientInfo": map[string]any{"name": "t", "version": "1"}})
 	fmt.Fprintln(g.in, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
 	return g
@@ -212,7 +226,7 @@ func TestTheBrowserServerPassesOnOnlyWhatASessionMayDo(t *testing.T) {
 			t.Errorf("%s is listed", not)
 		}
 	}
-	if strings.Count(list, `"filename"`) != 1 || strings.Count(list, `"name"`) != 3+len(passwordTools) {
+	if strings.Count(list, `"filename"`) != 1 || strings.Count(list, `"name"`) != 3+len(passwordTools)+1 {
 		t.Errorf("the list is %s", list)
 	}
 	for _, c := range []struct {

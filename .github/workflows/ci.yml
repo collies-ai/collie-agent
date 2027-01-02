@@ -119,15 +119,15 @@ jobs:
         run: |
           "$RUNNER_TEMP/poimo-agent" browser check
           "$RUNNER_TEMP/poimo-agent" status | grep '^QA browser:  works'
-      # Types a test account through qa-mcp in the pinned browser, in pages that try to get it. They skip without the
-      # variable, so the step checks that they ran.
-      - name: a test account is typed only where it belongs
+      # Types a test account and uses its passkeys through qa-mcp in the pinned browser, in pages that try to get them. They
+      # skip without the variable, so the step checks that they ran.
+      - name: a test account and its passkeys are used only where they belong
         run: |
           export POIMO_TEST_QA_BROWSER="$POIMO_AGENT_CONFIG_DIR/poimo-agent/browser"
           test -d "$POIMO_TEST_QA_BROWSER"
           go test ./internal/session -run 'TestRealQABrowser' -v -timeout 5m > out.txt || { cat out.txt; exit 1; }
           grep -- '--- ' out.txt
-          test "$(grep -c '^--- PASS' out.txt)" -eq 5
+          test "$(grep -c '^--- PASS' out.txt)" -eq 11
 
   installer:
     runs-on: blacksmith-4vcpu-ubuntu-2604

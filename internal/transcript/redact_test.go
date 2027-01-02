@@ -438,3 +438,23 @@ func TestPrepareKeepsTheEnvelopeWithShortSecrets(t *testing.T) {
 		t.Errorf("lifecycle %v", e)
 	}
 }
+
+func TestAKeyIsRedactedInBothAlphabets(t *testing.T) {
+	const standard, safe = "MIGHAgEAMBMGByqGSM49+/AwEHBG0wawIBAQ", "MIGHAgEAMBMGByqGSM49-_AwEHBG0wawIBAQ"
+	for _, given := range []string{standard + "==", standard, safe} {
+		r := NewRedactor()
+		r.AddKey(given)
+		h, err := NewHider()
+		if err != nil {
+			t.Fatal(err)
+		}
+		h = h.WithKeys(given)
+		for _, text := range []string{standard + "==", standard, safe, "x" + safe + "y"} {
+			for who, got := range map[string]string{"the redactor": r.String(text), "the hider": h.String(text)} {
+				if strings.Contains(got, standard) || strings.Contains(got, safe) {
+					t.Errorf("%s leaves %s of %s", who, got, given)
+				}
+			}
+		}
+	}
+}
