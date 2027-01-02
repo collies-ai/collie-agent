@@ -2,10 +2,13 @@ package session
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/collies-ai/collie-agent/internal/secrets"
 )
 
 // use_passkey: poimo-agent is the device of a passkey prompt. It drives the browser's virtual authenticator with code of
@@ -64,6 +67,23 @@ const endPasskeys = `async (page) => {
   return {nonce: {nonce}, origins: at, clean: !box || box.clean};
 }`
 
+// passkeyReport runs in every document of the tab while a new passkey is awaited, before the page's own code in the ones
+// that open meanwhile. It tells the id of each passkey the document makes, and the browser says which document told it.
+// What it tells with is taken from the page, and the page sees the same results as without it. A page that kept its own
+// create from before is not heard, and then the origin is unknown.
+const passkeyReport = `(() => {
+  const tell = globalThis[{report}];
+  delete globalThis[{report}];
+  const on = globalThis.CredentialsContainer && CredentialsContainer.prototype, create = on && on.create;
+  if (!tell || !create) return;
+  const text = btoa, chars = String.fromCharCode, bytes = Uint8Array;
+  on.create = function (...all) {
+    const made = create.apply(this, all);
+    made.then((c) => { if (c && c.rawId) tell(text(chars(...new bytes(c.rawId)))); }).catch(() => {});
+    return made;
+  };
+})()`
+
 // startPasskeys makes an empty authenticator that answers nothing, then gives it the key, and only then lets it answer.
 //
 // Its end is here, in Playwright, so that it waits for no call: presence off, no keys, and the browser asked whether any is
@@ -74,7 +94,7 @@ const startPasskeys = `async (page) => {
   if ({origin}(page.url()) !== {approved}) return say('moved');
   const key = {key};
   const soon = (p, ms) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error('late')), ms); })]).finally(() => clearTimeout(t)); };
-  const box = {page, cdp: null, id: '', added: [], used: [], finding: [], over: false, clean: false};
+  const box = {page, cdp: null, id: '', added: [], used: [], finding: [], made: new Map(), contexts: new Map(), quiet: null, over: false, clean: false};
   const send = (method, more) => soon(box.cdp.send('WebAuthn.' + method, {authenticatorId: box.id, ...more}), 5000);
   let ending;
   box.end = () => ending = ending || (async () => {
@@ -89,29 +109,45 @@ const startPasskeys = `async (page) => {
       box.cdp = null;
     }
     if (!box.clean) await soon(keep.close(), 10000).catch(() => {});
+    const cdp = box.cdp;
+    box.quiet = Promise.all(box.finding).then(async () => {
+      if (!cdp || !box.script) return;
+      await soon(cdp.send('Page.removeScriptToEvaluateOnNewDocument', {identifier: box.script}), 2000);
+      await soon(cdp.send('Runtime.removeBinding', {name: {report}}), 2000);
+    }).catch(() => {});
     box.over = true;
   })();
-  // Which frame asked: the browser does not say. One that the rpId is valid for and, of several, the one with the focus.
-  const asked = async (rpId) => {
-    const all = [];
+  // Where a passkey was made. The browser does not say it with the passkey. When the rpId is valid for one origin of the page
+  // alone, it is that one. Otherwise it is the one of the document that told this passkey's id, or unknown: never a guess.
+  // The frames are looked at before anything is awaited, as the page goes on once it has the passkey.
+  const madeAt = async ({credentialId, rpId}) => {
+    const all = new Set(), fit = new Set();
     for (const frame of page.frames()) {
       let f = frame, o = '';
       while (f && !(o = {origin}(f.url()))) f = f.parentFrame();
-      const host = o && new URL(o).hostname;
-      if (host && (host === rpId || host.endsWith('.' + rpId))) all.push({frame, o});
+      if (!o) continue;
+      const host = new URL(o).hostname;
+      all.add(o);
+      if (host === rpId || host.endsWith('.' + rpId)) fit.add(o);
     }
-    const main = {origin}(page.url());
-    if (new Set(all.map((a) => a.o)).size < 2) return all.length ? all[0].o : main;
-    for (const a of all) {
-      const has = a.frame.evaluate(() => document.hasFocus() && !/^i?frame$/i.test((document.activeElement || {}).tagName || ''));
-      if (await soon(has, 1000).catch(() => false)) return a.o;
-    }
-    return all[0].o;
+    const could = fit.size ? fit : all;
+    if (could.size === 1) return [...could][0];
+    for (const until = Date.now() + 3000; !box.made.has(credentialId) && Date.now() < until;) await new Promise((ok) => setTimeout(ok, 50));
+    return box.made.get(credentialId) || '';
+  };
+  // Without it only the origin of a passkey made in a page with frames is lost.
+  const listen = async () => {
+    const ask = (method, more) => soon(box.cdp.send(method, more), 2000);
+    await ask('Runtime.disable'); // so that it names the documents there are again
+    await ask('Runtime.enable');
+    await ask('Runtime.addBinding', {name: {report}});
+    box.script = (await ask('Page.addScriptToEvaluateOnNewDocument', {source: {script}, runImmediately: true})).identifier;
   };
   try {
     if (old && old.page === page && old.cdp) {
       // The same session: without one for a moment, a request the page has pending would fail.
       old.stop();
+      await old.quiet;
       box.cdp = old.cdp;
       old.cdp = null;
       await soon(box.cdp.send('WebAuthn.removeVirtualAuthenticator', {authenticatorId: old.id}), 5000);
@@ -127,7 +163,7 @@ const startPasskeys = `async (page) => {
       if (e.authenticatorId !== box.id || key && e.credential.credentialId === key.credentialId) return;
       const one = {...e.credential, origin: ''};
       box.added.push(one);
-      box.finding.push(asked(e.credential.rpId).then((o) => { one.origin = o; }, () => { one.origin = {approved}; }));
+      box.finding.push(madeAt(e.credential).then((o) => { one.origin = o; }, () => {}));
       box.end();
     };
     const used = (e) => {
@@ -136,11 +172,16 @@ const startPasskeys = `async (page) => {
       box.end();
     };
     const closed = () => { box.end(); };
-    box.cdp.on('WebAuthn.credentialAdded', added);
-    box.cdp.on('WebAuthn.credentialAsserted', used);
+    const opened = ({context: c}) => { if (c.auxData && c.auxData.isDefault) box.contexts.set(c.id, c.origin); };
+    const cleared = () => box.contexts.clear();
+    const told = (e) => { if (e.name === {report} && !box.made.has(e.payload)) box.made.set(e.payload, box.contexts.get(e.executionContextId) || ''); };
+    const heard = [['WebAuthn.credentialAdded', added], ['WebAuthn.credentialAsserted', used], ['Runtime.executionContextCreated', opened],
+      ['Runtime.executionContextsCleared', cleared], ['Runtime.bindingCalled', told]];
+    for (const [event, f] of heard) box.cdp.on(event, f);
     page.on('close', closed);
-    box.stop = () => { page.off('close', closed); if (box.cdp) { box.cdp.off('WebAuthn.credentialAdded', added); box.cdp.off('WebAuthn.credentialAsserted', used); } };
+    box.stop = () => { page.off('close', closed); if (box.cdp) for (const [event, f] of heard) box.cdp.off(event, f); };
     box.timer = setTimeout(() => box.end(), {limit});
+    if ({create}) await listen().catch(() => {});
     if (key) await send('addCredential', {credential: key});
     await send('setAutomaticPresenceSimulation', {enabled: true});
     return say('');
@@ -176,7 +217,8 @@ func (b *qaBrowser) usePasskey(ctx context.Context, args map[string]any) map[str
 	const nothing = "Nothing was prepared: "
 	switch action {
 	case "worked", "refused":
-		if !b.passkeyNews(ctx) {
+		// Also with nothing to note: a request the page did not use ends here as with any other call.
+		if _, ok := b.endPasskey(ctx); !ok {
 			return toolText("Nothing was noted: "+pageSilent, true)
 		}
 		reply, err := b.service(ctx, QARequest{Op: qaPasskeyResult, Account: who, Accepted: action == "worked"})
@@ -189,24 +231,18 @@ func (b *qaBrowser) usePasskey(ctx context.Context, args map[string]any) map[str
 		return toolText(nothing+"action is one of sign_in, create, cancel, worked and refused.", true)
 	}
 
-	var page struct {
-		Origins []string
-		Clean   bool
-	}
-	if !b.passkeyCode(ctx, endPasskeys, nil, &page) {
+	found, ok := b.endPasskey(ctx)
+	switch {
+	case !ok:
 		return toolText(nothing+pageSilent, true)
-	}
-	// What came of the one before, now that it is over.
-	b.passkeyNews(ctx)
-	if !page.Clean {
-		b.closeForPasskey(ctx)
+	case len(found) == 0:
 		return toolText(nothing+"try again.", true)
 	}
-	shown := page.Origins[0]
-	for i, o := range page.Origins {
-		page.Origins[i] = originOf(o)
+	shown, origins := found[0], make([]string, len(found))
+	for i, o := range found {
+		origins[i] = originOf(o)
 	}
-	r := QARequest{Op: qaPasskeyReady, Account: who, Origins: page.Origins}
+	r := QARequest{Op: qaPasskeyReady, Account: who, Origins: origins}
 	if action == "sign_in" {
 		r.Op = qaPasskeyLoad
 	}
@@ -229,9 +265,11 @@ func (b *qaBrowser) usePasskey(ctx context.Context, args map[string]any) map[str
 	if b.q.passkeyLimit > 0 {
 		limit = b.q.passkeyLimit
 	}
-	b.passkey = &passkeyRequest{action: action, account: who, origins: page.Origins, until: time.Now().Add(limit)}
+	b.passkey = &passkeyRequest{action: action, account: who, origins: origins, until: time.Now().Add(limit)}
 	var started struct{ Why string }
-	ok := b.passkeyCode(ctx, startPasskeys, map[string]string{"approved": js(shown), "key": key,
+	report := js("poimo" + rand.Text())
+	ok = b.passkeyCode(ctx, startPasskeys, map[string]string{"approved": js(shown), "key": key, "create": js(action == "create"),
+		"report": report, "script": js(strings.ReplaceAll(passkeyReport, "{report}", report)),
 		"verified": js(action != "cancel"), "limit": js(limit.Milliseconds())}, &started)
 	switch {
 	case !ok:
@@ -251,11 +289,32 @@ func (b *qaBrowser) usePasskey(ctx context.Context, args map[string]any) map[str
 	}
 	switch action {
 	case "sign_in":
-		return toolText(fmt.Sprintf("Ready: a saved passkey, %s, made at %s.%s%s", whose, reply.Passkey.Origin, press, ends), false)
+		return toolText(fmt.Sprintf("Ready: a saved passkey, %s, made at %s.%s%s", whose, secrets.Passkey{Origin: reply.Passkey.Origin}.MadeAt(), press, ends), false)
 	case "create":
 		return toolText(fmt.Sprintf("Ready: the next passkey the app asks to make is made and kept as %s.%s%s", whose, press, ends), false)
 	}
 	return toolText("Ready: passkey requests of this tab now fail as if the person closed the prompt, or had no passkey for the app."+press+" It lasts until you call use_passkey again, or about 2 minutes.", false)
+}
+
+// endPasskey ends the request there is, if any, notes what came of it and gives the origins of the page that is open, none
+// when the browser was closed. ok is false when the page did not answer, and then a request may still be there.
+func (b *qaBrowser) endPasskey(ctx context.Context) (origins []string, ok bool) {
+	var page struct {
+		Origins []string
+		Clean   bool
+	}
+	if !b.passkeyCode(ctx, endPasskeys, nil, &page) {
+		return nil, false
+	}
+	had := b.passkey != nil
+	ok = b.passkeyNews(ctx)
+	if page.Clean {
+		return page.Origins, ok
+	}
+	if !had || b.passkey != nil { // or passkeyNews has closed it
+		b.closeForPasskey(ctx)
+	}
+	return nil, true
 }
 
 // passkeyNews asks the browser what came of the request, saves it and leaves what the agent is told in b.news. It is false
@@ -282,9 +341,7 @@ func (b *qaBrowser) passkeyNews(ctx context.Context) bool {
 	for ; r.saved < len(seen.Added); r.saved++ {
 		p := seen.Added[r.saved]
 		b.learnKey(p.Key)
-		if p.Origin = originOf(p.Origin); p.Origin == "" {
-			p.Origin = r.origins[0]
-		}
+		p.Origin = originOf(p.Origin)
 		reply, err := b.service(ctx, QARequest{Op: qaPasskeySave, Account: r.account, Origins: r.origins, Passkey: &p})
 		if err != nil {
 			b.news = append(b.news, "The app made a passkey, and it was not saved: "+sentence(err)+" The app has a passkey now that nobody can use.")

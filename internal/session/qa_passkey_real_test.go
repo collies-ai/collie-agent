@@ -56,10 +56,16 @@ const b64 = (b) => btoa(String.fromCharCode(...new Uint8Array(b)));
 const from = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const challenge = async () => from(await (await fetch('/challenge')).text());
 let n = 0;
+const has = (x) => location.search.includes(x), kept = navigator.credentials.create.bind(navigator.credentials);
+// The page around a frame takes the focus when the frame asks it to.
+addEventListener('message', (e) => { if (e.data === 'take the focus') { window.focus(); user.focus(); e.source.postMessage('taken', '*'); } });
+const giveFocus = () => new Promise((ok) => { addEventListener('message', ok, {once: true}); parent.postMessage('take the focus', '*'); });
 const tell = async (what, body) => { const r = await fetch('/' + what, {method: 'POST', body: JSON.stringify(body)}); out.textContent = ++n + ' ' + await r.text(); if (location.search === '?alert=1') alert(out.textContent); };
 const signUp = async (residentKey, userVerification) => {
   try {
-    const c = await navigator.credentials.create({publicKey: {challenge: await challenge(), rp: {name: 'App'}, timeout: 60000,
+    const c0 = await challenge();
+    if (has('unfocused')) await giveFocus();
+    const c = await (has('kept') ? kept : (o) => navigator.credentials.create(o))({publicKey: {challenge: c0, rp: {name: 'App'}, timeout: 60000,
       user: {id: new TextEncoder().encode(user.value), name: user.value, displayName: user.value},
       pubKeyCredParams: [{type: 'public-key', alg: -7}], authenticatorSelection: {residentKey, userVerification}}});
     await tell('up', {user: user.value, id: b64(c.rawId), client: b64(c.response.clientDataJSON), data: b64(c.response.getAuthenticatorData()), key: b64(c.response.getPublicKey())});
@@ -382,6 +388,50 @@ func TestRealQABrowserPasskeysOfTwoApps(t *testing.T) {
 	expect(t, "in a frame", result, "in as")
 }
 
+// Two apps in one page, both with an address the passkey is valid for: the one that made it is noted wherever the focus is,
+// and when the browser does not tell, none is.
+func TestRealQABrowserPasskeysMadeInAFrame(t *testing.T) {
+	realQABrowser(t)
+	t.Parallel()
+	p, outer, inner := fileStore(t), newPasskeyApp(t), newPasskeyApp(t)
+	s := openPasskeySession(t, p)
+	s.open(outer.URL)
+	s.makes(outer, "trial-a")
+	for i, c := range []struct {
+		query, made string
+		in          *passkeyApp
+	}{
+		{"?unfocused", inner.URL, inner},
+		{"", outer.URL, outer},
+		{"?kept", "", inner},
+		{"?unfocused", inner.URL, inner}, // the same tab again, after one that was not heard
+	} {
+		s.open(outer.URL + "/?frame=" + url.QueryEscape(inner.URL+"/"+c.query))
+		target := "#up"
+		if c.in == inner {
+			_, in, _ := strings.Cut(s.call("browser_snapshot", map[string]any{}), "iframe")
+			target = refOf(in, `button "Sign up"`)
+		}
+		expect(t, "create", s.asks("create", "trial-a"), "Ready")
+		result, _ := s.press(c.in, target)
+		expect(t, c.query, result, "up as")
+		for end := time.Now().Add(10 * time.Second); len(passkeysOf(t, p)) < i+2 && time.Now().Before(end); {
+			s.call("browser_snapshot", map[string]any{})
+		}
+		all := passkeysOf(t, p)
+		if len(all) != i+2 || all[i+1].Origin != c.made {
+			t.Fatalf("%d, %q: want one made at %q: %+v", i, c.query, c.made, all)
+		}
+	}
+	// The inner app's word drops its own older one alone.
+	s.open(inner.URL)
+	expect(t, "the inner app", s.signs(inner, "trial-a"), "in as")
+	expect(t, "its word", s.asks("worked", "trial-a"), "The older ones made there were dropped: 1.")
+	if all := passkeysOf(t, p); len(all) != 4 {
+		t.Errorf("saved: %+v", all)
+	}
+}
+
 func TestRealQABrowserPasskeysOfAnAppThatForgets(t *testing.T) {
 	realQABrowser(t)
 	t.Parallel()
@@ -520,6 +570,17 @@ func TestRealQABrowserPasskeyRequestsEnd(t *testing.T) {
 		expect(t, "sign_in", s.asks("sign_in", "trial-a"), "Ready")
 		s.call("browser_close", map[string]any{})
 		s.quiet(a, "in a new browser")
+	})
+	t.Run("with a word about one that was not used", func(t *testing.T) {
+		t.Parallel()
+		s := openPasskeySession(t, p)
+		b := newPasskeyApp(t)
+		s.open(b.URL)
+		for _, word := range []string{"refused", "worked"} {
+			expect(t, "sign_in", s.asks("sign_in", "trial-a"), "Ready")
+			expect(t, word, s.asks(word, "trial-a"), "no page has signed in")
+			s.quiet(b, "after "+word)
+		}
 	})
 	t.Run("with their tab", func(t *testing.T) {
 		t.Parallel()

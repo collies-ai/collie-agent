@@ -240,7 +240,7 @@ func (a *App) statusQA(w io.Writer, p config.Profile) {
 	passkeys, err := a.namedPasskeys(p, st)
 	var keys []string
 	for _, k := range passkeys {
-		text := k.Project + " account " + k.Account + " at " + k.Origin
+		text := k.Project + " account " + k.Account + " at " + k.MadeAt()
 		if k.err != nil {
 			text += " (cannot be read)"
 		}

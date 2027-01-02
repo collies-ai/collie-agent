@@ -317,7 +317,7 @@ func (a *App) listNamed(p config.Profile) {
 		if !k.LastUsedAt.IsZero() {
 			used = "last used " + k.LastUsedAt.Local().Format("2006-01-02 15:04")
 		}
-		fmt.Fprintf(a.Stdout, "%s, account %s: passkey made at %s on %s, %s, %s\n", k.Project, k.Account, k.Origin, k.CreatedAt.Local().Format("2006-01-02 15:04"), used, read)
+		fmt.Fprintf(a.Stdout, "%s, account %s: passkey made at %s on %s, %s, %s\n", k.Project, k.Account, k.MadeAt(), k.CreatedAt.Local().Format("2006-01-02 15:04"), used, read)
 	}
 	if err != nil {
 		fmt.Fprintf(a.Stdout, "Passkeys of named accounts: unreadable: %v\n", err)

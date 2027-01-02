@@ -40,7 +40,7 @@ type QAPasskey struct {
 	User       string `json:"user,omitempty"` // the user handle, in base64
 	Key        string `json:"key,omitempty"`
 	Counter    uint32 `json:"counter"`
-	// Origin is where it was made.
+	// Origin is where it was made, empty when the browser did not tell which of several addresses it was.
 	Origin string `json:"origin,omitempty"`
 }
 
@@ -52,7 +52,7 @@ type qaPasskeys struct {
 	own     []secrets.PasskeyRecord // the ones of no account: they are saved nowhere
 	refused map[refusedPasskey]bool
 	given   map[string]givenPasskey // by credential id: the ones its browser has or had
-	last    *givenPasskey           // the one used last
+	last    *givenPasskey           // the one used last, until the agent says what the app did with it
 }
 
 type refusedPasskey struct {
@@ -130,11 +130,11 @@ func (q *qaService) passkeysFor(accountID int64, origins []string) ([]secrets.Pa
 		return !slices.ContainsFunc(origins, func(o string) bool { return rpIDFits(e.RPID, o) })
 	})
 	rank := func(e secrets.Passkey) int {
-		switch slices.Index(origins, e.Origin) {
-		case 0:
-			return 0
-		case -1:
+		switch at := slices.Index(origins, e.Origin); {
+		case at < 0 || e.Origin == "":
 			return 2
+		case at == 0:
+			return 0
 		}
 		return 1
 	}
@@ -258,7 +258,11 @@ func (q *qaService) passkeySave(ctx context.Context, r QARequest, accounts []mac
 		// The page may have signed in with it before the browser let go of it.
 		Counter: p.Counter + counterMargin,
 	}
-	said := fmt.Sprintf("The app at %s made a passkey, and it is kept for this session only.", p.Origin)
+	app := "The app at " + p.Origin
+	if p.Origin == "" {
+		app = "An app in this page (the browser did not say which of its addresses)"
+	}
+	said := app + " made a passkey, and it is kept for this session only."
 	if a.ID == 0 {
 		rec.ID = rand.Text()
 		q.passkeys.own = append(q.passkeys.own, rec)
@@ -266,8 +270,8 @@ func (q *qaService) passkeySave(ctx context.Context, r QARequest, accounts []mac
 		if rec.Passkey, err = q.store.AddPasskey(ctx, rec); err != nil {
 			return QAReply{}, storeProblem(err)
 		}
-		q.logf("session %d: saved a passkey of the test account %s, made at %s", q.session, a.Name, p.Origin)
-		said = fmt.Sprintf("The app at %s made a passkey for %s, and it is saved on this machine.", p.Origin, a.Name)
+		q.logf("session %d: saved a passkey of the test account %s, made at %s", q.session, a.Name, rec.MadeAt())
+		said = fmt.Sprintf("%s made a passkey for %s, and it is saved on this machine.", app, a.Name)
 	}
 	q.passkeys.given[p.Credential] = givenPasskey{Passkey: rec.Passkey, origins: r.Origins, made: true}
 	return QAReply{Said: said + " To sign in with it, use action sign_in."}, nil
@@ -284,7 +288,7 @@ func (q *qaService) passkeyUsed(ctx context.Context, r QARequest) (QAReply, erro
 		return QAReply{}, errors.New("that passkey is not one of this session.")
 	}
 	q.passkeys.last = &g
-	if accounts, err := q.accounts(ctx); err != nil || g.AccountID != 0 && !holds(accounts, g.AccountID) {
+	if accounts, err := q.heldAccounts(ctx); err != nil || g.AccountID != 0 && !holds(accounts, g.AccountID) {
 		q.logf("session %d: the use of a passkey was not saved: the session does not hold its account now", q.session)
 	} else if _, err := q.changePasskey(ctx, g.Passkey, func(rec *secrets.PasskeyRecord) {
 		rec.Counter = max(rec.Counter, r.Passkey.Counter)
@@ -293,7 +297,7 @@ func (q *qaService) passkeyUsed(ctx context.Context, r QARequest) (QAReply, erro
 		// Its counter was already saved with room to spare.
 		q.logf("session %d: the use of a passkey was not saved: %v", q.session, err)
 	}
-	return QAReply{Said: fmt.Sprintf("The page used %s, made at %s. Look at what the app did and call %s with action worked if it let the account in, or refused if it did not take the passkey.", g.of(), g.Origin, qaPasskeyTool)}, nil
+	return QAReply{Said: fmt.Sprintf("The page used %s, made at %s. Look at what the app did and call %s with action worked if it let the account in, or refused if it did not take the passkey.", g.of(), g.MadeAt(), qaPasskeyTool)}, nil
 }
 
 func holds(accounts []machine.TestAccount, id int64) bool {
@@ -308,7 +312,7 @@ func (q *qaService) passkeyResult(ctx context.Context, r QARequest, accounts []m
 	last := q.passkeys.last
 	switch {
 	case last == nil:
-		return QAReply{}, errors.New("no page has signed in with a passkey in this session.")
+		return QAReply{}, errors.New("no page has signed in with a passkey since you last said what came of one. Each worked or refused is about one sign-in.")
 	case last.AccountID != 0 && !holds(accounts, last.AccountID):
 		return QAReply{}, fmt.Errorf("the task no longer names the account %s.", last.Account)
 	case r.Account != "" && a.ID != last.AccountID:
@@ -318,11 +322,12 @@ func (q *qaService) passkeyResult(ctx context.Context, r QARequest, accounts []m
 	refused := refusedPasskey{last.AccountID, page, last.ID}
 	if !r.Accepted {
 		q.passkeys.refused[refused] = true
+		q.passkeys.last = nil
 		next, _, err := q.nextPasskey(last.AccountID, last.origins)
 		if err != nil {
 			return QAReply{}, err
 		}
-		said := fmt.Sprintf("Noted: %s made at %s is not used on this page again in this session. It stays saved.", last.of(), last.Origin)
+		said := fmt.Sprintf("Noted: %s made at %s is not used on this page again in this session. It stays saved.", last.of(), last.MadeAt())
 		if next != nil {
 			said += " There is another one: use action sign_in again."
 		} else {
@@ -333,9 +338,9 @@ func (q *qaService) passkeyResult(ctx context.Context, r QARequest, accounts []m
 		}
 		return QAReply{Said: said}, nil
 	}
-	delete(q.passkeys.refused, refused)
-	said := fmt.Sprintf("Noted: %s made at %s works.", last.of(), last.Origin)
-	if !slices.Contains(last.origins, last.Origin) {
+	said := fmt.Sprintf("Noted: %s made at %s works.", last.of(), last.MadeAt())
+	if last.Origin == "" || !slices.Contains(last.origins, last.Origin) {
+		q.passkeys.last = nil
 		return QAReply{Said: said}, nil // it says nothing of the older ones of the app it was made in
 	}
 	older := func(e secrets.Passkey) bool {
@@ -355,6 +360,7 @@ func (q *qaService) passkeyResult(ctx context.Context, r QARequest, accounts []m
 		}
 		dropped = len(gone)
 	}
+	q.passkeys.last = nil // not before: when they could not be dropped, the agent can say it again
 	if dropped > 0 {
 		said += fmt.Sprintf(" The older ones made there were dropped: %d.", dropped)
 	}

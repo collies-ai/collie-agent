@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -164,6 +165,109 @@ func TestPasskeysNeedAHeldTask(t *testing.T) {
 	expect(t, "no longer named", s.passkeyResult("", true), "no longer names the account trial-a")
 	s.poimo.accounts = []machine.TestAccount{{Name: "trial-a"}}
 	expect(t, "with no id", s.signs("trial-a", page), "did not say which account")
+}
+
+// A poimo that does not know of named accounts says nothing of the task either. A list with none in it does.
+func TestPasskeysNeedPoimosWord(t *testing.T) {
+	const page = "http://localhost:3000"
+	s := newQATest(t, fileStore(t))
+	s.poimo.accounts = nil
+	expect(t, "a held task with no accounts", s.makesPasskey("", "own", "localhost", page), "kept for this session only")
+	if got := s.signs("", page); got != "own" {
+		t.Errorf("a held task with no accounts: %s", got)
+	}
+	before := s.q.passkeys.own[0].Counter
+	r, _ := s.passkey(QARequest{Op: qaPasskeyLoad, Origins: []string{page}})
+	s.poimo.err = machine.ErrNoTestAccounts
+	_, ready := s.passkey(QARequest{Op: qaPasskeyReady, Origins: []string{page}})
+	for what, said := range map[string]string{"create": ready, "load": s.signs("", page), "save": s.makesPasskey("", "late", "localhost", page), "result": s.passkeyResult("", true)} {
+		expect(t, what, said, "did not confirm that this session holds its task")
+	}
+	s.passkey(QARequest{Op: qaPasskeyUsed, Passkey: &QAPasskey{Credential: "own", Counter: r.Passkey.Counter + 5000}})
+	if own := s.q.passkeys.own; len(own) != 1 || own[0].Counter != before+counterMargin {
+		t.Errorf("something was kept: %+v", own)
+	}
+	if reply, err := s.q.Ask(context.Background(), QARequest{Op: qaNames}); err != nil || len(reply.Names) != 0 {
+		t.Errorf("the password of the session's own account: %v, %v", reply.Names, err)
+	}
+}
+
+// A word ends the request also when no page used it, and a browser that does not confirm that the key is gone is closed.
+func TestAWordEndsTheRequestThereIs(t *testing.T) {
+	for _, word := range []string{"worked", "refused"} {
+		account := shopAccount(t)
+		base := t.TempDir()
+		log := filepath.Join(base, "sent")
+		t.Setenv(fakePlaywrightEnv, log)
+		t.Setenv(fakeOriginEnv, "http://localhost:3000")
+		service := ownService(account, os.Args[0], "mcp", "")
+		service.api = &heldAccounts{}
+		dir := filepath.Join(base, "work")
+		_ = os.MkdirAll(dir, 0o700)
+		g := openGuarded(t, context.Background(), QABrowserServer{Dir: dir, Files: filepath.Join(base, browserFiles), Service: service})
+		expect(t, "create", g.call("use_passkey", map[string]any{"action": "create"}), "Ready")
+		said := g.call("use_passkey", map[string]any{"action": word})
+		expect(t, word, said, "no page has signed in")
+		expect(t, word, said, "The browser was closed")
+		if sent, _ := os.ReadFile(log); strings.Count(string(sent), `"browser_close"`) != 1 {
+			t.Errorf("%s: closed %d times", word, strings.Count(string(sent), `"browser_close"`))
+		}
+		g.in.Close()
+		<-g.done
+	}
+}
+
+// Each word is about one sign-in: said again, or the other one after it, it changes nothing.
+func TestAPasskeyResultCountsOnce(t *testing.T) {
+	const page = "http://localhost:3000"
+	p := fileStore(t)
+	s := newQATest(t, p)
+	for _, id := range []string{"old", "new"} {
+		s.makesPasskey("trial-a", id, "localhost", page)
+		time.Sleep(time.Millisecond)
+	}
+	s.signs("trial-a", page)
+	expect(t, "refused", s.passkeyResult("trial-a", false), "There is another one")
+	for _, worked := range []bool{true, false} {
+		expect(t, fmt.Sprint("again, ", worked), s.passkeyResult("trial-a", worked), "since you last said")
+	}
+	if got := s.signs("trial-a", page); got != "old" || len(passkeysOf(t, p)) != 2 {
+		t.Errorf("after a stale worked: %s, %d saved", got, len(passkeysOf(t, p)))
+	}
+	expect(t, "worked", s.passkeyResult("trial-a", true), "works")
+	expect(t, "refused after worked", s.passkeyResult("trial-a", false), "since you last said")
+	if got := s.signs("trial-a", page); got != "old" {
+		t.Errorf("after a stale refused: %s", got)
+	}
+	// One that could not be recorded can be said again.
+	s.poimo.err = errors.New("no network")
+	expect(t, "with poimo away", s.passkeyResult("trial-a", false), "refused: ")
+	s.poimo.err = nil
+	expect(t, "once it is back", s.passkeyResult("trial-a", false), "No saved passkey is left")
+}
+
+// One whose address the browser did not tell goes after the ones made here, and is no reason to drop another.
+func TestAPasskeyOfAnUnknownAddress(t *testing.T) {
+	const page = "http://localhost:3000"
+	p := fileStore(t)
+	s := newQATest(t, p)
+	expect(t, "made", s.makesPasskey("trial-a", "one", "localhost", "", page), "the browser did not say which")
+	time.Sleep(time.Millisecond)
+	s.makesPasskey("trial-a", "here", "localhost", page)
+	time.Sleep(time.Millisecond)
+	s.makesPasskey("trial-a", "two", "localhost", "", page)
+	for _, want := range []string{"here", "two"} {
+		if got := s.signs("trial-a", page); got != want {
+			t.Errorf("signs in with %s, want %s", got, want)
+		}
+		if want == "here" {
+			s.passkeyResult("trial-a", false)
+		}
+	}
+	expect(t, "worked", s.passkeyResult("trial-a", true), "made at an unknown address works")
+	if n := len(passkeysOf(t, p)); n != 3 {
+		t.Errorf("%d are left", n)
+	}
 }
 
 func TestPasskeyCountersStayAhead(t *testing.T) {

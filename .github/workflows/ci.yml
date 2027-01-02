@@ -127,7 +127,7 @@ jobs:
           test -d "$POIMO_TEST_QA_BROWSER"
           go test ./internal/session -run 'TestRealQABrowser' -v -timeout 5m > out.txt || { cat out.txt; exit 1; }
           grep -- '--- ' out.txt
-          test "$(grep -c '^--- PASS' out.txt)" -eq 11
+          test "$(grep -c '^--- PASS' out.txt)" -eq 12
 
   installer:
     runs-on: blacksmith-4vcpu-ubuntu-2604

@@ -252,7 +252,12 @@ func (q *qaService) Ask(ctx context.Context, r QARequest) (QAReply, error) {
 	if r.Op == qaPasskeyUsed {
 		return q.passkeyUsed(ctx, r)
 	}
-	accounts, err := q.accounts(ctx)
+	ask := q.accounts
+	switch r.Op {
+	case qaPasskeyReady, qaPasskeyLoad, qaPasskeySave, qaPasskeyResult:
+		ask = q.heldAccounts
+	}
+	accounts, err := ask(ctx)
 	if err != nil {
 		return QAReply{}, err
 	}
@@ -282,11 +287,21 @@ func (q *qaService) Ask(ctx context.Context, r QARequest) (QAReply, error) {
 
 // accounts are the named ones the session holds now, none when its task names none or poimo does not know of them.
 func (q *qaService) accounts(ctx context.Context) ([]machine.TestAccount, error) {
+	accounts, err := q.heldAccounts(ctx)
+	if errors.Is(err, machine.ErrNoTestAccounts) {
+		return nil, nil
+	}
+	return accounts, err
+}
+
+// heldAccounts are the same ones, also none, but only when poimo confirmed that the session holds its task. A poimo that
+// does not know of named accounts confirms nothing: that is an error here, and it is machine.ErrNoTestAccounts.
+func (q *qaService) heldAccounts(ctx context.Context) ([]machine.TestAccount, error) {
 	accounts, err := q.api.TestAccounts(ctx, q.session)
 	var status *machine.StatusError
 	switch {
 	case errors.Is(err, machine.ErrNoTestAccounts):
-		return nil, nil
+		return nil, fmt.Errorf("poimo did not confirm that this session holds its task, and passkeys need that. Call pass_task and say so (%w)", err)
 	case errors.As(err, &status) && status.Code != "":
 		return nil, fmt.Errorf("poimo says this session does not hold its task now (%s). Claim it, or renew its lease with report_progress, and try again", status.Code)
 	case err != nil:

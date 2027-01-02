@@ -25,12 +25,21 @@ type Passkey struct {
 	Account   string `json:"account"`
 	Email     string `json:"email"`
 	RPID      string `json:"rp_id"`
-	// Origin is the scheme, host and port of the page, or the frame, that made it.
+	// Origin is the scheme, host and port of the page, or the frame, that made it. Empty when the browser did not tell which
+	// of several it was: then it is nobody's, and never a reason to drop another passkey.
 	Origin       string    `json:"origin"`
 	CredentialID string    `json:"credential_id"`
 	UserHandle   string    `json:"user_handle,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 	LastUsedAt   time.Time `json:"last_used_at,omitzero"`
+}
+
+// MadeAt is the origin, in a sentence.
+func (p Passkey) MadeAt() string {
+	if p.Origin == "" {
+		return "an unknown address"
+	}
+	return p.Origin
 }
 
 // PasskeyRecord is a passkey with its key.
@@ -115,7 +124,7 @@ func writePasskey(ctx context.Context, b backend, r PasskeyRecord) error {
 	if err != nil {
 		return errors.New("the passkey could not be written")
 	}
-	return b.write(ctx, r.ID, "poimo-agent: passkey of "+r.Project+"/"+r.Account+" on "+r.Origin, value)
+	return b.write(ctx, r.ID, "poimo-agent: passkey of "+r.Project+"/"+r.Account+" on "+r.MadeAt(), value)
 }
 
 // changePasskeys runs change under the lock, with a backend that works.

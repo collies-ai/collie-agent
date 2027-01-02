@@ -50,6 +50,7 @@ func fakePlaywright(log string) {
 	kept, _ := os.OpenFile(log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	in := bufio.NewReader(os.Stdin)
 	nonce := regexp.MustCompile(`nonce: ("[A-Z0-9]+")`)
+	armed, stuck := false, false // a passkey request, and one whose key it does not say is gone
 	for {
 		line, err := in.ReadBytes('\n')
 		if err != nil {
@@ -84,6 +85,14 @@ func fakePlaywright(log string) {
 			}
 			if strings.Contains(code, "DOMSnapshot") {
 				said = map[string]any{"drawn": [][]string{{"nothing"}}}
+			}
+			if strings.Contains(code, "poimoPasskeys") {
+				if strings.Contains(code, "isUserVerified") {
+					armed = true
+				} else if strings.Contains(code, "mainFrame") && armed {
+					armed, stuck = false, true
+				}
+				said = map[string]any{"why": "", "origins": []string{os.Getenv(fakeOriginEnv)}, "over": !armed, "clean": !stuck}
 			}
 			b, _ := json.Marshal(said)
 			say("### Result\n{\"nonce\":" + nonce.FindStringSubmatch(code)[1] + "," + string(b[1:]) + "\n### Ran Playwright code\n" + code)

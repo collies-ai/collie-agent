@@ -112,7 +112,7 @@ with the reason on stderr. It never prints a token or a pairing code. Every fiel
 | `agents` | Each agent CLI: `name`, `installed`, `version`, `login` (`ok`, `failed` or `unknown`), and `message` or `blocked` when there is something to say. |
 | `browser` | The QA browser: `status` (`ok`, `failed` or `checking`), `reason`, `engine`, `checked_at`, and `message` when there is something to say. See **QA browser and test account**. |
 | `qa_accounts` | The `project` and `codebase` (`null` for the whole project) of each stored test account. For a [named account](#passwords-of-named-accounts) also its `account` name, `site` and `hosts`, `null` for the others. `readable` says whether its password can be read now and `reason` why not. Never the user or the password. |
-| `qa_passkeys` | The saved [passkeys](#passkeys-of-named-accounts) of named accounts: `project`, `account`, `origin` (the address it was made at), `rp_id`, `created_at`, `last_used_at` (or `null`), `readable` and `reason`. Never the key. |
+| `qa_passkeys` | The saved [passkeys](#passkeys-of-named-accounts) of named accounts: `project`, `account`, `origin` (the address it was made at, empty when not known), `rp_id`, `created_at`, `last_used_at` (or `null`), `readable` and `reason`. Never the key. |
 | `qa_store` | Where the passwords and passkeys of named accounts are: `backend` (`keychain`, `secret-service`, `file`, or `null` until one is chosen), `state` (`ok`, `locked`, `denied`, `unavailable`, `not_chosen` or `error`) and `message`. |
 | `service` | `name`, `installed`, `running`, the OS's own `detail` and a `warning`; `null` on an OS without one. |
 
@@ -1459,12 +1459,15 @@ the app's own button; poimo-agent answers the prompt in place of the device. The
 - Without a call, a page that asks for a passkey gets none, also when it asks by itself. A call is for one request: it ends
   at the first use, after about 2 minutes, at the next call or when the tab closes. The key is then taken out of the
   browser, and if the browser does not confirm it, poimo-agent closes it.
-- A passkey is saved with the exact address (scheme, host and port) of the page that made it. Two apps on
+- A passkey is saved with the exact address (scheme, host and port) of the page, or the frame, that made it. When a page
+  has apps of several addresses and the browser does not tell which one it was, it is saved with none. Two apps on
   `localhost:3000` and `localhost:4000` can use each other's, so one made at the page's own address goes first, the newest
   first, and then the others the browser would allow there.
 - `refused` leaves that one out on that page for the rest of the session, and the next `sign_in` takes the next one. It
-  stays saved. `worked` drops the older ones of the account made at the same address.
-- Like passwords, they are only for the accounts the session's task names, and poimo is asked at each call. A session that
+  stays saved. `worked` drops the older ones of the account made at the same address, and none when that is not known.
+  Each of the two is about one sign-in, and also ends a request no page used.
+- Like passwords, they are only for the accounts the session's task names, and poimo is asked at each call. Unless it
+  confirms that the session holds its task, no passkey is made, given or saved. A session that
   names no account can make one for itself, which is never written to disk.
 - The keys are in the same store as the passwords, and what is not secret is in `<profile dir>/passkeys.json` (0600).
   `qa list` shows them with their address. `qa remove --project shop --account owner --passkeys` forgets the ones of an
