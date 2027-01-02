@@ -109,6 +109,17 @@ func (b *browser) post(path string, fields ...string) (string, string) {
 	return b.read(b.client.PostForm(b.base+path, form))
 }
 
+// pageToken is what the account page puts in its forms.
+func (b *browser) pageToken() string {
+	b.t.Helper()
+	_, page := b.get("/account")
+	found := regexp.MustCompile(`name="page" value="(\w+)"`).FindStringSubmatch(page)
+	if found == nil {
+		b.t.Fatalf("no account page:\n%s", page)
+	}
+	return found[1]
+}
+
 func (b *browser) want(wantPath, wantText string) func(path, page string) {
 	return func(path, page string) {
 		b.t.Helper()
@@ -150,7 +161,7 @@ func TestLostPassword(t *testing.T) {
 	b.want("/account", testTo)(b.post("/sign-in", "email", testTo, "password", firstPassword))
 
 	// The password stops working and the session stays.
-	b.want("/account", "no longer works")(b.post("/account/stop-password"))
+	b.want("/account", "no longer works")(b.post("/account/stop-password", "page", b.pageToken()))
 	b.want("/sign-in", "")(b.post("/sign-out"))
 	b.want("/sign-in", "Wrong email or password")(b.post("/sign-in", "email", testTo, "password", firstPassword))
 

@@ -145,9 +145,9 @@ func (s *site) passkeySignUp(w http.ResponseWriter, r *http.Request) {
 func (s *site) addPasskey(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	email := s.sessions[cookie(r, sessionCookie)]
-	if email == "" {
-		s.answerPasskey(w, nil, errSignedOut)
+	email, err := s.formAccount(r)
+	if err != nil {
+		s.answerPasskey(w, nil, err)
 		return
 	}
 	a := s.accounts.accounts[email]

@@ -88,6 +88,15 @@ func (b *browser) start(path, email string) options {
 	return o
 }
 
+func (b *browser) startAdding() options {
+	b.t.Helper()
+	o := b.call("/passkey/add", url.Values{"page": {b.pageToken()}})
+	if o.Error != "" {
+		b.t.Fatal(o.Error)
+	}
+	return o
+}
+
 func or(value, fallback string) string {
 	if value == "" {
 		return fallback
@@ -403,7 +412,7 @@ func TestAddPasskeyToAPasswordAccount(t *testing.T) {
 		t.Errorf("before adding one: %q", o.Error)
 	}
 	add := func() *key {
-		k, made := b.create(b.start("/passkey/add", ""), lie{})
+		k, made := b.create(b.startAdding(), lie{})
 		if o := b.call("/passkey/created", made); o.Email != testTo {
 			t.Fatal(o.Error)
 		}
@@ -413,12 +422,12 @@ func TestAddPasskeyToAPasswordAccount(t *testing.T) {
 	if !bytes.Equal(first.handle, second.handle) {
 		t.Error("one account got two user handles")
 	}
-	if o := b.start("/passkey/add", ""); len(o.Exclude) != 2 {
+	if o := b.startAdding(); len(o.Exclude) != 2 {
 		t.Errorf("excludes %v", o.Exclude)
 	}
 
 	// Stopping and resetting the password leaves the passkeys alone.
-	b.want("/account", "no longer works")(b.post("/account/stop-password"))
+	b.want("/account", "no longer works")(b.post("/account/stop-password", "page", b.pageToken()))
 	b.post("/sign-out")
 	b.signInWithPasskey(first, testTo, testTo)
 	b.post("/reset", "email", testTo)
@@ -430,7 +439,7 @@ func TestAddPasskeyToAPasswordAccount(t *testing.T) {
 	b.want("/account", testTo)(b.post("/sign-in", "email", testTo, "password", secondPassword))
 
 	// Signed out while the browser was asking.
-	_, late := b.create(b.start("/passkey/add", ""), lie{})
+	_, late := b.create(b.startAdding(), lie{})
 	b.post("/sign-out")
 	if o := b.call("/passkey/created", late); !strings.Contains(o.Error, "not signed in") {
 		t.Errorf("signed out meanwhile: %q", o.Error)
@@ -446,9 +455,9 @@ func TestDeleteAccount(t *testing.T) {
 	elsewhere.signInWithPasskey(old, "", testTo)
 	b.post("/reset", "email", testTo)
 	b.want("/reset/password", "")(b.post("/reset/code", "code", ts.lastCode()))
-	_, late := b.create(b.start("/passkey/add", ""), lie{})
+	_, late := b.create(b.startAdding(), lie{})
 
-	b.want("/", "account was deleted")(b.post("/account/delete"))
+	b.want("/", "account was deleted")(b.post("/account/delete", "page", b.pageToken()))
 	b.wantSignedOut()
 	elsewhere.wantSignedOut()
 	b.want("/reset/password", codeGone)(b.post("/reset/password", "password", firstPassword))
@@ -469,6 +478,45 @@ func TestDeleteAccount(t *testing.T) {
 	if len(ts.accounts.accounts) != 1 {
 		t.Error("a signed-out browser deleted an account")
 	}
+}
+
+// A's account page is still open when another tab signs in as B: its buttons change neither account.
+func TestStaleAccountPage(t *testing.T) {
+	t.Parallel()
+	data := filepath.Join(t.TempDir(), "accounts.json")
+	ts := startSiteWithoutEmail(t, data)
+	b := ts.browser()
+	a := b.signUpWithPasskey(testTo)
+	stale := b.pageToken()
+	b.post("/sign-up", "email", otherEmail, "password", firstPassword)
+	made, answer := b.create(b.startAdding(), lie{})
+	if o := b.call("/passkey/created", answer); o.Email != otherEmail {
+		t.Fatal(o.Error)
+	}
+	before, err := os.ReadFile(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, page := range []string{stale, "", pageToken("")} {
+		for _, path := range []string{"/account/delete", "/account/stop-password"} {
+			b.want(path, "Nothing was changed")(b.post(path, "page", page))
+		}
+		if o := b.call("/passkey/add", url.Values{"page": {page}}); !strings.Contains(o.Error, "Nothing was changed") {
+			t.Errorf("add: %q", o.Error)
+		}
+	}
+	if after, err := os.ReadFile(data); err != nil || !bytes.Equal(before, after) {
+		t.Errorf("the accounts changed: %v\n%s", err, after)
+	}
+	b.signInWithPasskey(made, "", otherEmail)
+	b.signInWithPasskey(a, "", testTo)
+
+	// Signed out, a form left open does nothing either.
+	stale = b.pageToken()
+	b.post("/sign-out")
+	b.want("/sign-in", "")(b.post("/account/delete", "page", stale))
+	b.signInWithPasskey(a, "", testTo)
 }
 
 // A file that cannot be written refuses the sign-in and leaves the counter as it was, in memory too.

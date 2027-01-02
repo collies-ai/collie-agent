@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
+	"encoding/hex"
 	"html/template"
 	"io/fs"
 	"log"
@@ -80,6 +82,7 @@ type view struct {
 	NoEmail   bool // the site cannot send any
 	Password  bool // the account has, or had, a password
 	Passkeys  []passkey
+	PageToken string // ties the account page's forms to the sign-in it was shown to
 }
 
 func (s *site) appHandler() http.Handler {
@@ -285,18 +288,41 @@ func (s *site) account(w http.ResponseWriter, r *http.Request) {
 
 func (s *site) accountPage(w http.ResponseWriter, r *http.Request, failure string) {
 	s.mu.Lock()
-	email := s.sessions[cookie(r, sessionCookie)]
+	session := cookie(r, sessionCookie)
+	email := s.sessions[session]
 	a := s.accounts.accounts[email]
 	s.mu.Unlock()
 	if email == "" {
 		http.Redirect(w, r, "/sign-in", http.StatusSeeOther)
 		return
 	}
-	v := view{Title: "Your account", Email: email, Error: failure, Password: a.hasPassword(), Passkeys: a.Passkeys}
+	v := view{Title: "Your account", Email: email, Error: failure, Password: a.hasPassword(), Passkeys: a.Passkeys, PageToken: pageToken(session)}
 	if v.Password && len(a.Hash) == 0 {
 		v.Notice = "The password of this account no longer works, as if another machine had reset it. Sign out to try it."
 	}
 	s.render(w, r, http.StatusOK, "account", v)
+}
+
+const stalePage = "Nothing was changed: that page was from an earlier sign-in. Check which account is signed in now, and try again."
+
+// pageToken says which sign-in a page was shown to, without giving away its cookie.
+func pageToken(session string) string {
+	sum := sha256.Sum256([]byte("account page " + session))
+	return hex.EncodeToString(sum[:])
+}
+
+// formAccount returns the account a form of the account page is about, or why it may not act. The cookie alone is not
+// enough: another tab can have signed in to another account since the page was shown. It needs the lock.
+func (s *site) formAccount(r *http.Request) (email string, err error) {
+	session := cookie(r, sessionCookie)
+	email = s.sessions[session]
+	if email == "" {
+		return "", errSignedOut
+	}
+	if subtle.ConstantTimeCompare([]byte(r.PostFormValue("page")), []byte(pageToken(session))) != 1 {
+		return "", refusal(stalePage)
+	}
+	return email, nil
 }
 
 // stopPassword leaves the session open: the person signs out and finds out at the next sign-in, as after a reset
@@ -304,8 +330,10 @@ func (s *site) accountPage(w http.ResponseWriter, r *http.Request, failure strin
 func (s *site) stopPassword(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	failure := ""
-	email := s.sessions[cookie(r, sessionCookie)]
-	if a := s.accounts.accounts[email]; a.hasPassword() {
+	email, err := s.formAccount(r)
+	if err != nil {
+		failure = err.Error()
+	} else if a := s.accounts.accounts[email]; a.hasPassword() {
 		a.Salt, a.Hash = nil, nil
 		if err := s.accounts.put(email, a); err != nil {
 			failure = s.notSaved(err)
@@ -323,30 +351,27 @@ func (s *site) stopPassword(w http.ResponseWriter, r *http.Request) {
 // longer knows them.
 func (s *site) deleteAccount(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	email := s.sessions[cookie(r, sessionCookie)]
 	failure := ""
-	if email != "" {
-		if err := s.accounts.remove(email); err != nil {
-			failure = s.notSaved(err)
-		} else {
-			s.signOutEverywhere(email)
-			for id, request := range s.resets { // or a code sent before would bring the account back
-				if request.email == email {
-					delete(s.resets, id)
-				}
+	email, err := s.formAccount(r)
+	if err != nil {
+		failure = err.Error()
+	} else if err := s.accounts.remove(email); err != nil {
+		failure = s.notSaved(err)
+	} else {
+		s.signOutEverywhere(email)
+		for id, request := range s.resets { // or a code sent before would bring the account back
+			if request.email == email {
+				delete(s.resets, id)
 			}
 		}
 	}
 	s.mu.Unlock()
-	switch {
-	case email == "":
-		http.Redirect(w, r, "/sign-in", http.StatusSeeOther)
-	case failure != "":
-		s.accountPage(w, r, failure)
-	default:
-		clearCookie(w, sessionCookie)
-		http.Redirect(w, r, "/?deleted", http.StatusSeeOther)
+	if failure != "" {
+		s.accountPage(w, r, failure) // or the sign-in page, when nobody is signed in
+		return
 	}
+	clearCookie(w, sessionCookie)
+	http.Redirect(w, r, "/?deleted", http.StatusSeeOther)
 }
 
 // signOutEverywhere needs the lock.

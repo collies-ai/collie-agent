@@ -36,15 +36,20 @@
 {{range .Passkeys}}<li>Made on {{.Created.Format "2006-01-02 15:04:05"}} UTC, last counter {{.Counter}}</li>
 {{end}}</ul>{{else}}<p>This account has none.</p>{{end}}
 <form data-passkey="/passkey/add">
+<input type="hidden" name="page" value="{{.PageToken}}">
 <button>Add a passkey</button>
 {{template "passkey-result"}}
 </form>
 {{if .Password}}<h2>Try a lost password</h2>
 <p>Makes the current password stop working, as if another machine had reset it. You stay signed in.</p>
-<form method="post" action="/account/stop-password"><button class="quiet">Make the password stop working</button></form>{{end}}
+<form method="post" action="/account/stop-password">
+<input type="hidden" name="page" value="{{.PageToken}}">
+<button class="quiet">Make the password stop working</button></form>{{end}}
 <h2>Start again</h2>
 <p>Deletes this account from the site, with its passkeys, so that its email can sign up again.</p>
-<form method="post" action="/account/delete"><button class="quiet">Delete this account</button></form>
+<form method="post" action="/account/delete">
+<input type="hidden" name="page" value="{{.PageToken}}">
+<button class="quiet">Delete this account</button></form>
 {{template "bottom"}}{{end}}
 
 {{define "reset"}}{{template "top" .}}
