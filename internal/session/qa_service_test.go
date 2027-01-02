@@ -178,7 +178,7 @@ func TestAnAccountWithNoPasswordForTheSiteTypesNothing(t *testing.T) {
 }
 
 // fullDisk is a store that can be read and not written.
-type fullDisk struct{ passwordStore }
+type fullDisk struct{ qaStore }
 
 func (fullDisk) Update(context.Context, func([]secrets.Entry) (secrets.Entry, error), func(*secrets.Record) error) (secrets.Entry, error) {
 	return secrets.Entry{}, errors.New("the disk is full")

@@ -16,12 +16,16 @@ import (
 	"time"
 
 	"github.com/collies-ai/collie-agent/internal/config"
+	"github.com/collies-ai/collie-agent/internal/discovery"
 	"github.com/collies-ai/collie-agent/internal/machine"
 )
 
 // fakePlaywrightEnv makes this test binary a stand-in for Playwright's MCP server, which keeps what it was sent in the
 // file it names. fakeOriginEnv is where every field is.
 const fakePlaywrightEnv, fakeOriginEnv = "POIMO_FAKE_PLAYWRIGHT", "POIMO_FAKE_ORIGIN"
+
+// fakeDialogEnv makes it refuse the end of a passkey request, as with a dialog open.
+const fakeDialogEnv = "POIMO_FAKE_DIALOG"
 
 func TestMain(m *testing.M) {
 	if os.Getenv(askEnv) != "" {
@@ -32,6 +36,15 @@ func TestMain(m *testing.M) {
 		fakePlaywright(log)
 		os.Exit(0)
 	}
+	playwrightEnv = func(base []string) []string {
+		env := discovery.PlaywrightEnv(base)
+		for _, kv := range base {
+			if strings.HasPrefix(kv, "POIMO_FAKE_") {
+				env = append(env, kv)
+			}
+		}
+		return env
+	}
 	os.Exit(m.Run())
 }
 
@@ -40,6 +53,7 @@ func fakePlaywright(log string) {
 	kept, _ := os.OpenFile(log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	in := bufio.NewReader(os.Stdin)
 	nonce := regexp.MustCompile(`nonce: ("[A-Z0-9]+")`)
+	armed, stuck := false, false // a passkey request, and one whose key it does not say is gone
 	for {
 		line, err := in.ReadBytes('\n')
 		if err != nil {
@@ -74,6 +88,18 @@ func fakePlaywright(log string) {
 			}
 			if strings.Contains(code, "DOMSnapshot") {
 				said = map[string]any{"drawn": [][]string{{"nothing"}}}
+			}
+			if os.Getenv(fakeDialogEnv) != "" && armed && strings.Contains(code, "mainFrame") {
+				say("### Error\nError: Tool \"browser_run_code_unsafe\" does not handle the modal state.")
+				break
+			}
+			if strings.Contains(code, "poimoPasskeys") {
+				if strings.Contains(code, "isUserVerified") {
+					armed = true
+				} else if strings.Contains(code, "mainFrame") && armed {
+					armed, stuck = false, true
+				}
+				said = map[string]any{"why": "", "origins": []string{os.Getenv(fakeOriginEnv)}, "over": !armed, "clean": !stuck}
 			}
 			b, _ := json.Marshal(said)
 			say("### Result\n{\"nonce\":" + nonce.FindStringSubmatch(code)[1] + "," + string(b[1:]) + "\n### Ran Playwright code\n" + code)
@@ -117,10 +143,14 @@ type guarded struct {
 }
 
 func openGuarded(t *testing.T, ctx context.Context, q QABrowserServer) *guarded {
+	return openGuardedTo(t, ctx, q, io.Discard)
+}
+
+func openGuardedTo(t *testing.T, ctx context.Context, q QABrowserServer, errw io.Writer) *guarded {
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	g := &guarded{t: t, in: inW, out: json.NewDecoder(outR), done: make(chan error, 1)}
-	go func() { err := q.Serve(ctx, inR, outW, io.Discard); outW.Close(); g.done <- err }()
+	go func() { err := q.Serve(ctx, inR, outW, errw); outW.Close(); g.done <- err }()
 	g.ask("initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{"roots": map[string]any{}}, "clientInfo": map[string]any{"name": "t", "version": "1"}})
 	fmt.Fprintln(g.in, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
 	return g
@@ -212,7 +242,7 @@ func TestTheBrowserServerPassesOnOnlyWhatASessionMayDo(t *testing.T) {
 			t.Errorf("%s is listed", not)
 		}
 	}
-	if strings.Count(list, `"filename"`) != 1 || strings.Count(list, `"name"`) != 3+len(passwordTools) {
+	if strings.Count(list, `"filename"`) != 1 || strings.Count(list, `"name"`) != 3+len(passwordTools)+1 {
 		t.Errorf("the list is %s", list)
 	}
 	for _, c := range []struct {

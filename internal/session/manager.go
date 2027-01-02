@@ -160,6 +160,7 @@ type Manager struct {
 	// agentSessions are the agent session ids running coordinator sessions hold, so two never run one at once.
 	agentSessions map[string]bool
 	qaSecrets     map[int64][]string             // running QA sessions' test accounts
+	qaKeys        map[int64][]string             // the private keys of the passkeys its browser was given or made
 	qaRedactors   map[int64]*transcript.Redactor // theirs, one for all of a session: it learns the passwords made in it
 	blocks        map[string]agentBlock          // agents this machine must not run for now (block)
 	onRevoked     func(error)
@@ -826,6 +827,7 @@ func (m *Manager) launch(id int64, done func(), f func()) {
 			delete(m.stopping, id)
 			delete(m.stops, id)
 			delete(m.qaSecrets, id)
+			delete(m.qaKeys, id)
 			delete(m.qaRedactors, id)
 			m.mu.Unlock()
 			if done != nil {

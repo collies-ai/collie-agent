@@ -132,6 +132,21 @@ func (r *Redactor) AddExact(secret string) {
 	}
 }
 
+// AddKey redacts a private key given in base64, also as URL-safe base64 writes it, with or without its padding. It does not
+// look for the other forms AddExact knows: no page is ever given a key, and with keys that search takes seconds.
+func (r *Redactor) AddKey(key string) {
+	for _, form := range keyForms(key) {
+		r.Add(form)
+	}
+}
+
+// keyForms are a base64 text in both alphabets, with no padding.
+func keyForms(key string) []string {
+	key = strings.TrimRight(key, "=")
+	standard := strings.NewReplacer("-", "+", "_", "/").Replace(key)
+	return []string{standard, strings.NewReplacer("+", "-", "/", "_").Replace(standard)}
+}
+
 func (r *Redactor) add(secret string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

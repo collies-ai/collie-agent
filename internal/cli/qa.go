@@ -237,6 +237,21 @@ func (a *App) statusQA(w io.Writer, p config.Profile) {
 	if len(names) > 0 {
 		fmt.Fprintf(w, "QA accounts: %s\n", strings.Join(names, ", "))
 	}
+	passkeys, err := a.namedPasskeys(p, st)
+	var keys []string
+	for _, k := range passkeys {
+		text := k.Project + " account " + k.Account + " at " + k.MadeAt()
+		if k.err != nil {
+			text += " (cannot be read)"
+		}
+		keys = append(keys, text)
+	}
+	if err != nil {
+		keys = append(keys, "unreadable: "+err.Error())
+	}
+	if len(keys) > 0 {
+		fmt.Fprintf(w, "QA passkeys: %s\n", strings.Join(keys, ", "))
+	}
 	if !errors.Is(st.Err, secrets.ErrNotChosen) {
 		fmt.Fprintf(w, "QA store:    %s\n", storeState(st))
 	}
@@ -252,7 +267,7 @@ func (a *App) qa(p config.Profile, args []string) int {
 	project := fs.String("project", "", "the project's slug in poimo, as in its address: poimo.ai/p/<slug>")
 	codebase := fs.String("codebase", "", "only for this codebase (default: the whole project); it wins over the project's account")
 	var appURL, user, named, siteName *string
-	var removeSite *bool
+	var removeSite, passkeys *bool
 	switch args[0] {
 	case "set":
 		appURL = fs.String("url", "", "the address of the app to test")
@@ -261,6 +276,7 @@ func (a *App) qa(p config.Profile, args []string) int {
 	case "remove":
 		appURL = fs.String("url", "", "with --account, the address whose password to forget, when it has several")
 		named = fs.String("account", "", "a test account of the project, by its name in poimo")
+		passkeys = fs.Bool("passkeys", false, "with --account, forget its passkeys and not its password: all of them, or with --url the ones made at that address")
 	case "store":
 		return a.qaStore(p, args[1:])
 	case "allow-site":
@@ -311,6 +327,9 @@ func (a *App) qa(p config.Profile, args []string) int {
 			return exitUsage
 		}
 		account.AppURL = *appURL
+		if args[0] == "remove" && *passkeys {
+			return a.qaRemovePasskeys(p, account, *named)
+		}
 		if args[0] == "remove" {
 			return a.qaRemoveNamed(p, account, *named)
 		}
@@ -319,6 +338,10 @@ func (a *App) qa(p config.Profile, args []string) int {
 	}
 	if args[0] == "remove" && *appURL != "" {
 		fmt.Fprintln(a.Stderr, "poimo-agent qa remove takes --url only with --account")
+		return exitUsage
+	}
+	if args[0] == "remove" && *passkeys {
+		fmt.Fprintln(a.Stderr, "poimo-agent qa remove takes --passkeys only with --account")
 		return exitUsage
 	}
 	if args[0] == "allow-site" {
@@ -443,7 +466,8 @@ func (a *App) qaList(p config.Profile) int {
 		return a.fail(err)
 	}
 	entries, err := secrets.Open(p).Entries()
-	if len(accounts) == 0 && len(entries) == 0 && err == nil {
+	passkeys, errKeys := secrets.Open(p).Passkeys()
+	if len(accounts)+len(entries)+len(passkeys) == 0 && err == nil && errKeys == nil {
 		fmt.Fprintln(a.Stdout, "No test accounts. Add one with `poimo-agent qa set --project <slug>`.")
 	}
 	for _, acc := range accounts {

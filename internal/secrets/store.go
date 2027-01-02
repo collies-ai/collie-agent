@@ -168,7 +168,8 @@ func (s *Store) Prepare(ctx context.Context) (chosen string, err error) {
 	return name, s.save(x)
 }
 
-// Choose changes where passwords are kept. It moves none, so the old place must have none.
+// Choose changes where passwords and passkeys are kept. It moves the passkeys and no password, so the old place must have
+// no password.
 func (s *Store) Choose(ctx context.Context, name string) error {
 	if name != File && name != s.name {
 		return fmt.Errorf("%q is not a place this system can keep passwords in: use %s", name, s.Choices())
@@ -189,10 +190,32 @@ func (s *Store) Choose(ctx context.Context, name string) error {
 	if next.Profile == "" {
 		next.Profile = rand.Text()
 	}
-	if err := s.backend(next).check(ctx); err != nil {
+	to := s.backend(next)
+	if err := to.check(ctx); err != nil {
 		return err
 	}
-	return s.save(next)
+	passkeys, err := s.loadPasskeys()
+	if err != nil {
+		return err
+	}
+	if x.Backend == "" || len(passkeys.Entries) == 0 {
+		return s.save(next)
+	}
+	from := s.backend(x)
+	if err := from.check(ctx); err != nil {
+		return fmt.Errorf("the saved passkeys could not be moved, so nothing was changed: %w", err)
+	}
+	if err := copyPasskeys(ctx, from, to, passkeys.Entries); err != nil {
+		return err
+	}
+	if err := s.save(next); err != nil {
+		removePasskeys(ctx, to, passkeys.Entries)
+		return err
+	}
+	if left := removePasskeys(ctx, from, passkeys.Entries); left > 0 {
+		return fmt.Errorf("the passkeys are in the %s now, but %d could not be deleted from the %s", Spoken(name), left, Spoken(x.Backend))
+	}
+	return nil
 }
 
 // Native is this system's own backend, File when it has none.

@@ -248,3 +248,10 @@ func TestAppArmorProfile(t *testing.T) {
 		t.Error("a profile for a browser that is not installed")
 	}
 }
+
+func TestPlaywrightGetsOnlyWhatItNeeds(t *testing.T) {
+	got := PlaywrightEnv([]string{"PATH=/bin", "DEBUG=pw:protocol", "HTTPS_PROXY=http://proxy", "no_proxy=x=y", "DEBUG_FILE=/tmp/x", "PWDEBUG=1", "NODE_OPTIONS=--inspect", "POIMO_QA_TOKEN=t", "HOME=/h", "NODE_DEBUG=net"})
+	if strings.Join(got, " ") != "PATH=/bin HTTPS_PROXY=http://proxy no_proxy=x=y HOME=/h" {
+		t.Errorf("it gets %q", got)
+	}
+}

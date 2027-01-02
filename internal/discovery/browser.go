@@ -132,7 +132,7 @@ func (b Browser) Check(ctx context.Context, limit time.Duration) BrowserCheck {
 	inner := limit - limit/10
 	cmd := exec.CommandContext(ctx, node, "-", filepath.Join(b.Root(), "node_modules"), b.Executable(), strconv.FormatInt(inner.Milliseconds(), 10))
 	cmd.Dir = tmp
-	cmd.Env = append(BrowserEnv(os.Environ()), "TMPDIR="+tmp)
+	cmd.Env = append(PlaywrightEnv(os.Environ()), "TMPDIR="+tmp) // as in a session, so that it finds what one would
 	cmd.Stdin = bytes.NewReader(browserProbe)
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
@@ -167,6 +167,33 @@ func BrowserEnv(base []string) []string {
 	return slices.DeleteFunc(slices.Clone(base), func(kv string) bool {
 		return strings.HasPrefix(kv, "NODE_OPTIONS=") ||
 			(strings.HasPrefix(kv, "PLAYWRIGHT_") && !strings.HasPrefix(kv, "PLAYWRIGHT_DOWNLOAD_HOST="))
+	})
+}
+
+// playwrightVars are all Playwright and its browser get of poimo-agent's environment. With a DEBUG of Playwright's in it,
+// Playwright prints every message it sends the browser, and a passkey's private key is in one: so it is a list of what may
+// pass, not of what may not.
+var playwrightVars = []string{
+	"PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TMP", "TEMP", "TZ",
+	"LANG", "LANGUAGE", "LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC", "LC_TIME", "__CF_USER_TEXT_ENCODING",
+	// The network.
+	"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "FTP_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "ftp_proxy", "no_proxy",
+	"NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+	// What the browser looks for on a desktop, and its libraries, fonts and sandbox where they are not in the usual place.
+	"XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_DATA_DIRS", "XDG_STATE_HOME",
+	"DBUS_SESSION_BUS_ADDRESS", "DBUS_SYSTEM_BUS_ADDRESS", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY",
+	"LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "NIX_LD", "NIX_LD_LIBRARY_PATH",
+	"FONTCONFIG_FILE", "FONTCONFIG_PATH", "CHROME_DEVEL_SANDBOX",
+	// A node that is a version manager's shim finds the real one with these.
+	"NVM_DIR", "FNM_DIR", "FNM_MULTISHELL_PATH", "VOLTA_HOME", "ASDF_DIR", "ASDF_DATA_DIR", "ASDF_NODEJS_VERSION",
+	"MISE_DATA_DIR", "MISE_CONFIG_DIR", "MISE_CACHE_DIR", "MISE_NODE_VERSION", "NODENV_ROOT", "NODENV_VERSION",
+}
+
+// PlaywrightEnv is what Playwright runs with in a session: of base, only playwrightVars.
+func PlaywrightEnv(base []string) []string {
+	return slices.DeleteFunc(slices.Clone(base), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return !slices.Contains(playwrightVars, name)
 	})
 }
 

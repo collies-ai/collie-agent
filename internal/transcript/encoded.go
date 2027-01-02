@@ -236,6 +236,20 @@ type Hider struct {
 	any  *regexp.Regexp // nil: no values
 	each []*regexp.Regexp
 	as   []string
+	keys *strings.Replacer // nil: no keys
+}
+
+// WithKeys also replaces private keys, in the forms Redactor.AddKey knows.
+func (h *Hider) WithKeys(keys ...string) *Hider {
+	var pairs []string
+	for _, key := range keys {
+		for _, form := range keyForms(key) {
+			pairs = append(pairs, form, Redacted)
+		}
+	}
+	with := *h
+	with.keys = strings.NewReplacer(pairs...)
+	return &with
 }
 
 // NewHider hides the given values (empty ones are ignored).
@@ -265,6 +279,9 @@ func NewHider(values ...Hidden) (*Hider, error) {
 
 // String is s with every value replaced.
 func (h *Hider) String(s string) string {
+	if h.keys != nil {
+		s = h.keys.Replace(s)
+	}
 	if h.any == nil {
 		return s
 	}

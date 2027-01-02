@@ -300,7 +300,7 @@ func (b *qaBrowser) remember(values []QAValue) error {
 	if err != nil {
 		return err
 	}
-	b.hider.Store(all)
+	b.hider.Store(all.WithKeys(b.keys...))
 	if b.passwords, err = transcript.NewHider(b.secret...); err != nil {
 		return err
 	}

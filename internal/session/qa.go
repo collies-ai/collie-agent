@@ -279,6 +279,7 @@ func (m *Manager) serveQA(s dispatch.Session, q *QALaunch, start QAReply, own *Q
 	q.service = newQAService(m.API, s.ID, s.Dispatch.Project, secrets.Open(m.QA.Profile))
 	q.service.start, q.service.own, q.service.program, q.service.logf = start, own, m.QA.Program, m.logf
 	q.service.teach = func(value string) { m.learnQA(s.ID, value) }
+	q.service.teachKey = func(key string) { m.learnQAKey(s.ID, key) }
 	if q.Socket, err = q.service.listen(dir); err != nil {
 		return errors.New("the private socket of the session's browser could not be opened")
 	}
@@ -302,6 +303,25 @@ func (m *Manager) learnQA(id int64, values ...string) {
 		}
 	}
 }
+
+// learnQAKey keeps a passkey's private key out of all a session logs and sends from now on.
+func (m *Manager) learnQAKey(id int64, key string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if slices.Contains(m.qaKeys[id], key) {
+		return
+	}
+	if m.qaKeys == nil {
+		m.qaKeys = map[int64][]string{}
+	}
+	m.qaKeys[id] = append(m.qaKeys[id], key)
+	if r := m.qaRedactors[id]; r != nil {
+		r.AddKey(key)
+	}
+}
+
+// OriginOf is originOf for the commands of a person.
+func OriginOf(address string) string { return originOf(address) }
 
 // originOf is the scheme and host of an address, without the scheme's own port, or "".
 func originOf(address string) string {

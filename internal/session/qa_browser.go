@@ -32,6 +32,8 @@ type QABrowserServer struct {
 	Files string
 	// Service names the browser and hands out what the session types.
 	Service QAService
+
+	passkeyLimit time.Duration // for tests; 0 is the usual one
 }
 
 // qaBrowserTools are the tools of Playwright's a QA session gets. One that is not here (a new version's, one a page
@@ -82,6 +84,11 @@ type qaBrowser struct {
 	hidden            []transcript.Hidden
 	secret, pack      []transcript.Hidden
 	copied            map[string]os.FileInfo // Playwright's files, as they were when they were looked at last
+
+	passkey *passkeyRequest // nil for none
+	news    []string        // what the next answer says about passkeys
+	keys    []string        // the private keys of the passkeys it was given or made
+	kill    func()          // ends Playwright, and with it the browser
 }
 
 // browserAnswer is Playwright's answer to one request.
@@ -121,6 +128,9 @@ type clientMessage struct {
 	Params map[string]any  `json:"params"`
 }
 
+// playwrightEnv is Playwright's environment. Tests add to it what their stand-in needs.
+var playwrightEnv = discovery.PlaywrightEnv
+
 // Serve runs Playwright's MCP server and answers the agent on out what it asks on in. Nothing is passed on as it came:
 // each call is understood here, one at a time, and each answer is written here, from Playwright's text with the account
 // taken out.
@@ -140,11 +150,14 @@ func (q QABrowserServer) Serve(ctx context.Context, in io.Reader, out, errw io.W
 	}
 	defer os.RemoveAll(files)
 	q.Files, b.q.Files = files, files
-	cmd := exec.CommandContext(ctx, start.Browser.Node, start.Browser.Server, "--headless", "--isolated", "--ignore-roots", "--no-webmcp",
+	running, kill := context.WithCancel(ctx)
+	defer kill()
+	b.kill = kill
+	cmd := exec.CommandContext(running, start.Browser.Node, start.Browser.Server, "--headless", "--isolated", "--ignore-roots", "--no-webmcp",
 		"--executable-path", start.Browser.Executable, "--output-dir", q.Files)
 	// The session's folder: its processes are found by it, and the files a page is given (browser_file_upload) are there.
 	cmd.Dir = q.Dir
-	cmd.Env = withoutToken(discovery.BrowserEnv(os.Environ()))
+	cmd.Env = playwrightEnv(os.Environ())
 	log := &hidingWriter{w: errw, hider: &b.hider}
 	cmd.Stderr = log
 	// SIGTERM lets Playwright end the browser, which runs in a process group of its own.
@@ -192,12 +205,19 @@ func (q QABrowserServer) Serve(ctx context.Context, in io.Reader, out, errw io.W
 	go func() {
 		defer close(worker)
 		w := &lineWriter{w: out}
+		poll := time.NewTicker(passkeyPoll)
+		defer poll.Stop()
 		for {
 			select {
 			case <-work.Done():
 				return
 			case <-b.gone:
 				return
+			case <-poll.C:
+				// What a page made is saved as soon as it is there, not at the agent's next call.
+				if b.passkey != nil {
+					b.passkeyNews(work)
+				}
 			case m := <-calls:
 				if len(m.ID) == 0 {
 					if m.Method == "notifications/initialized" {
@@ -333,7 +353,7 @@ func (b *qaBrowser) serve(ctx context.Context, m clientMessage) map[string]any {
 		if m.Method == "tools/list" {
 			onlyQATools(a.result)
 			tools, _ := a.result["tools"].([]any)
-			a.result["tools"] = append(tools, passwordTools...)
+			a.result["tools"] = append(append(tools, passwordTools...), passkeyTool)
 		}
 		return map[string]any{"result": a.result}
 	case "tools/call":
@@ -342,7 +362,7 @@ func (b *qaBrowser) serve(ctx context.Context, m clientMessage) map[string]any {
 		if args == nil {
 			args = map[string]any{}
 		}
-		return map[string]any{"result": b.call(ctx, name, args)}
+		return map[string]any{"result": b.withPasskeys(ctx, name, args)}
 	}
 	return fails(-32601, "method not found")
 }
@@ -374,6 +394,9 @@ func (b *qaBrowser) service(ctx context.Context, r QARequest) (QAReply, error) {
 		b.names = reply.Names
 	}
 	b.account = b.account || len(reply.Names)+len(reply.Values) > 0
+	if reply.Passkey != nil {
+		b.learnKey(reply.Passkey.Key)
+	}
 	return reply, b.remember(reply.Values)
 }
 
@@ -387,6 +410,8 @@ func (b *qaBrowser) call(ctx context.Context, name string, args map[string]any) 
 		return b.createPassword(ctx, args)
 	case qaResultTool:
 		return b.passwordResult(ctx, args)
+	case qaPasskeyTool:
+		return b.usePasskey(ctx, args)
 	case qaScreenshotTool:
 		return b.screenshot(ctx, args)
 	case "browser_type":
@@ -622,7 +647,7 @@ func (b *qaBrowser) write(name string, content []byte) error {
 
 // refused says why a call is not passed on, or "".
 func (b *qaBrowser) refused(ctx context.Context, tool string, args map[string]any) string {
-	if tool == qaCreateTool || tool == qaResultTool {
+	if tool == qaCreateTool || tool == qaResultTool || tool == qaPasskeyTool {
 		return ""
 	}
 	if !slices.Contains(qaBrowserTools, tool) {
