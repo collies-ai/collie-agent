@@ -80,36 +80,25 @@ var urlPort = regexp.MustCompile(`^` + port)
 // ipv6Host is a host that is an IPv6 address (http://[::1]:3000/), which has colons of its own.
 var ipv6Host = regexp.MustCompile(`(?i)^\[[0-9a-f:.]+(?:%[^\s/?#@\]]*)?\](?:[\s/?#"'<>\\,;)]|$|:` + port + `)`)
 
-// closingQuote is a ' that ends a quoted text.
-var closingQuote = regexp.MustCompile(`'(?:[,;:)\]}]|$)`)
-
 // urlCredentials finds the user:password of every URL in s that has one (postgres://user:password@host,
 // https://user:token@github.com). The scheme and the @host are not part of it.
 //
 // A password ends at the last @ before a space, a ", a <, a > or a \. One written as it is can have an @, a / or a ' of its
-// own, so when the path has an @ too, the host is hidden with the password rather than a part of the password shown. A '
-// ends the URL only when it closes a quote that was opened before the URL.
+// own, and nothing tells a ' of the password from one that closes a quote. So when there is an @ later in the path, or in
+// the next value of a list written without spaces ('postgres://user:password@host','someone@example.com'), what is before
+// it is hidden too, rather than a part of the password shown.
 //
-// A password that starts as a port does, with up to 5 digits and then a /, ? or #, cannot be told from a host and port
-// (http://localhost:3000/@scope/pkg). The URL without a password wins: such a password is not redacted.
+// A password that starts as a port does, with up to 5 digits and then a /, ? or #, or a ' that looks like a closing one,
+// cannot be told from a host and port (http://localhost:3000/@scope/pkg). The URL without a password wins: such a password
+// is not redacted.
 func urlCredentials(s string) []span {
 	var found []span
-	quoted, seen := false, 0 // whether the word the URL is in has a ' before it, and up to where that was looked at
-	wordEnd, lastAt := 0, 0  // where that word ends, and its last @
+	wordEnd, lastAt := 0, 0 // where the word the URL is in ends, and its last @
 	for at := 0; ; {
 		m := urlScheme.FindStringIndex(s[at:])
 		if m == nil {
 			return found
 		}
-		for _, c := range s[seen : at+m[0]] {
-			switch c {
-			case ' ', '\t', '\r', '\n', '"':
-				quoted = false
-			case '\'':
-				quoted = true
-			}
-		}
-		seen = at + m[0]
 		at += m[1]
 		user := urlUser.FindString(s[at:])
 		if user == "" || ipv6Host.MatchString(s[at:]) || urlPort.MatchString(s[at+len(user):]) {
@@ -122,20 +111,11 @@ func urlCredentials(s string) []span {
 			}
 			lastAt = at + strings.LastIndexByte(s[at:wordEnd], '@')
 		}
-		if lastAt < at+len(user) {
-			at = wordEnd // no other URL of this word has an @ either
-			continue
+		if lastAt > at+len(user) {
+			found = append(found, span{at, lastAt})
 		}
-		password := s[at+len(user) : wordEnd]
-		if quoted {
-			if i := closingQuote.FindStringIndex(password); i != nil {
-				password = password[:i[0]]
-			}
-		}
-		if i := strings.LastIndexByte(password, '@'); i > 0 {
-			end := at + len(user) + i
-			found = append(found, span{at, end})
-			at = end
+		if lastAt != at+len(user) {
+			at = wordEnd // no other URL of this word has an @ left
 		}
 	}
 }
