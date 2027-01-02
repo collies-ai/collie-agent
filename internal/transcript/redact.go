@@ -23,9 +23,12 @@ const (
 	maxStringInBigEvent = 8 * 1024
 )
 
-// secretPattern is a secret of a known shape. Each match is replaced whole, except a keep group (a header name, a
-// variable name) and a tail group (the @ after a URL's userinfo): only what is between them is. hints are lower-case strings one of which is in every match, checked first
-// so a long text without any skips the regexp.
+// secretPattern is a secret of a known shape. Each match is replaced whole, except a keep group at its start (a
+// header name, a variable name). A match whose name group is an ordinaryKey is not a secret. hints are lower-case strings one of which is in every match, checked first so a long
+// text without any skips the regexp.
+//
+// A change to a pattern, to urlCredentials or to a key-name rule below adds at least one case that must be hidden and one that must be kept
+// to TestRedactorOpsSecrets.
 type secretPattern struct {
 	re    *regexp.Regexp
 	hints []string
@@ -49,9 +52,6 @@ var secretPatterns = []secretPattern{
 	// Stripe secret and restricted keys, live or test, and webhook signing secrets.
 	{regexp.MustCompile(`\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}`), []string{"sk_live_", "sk_test_", "rk_live_", "rk_test_"}},
 	{regexp.MustCompile(`\bwhsec_[A-Za-z0-9+/=]{10,}`), []string{"whsec_"}},
-	// Credentials in a URL's userinfo (postgres://user:password@host, https://user:token@github.com): the whole
-	// user:password is redacted, the scheme and the @host kept.
-	{regexp.MustCompile(`(?i)(?P<keep>\b[a-z][a-z0-9+.-]*://)[^\s/?#@:"'<>\\]+:[^\s/?#@"'<>\\]+(?P<tail>@)`), []string{"://"}},
 	// Authorization headers.
 	{regexp.MustCompile(`(?i)(?P<keep>\b(?:bearer|basic|token)\s+)[A-Za-z0-9._~+/=-]{8,}`), []string{"bearer", "basic", "token"}},
 	// Private key blocks, and the start of one cut before its end.
@@ -62,6 +62,62 @@ var secretPatterns = []secretPattern{
 	{uploadToken, []string{"/uploads/"}},
 	// Credentials in a URL's query: tokens, signatures of signed (upload) URLs, keys.
 	{regexp.MustCompile(`(?i)(?P<keep>[?&](?:[a-z0-9_.-]*token|sig|signature|x-amz-signature|x-amz-credential|key|api_key|secret)=)(?P<value>[^&\s"'#\\]+)`), []string{"token=", "sig", "key=", "secret="}},
+}
+
+// span is where a secret starts and ends in a text.
+type span struct{ start, end int }
+
+var urlScheme = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://`)
+
+// urlUser is the user of a URL with a password, and the : after it. It can be empty (redis://:password@host).
+var urlUser = regexp.MustCompile(`^(?:[^\s/?#@:"'<>\\]|'[^\s/?#@:"'<>\\,;)\]}])*:`)
+
+// port is what follows the : of a host and port instead of a password.
+const port = `[0-9]{1,5}(?:[/?#]|'(?:[\s"<>\\,;:)\]}]|$))`
+
+var urlPort = regexp.MustCompile(`^` + port)
+
+// ipv6Host is a host that is an IPv6 address (http://[::1]:3000/), which has colons of its own.
+var ipv6Host = regexp.MustCompile(`(?i)^\[[0-9a-f:.]+(?:%[^\s/?#@\]]*)?\](?:[\s/?#"'<>\\,;)]|$|:` + port + `)`)
+
+// urlCredentials finds the user:password of every URL in s that has one (postgres://user:password@host,
+// https://user:token@github.com). The scheme and the @host are not part of it.
+//
+// A password ends at the last @ before a space, a ", a <, a > or a \. One written as it is can have an @, a / or a ' of its
+// own, and nothing tells a ' of the password from one that closes a quote. So when there is an @ later in the path, or in
+// the next value of a list written without spaces ('postgres://user:password@host','someone@example.com'), what is before
+// it is hidden too. That is on purpose: hiding too much is better than showing a part of the password.
+//
+// A password that starts as a port does, with up to 5 digits and then a /, ? or #, or a ' that looks like a closing one,
+// cannot be told from a host and port (http://localhost:3000/@scope/pkg). The URL without a password wins: such a password
+// is not redacted.
+func urlCredentials(s string) []span {
+	var found []span
+	wordEnd, lastAt := 0, 0 // where the word the URL is in ends, and its last @
+	for at := 0; ; {
+		m := urlScheme.FindStringIndex(s[at:])
+		if m == nil {
+			return found
+		}
+		at += m[1]
+		user := urlUser.FindString(s[at:])
+		if user == "" || ipv6Host.MatchString(s[at:]) || urlPort.MatchString(s[at+len(user):]) {
+			continue
+		}
+		if wordEnd < at {
+			wordEnd = len(s)
+			if i := strings.IndexAny(s[at:], " \t\r\n\f\"<>\\"); i >= 0 {
+				wordEnd = at + i
+			}
+			lastAt = at + strings.LastIndexByte(s[at:wordEnd], '@')
+		}
+		if lastAt > at+len(user) {
+			found = append(found, span{at, lastAt})
+		}
+		if lastAt != at+len(user) {
+			at = wordEnd // no other URL of this word has an @ left
+		}
+	}
 }
 
 // uploadToken is the token of a collie upload URL, in its value group.
@@ -76,20 +132,78 @@ const secretKey = `[a-z0-9_-]*(?:[_-]token|[_-]secret|[_-]password|[_-]?api[_-]?
 var secretKeyRe = regexp.MustCompile(`(?i)^(?:` + secretKey + `)$`)
 
 // keyedKey is a secretKey, or a name ending in _key or _key_base (STRIPE_SECRET_KEY, SECRET_KEY_BASE, signing_key),
-// written in text. Only text is matched this way: a structured field named cache_key is not taken for a credential.
+// written in text, unless it is an ordinaryKey. Only text is matched this way: a structured field named cache_key is not
+// taken for a credential.
 const keyedKey = secretKey + `|[a-z0-9_-]*[_-]key(?:[_-]base)?`
+
+// ordinaryKey is a whole keyedKey known to name something else than a credential (a column, a cache entry): its value is
+// neither redacted nor learned, unless another pattern finds a credential in it. Any other name ending in _key is taken
+// for a credential's, such as cosmos_primary_key.
+var ordinaryKey = regexp.MustCompile(`(?i)^(?:foreign|primary|sort|cache)[_-]key$`)
 
 // keyedPatterns find the value of a keyedKey written in text: JSON embedded in a string (escaped or not, the way a
 // tool output or a tool input given as text carries it), and key=value or key: value for the compound names (a bare
 // "token = x" in code is too common to redact). The value group is redacted and remembered, so the same credential
 // is redacted wherever it shows up later.
 var keyedPatterns = []secretPattern{
-	{regexp.MustCompile(`(?i)(?P<keep>\\*"(?:` + keyedKey + `)\\*"\s*:\s*\\*")(?P<value>(?:[^"\\]|\\[^"\\])+)`),
+	{regexp.MustCompile(`(?i)(?P<keep>\\*"(?P<name>` + keyedKey + `)\\*"\s*:\s*\\*")(?P<value>(?:[^"\\]|\\[^"\\])+)`),
 		[]string{"token", "secret", "password", "passwd", "key", "authorization", "upload_url"}},
-	{regexp.MustCompile(`(?i)(?P<keep>'(?:` + keyedKey + `)'\s*:\s*')(?P<value>(?:[^'\\]|\\[^'\\])+)`),
+	{regexp.MustCompile(`(?i)(?P<keep>'(?P<name>` + keyedKey + `)'\s*:\s*')(?P<value>(?:[^'\\]|\\[^'\\])+)`),
 		[]string{"token", "secret", "password", "passwd", "key", "authorization", "upload_url"}},
-	{regexp.MustCompile(`(?i)(?P<keep>\b[a-z0-9_]*(?:_token|_secret|_password|_key|_key_base|upload_url)["']?\s*[:=]\s*["']?)(?P<value>[^\s"'\\,;&=][^\s"'\\,;&]*)`),
+	{regexp.MustCompile(`(?i)(?P<keep>\b(?P<name>[a-z0-9_-]*(?:_token|_secret|_password|_key|_key_base|upload_url))["']?\s*[:=]\s*["']?)(?P<value>[^\s"'\\,;&=][^\s"'\\,;&]*)`),
 		[]string{"_token", "_secret", "_password", "_key", "upload_url"}},
+}
+
+// find has the matches of p in s that are secrets, as FindAllStringSubmatchIndex gives them. Both what is redacted and
+// what is learned come from here, so they cannot disagree. lower is s in lower case.
+func (p secretPattern) find(s, lower string) [][]int {
+	if !slices.ContainsFunc(p.hints, func(h string) bool { return strings.Contains(lower, h) }) {
+		return nil
+	}
+	name := p.re.SubexpIndex("name")
+	if name < 0 {
+		return p.re.FindAllStringSubmatchIndex(s, -1)
+	}
+	var found [][]int
+	for at := 0; ; {
+		m := p.re.FindStringSubmatchIndex(s[at:])
+		if m == nil {
+			return found
+		}
+		for i := range m {
+			if m[i] >= 0 {
+				m[i] += at
+			}
+		}
+		value := m[2*p.re.SubexpIndex("keep")+1]
+		if ordinaryKey.MatchString(s[m[2*name]:m[2*name+1]]) {
+			at = value // its value can have a credential with a name of its own
+			continue
+		}
+		found = append(found, m)
+		// The value can end with the next name: signing_key: in api_token=signing_key: value.
+		at = m[1]
+		for at > value && (s[at-1] == ':' || s[at-1] == '=') {
+			at--
+		}
+		for at > value && (alphanumeric(rune(s[at-1])) || s[at-1] == '_' || s[at-1] == '-') {
+			at--
+		}
+	}
+}
+
+// spans are the secrets p finds in s, without what it keeps.
+func (p secretPattern) spans(s, lower string) []span {
+	keep := p.re.SubexpIndex("keep")
+	var found []span
+	for _, m := range p.find(s, lower) {
+		start := m[0]
+		if keep >= 0 {
+			start = m[2*keep+1]
+		}
+		found = append(found, span{start, m[1]})
+	}
+	return found
 }
 
 // Redactor removes secrets from events: the exact secrets it is given (the session token, every token a resume
@@ -160,13 +274,10 @@ func (r *Redactor) learn(v any) {
 	case string:
 		lower := strings.ToLower(t)
 		for _, p := range learnedPatterns {
-			if !slices.ContainsFunc(p.hints, func(h string) bool { return strings.Contains(lower, h) }) {
-				continue
-			}
-			i := p.re.SubexpIndex("value")
-			for _, m := range p.re.FindAllStringSubmatch(t, -1) {
-				if learnable(m[i]) {
-					r.Add(m[i])
+			i := 2 * p.re.SubexpIndex("value")
+			for _, m := range p.find(t, lower) {
+				if value := t[m[i]:m[i+1]]; learnable(value) {
+					r.Add(value)
 				}
 			}
 		}
@@ -211,25 +322,30 @@ func (r *Redactor) known(s string) string {
 	return strings.NewReplacer(pairs...).Replace(s)
 }
 
-// String redacts one string.
+// String redacts one string. Every pattern looks at the same text, and secrets that overlap are replaced as one: what one
+// pattern redacts can have the start of what another one needs to see (?token= in what is taken for a password).
 func (r *Redactor) String(s string) string {
 	s = r.known(s)
 	lower := strings.ToLower(s)
+	found := urlCredentials(s)
 	for _, p := range slices.Concat(secretPatterns, keyedPatterns) {
-		if !slices.ContainsFunc(p.hints, func(h string) bool { return strings.Contains(lower, h) }) {
-			continue
-		}
-		repl := Redacted
-		if p.re.SubexpIndex("keep") >= 0 {
-			repl = "${keep}" + repl
-		}
-		if p.re.SubexpIndex("tail") >= 0 {
-			repl += "${tail}"
-		}
-		s = p.re.ReplaceAllString(s, repl)
-		lower = strings.ToLower(s)
+		found = append(found, p.spans(s, lower)...)
 	}
-	return s
+	if len(found) == 0 {
+		return s
+	}
+	slices.SortFunc(found, func(a, b span) int { return a.start - b.start })
+	var b strings.Builder
+	last := 0
+	for i, f := range found {
+		if i == 0 || f.start >= last {
+			b.WriteString(s[last:f.start])
+			b.WriteString(Redacted)
+		}
+		last = max(last, f.end)
+	}
+	b.WriteString(s[last:])
+	return b.String()
 }
 
 // value redacts every string in v (a decoded JSON value), map keys included.

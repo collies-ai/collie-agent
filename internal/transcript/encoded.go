@@ -16,6 +16,9 @@ import (
 // encodedPattern matches value as it is and in the ways pages, tools and logs write it: JSON, JavaScript and YAML strings,
 // HTML, addresses and forms, and base64, on its own or inside something longer (user:password). It goes character by
 // character, so a mix of them, or one inside another (JSON in an address), matches too.
+//
+// A change to how a known value is recognised in other encodings, here or in what this calls, adds its case to
+// encoded_test.go, through both Hider.String and Redactor.Prepare.
 func encodedPattern(value string) string {
 	var b strings.Builder
 	runes := []rune(value)
