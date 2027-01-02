@@ -50,7 +50,7 @@ type appKey struct {
 
 const passkeyPageHTML = `<title>Passkeys</title>
 <input id="user" aria-label="User" autocomplete="username webauthn" value="a@qa.test">
-<button id="up">Sign up</button><button id="in">Sign in</button><button id="loose">Sign up with no account</button><p id="out">nothing yet</p>
+<button id="up">Sign up</button><button id="in">Sign in</button><button id="loose">Sign up with no account</button><button id="dialog" onclick="alert(1)">Open a dialog</button><p id="out">nothing yet</p>
 <script>
 const b64 = (b) => btoa(String.fromCharCode(...new Uint8Array(b)));
 const from = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
@@ -603,9 +603,16 @@ func TestRealQABrowserPasskeyRequestsEnd(t *testing.T) {
 		s.open(b.URL + "/?alert=1")
 		expect(t, "sign_in", s.asks("sign_in", "trial-a"), "Ready")
 		s.call("browser_click", map[string]any{"target": "#in"})
-		expect(t, "with the dialog", s.asks("refused", "trial-a"), "browser_handle_dialog")
 		s.call("browser_handle_dialog", map[string]any{"accept": true})
 		expect(t, "after it", s.asks("refused", "trial-a"), "Noted: the passkey of trial-a")
+		// One that is open before the page used the passkey: the browser cannot be asked, so it is closed.
+		for _, action := range []string{"refused", "sign_in"} {
+			s.open(b.URL)
+			expect(t, "sign_in", s.asks("sign_in", "trial-b"), "Ready")
+			s.call("browser_click", map[string]any{"target": "#dialog"})
+			expect(t, action+" with a dialog", s.asks(action, "trial-b"), "The browser was closed")
+			s.quiet(b, "after "+action+" with a dialog")
+		}
 	})
 }
 

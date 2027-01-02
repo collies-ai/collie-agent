@@ -24,6 +24,9 @@ import (
 // file it names. fakeOriginEnv is where every field is.
 const fakePlaywrightEnv, fakeOriginEnv = "POIMO_FAKE_PLAYWRIGHT", "POIMO_FAKE_ORIGIN"
 
+// fakeDialogEnv makes it refuse the end of a passkey request, as with a dialog open.
+const fakeDialogEnv = "POIMO_FAKE_DIALOG"
+
 func TestMain(m *testing.M) {
 	if os.Getenv(askEnv) != "" {
 		askAsAProgram()
@@ -85,6 +88,10 @@ func fakePlaywright(log string) {
 			}
 			if strings.Contains(code, "DOMSnapshot") {
 				said = map[string]any{"drawn": [][]string{{"nothing"}}}
+			}
+			if os.Getenv(fakeDialogEnv) != "" && armed && strings.Contains(code, "mainFrame") {
+				say("### Error\nError: Tool \"browser_run_code_unsafe\" does not handle the modal state.")
+				break
 			}
 			if strings.Contains(code, "poimoPasskeys") {
 				if strings.Contains(code, "isUserVerified") {

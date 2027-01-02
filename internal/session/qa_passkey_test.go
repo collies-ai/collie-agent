@@ -192,28 +192,35 @@ func TestPasskeysNeedPoimosWord(t *testing.T) {
 	}
 }
 
-// A word ends the request also when no page used it, and a browser that does not confirm that the key is gone is closed.
-func TestAWordEndsTheRequestThereIs(t *testing.T) {
-	for _, word := range []string{"worked", "refused"} {
-		account := shopAccount(t)
-		base := t.TempDir()
-		log := filepath.Join(base, "sent")
-		t.Setenv(fakePlaywrightEnv, log)
-		t.Setenv(fakeOriginEnv, "http://localhost:3000")
-		service := ownService(account, os.Args[0], "mcp", "")
-		service.api = &heldAccounts{}
-		dir := filepath.Join(base, "work")
-		_ = os.MkdirAll(dir, 0o700)
-		g := openGuarded(t, context.Background(), QABrowserServer{Dir: dir, Files: filepath.Join(base, browserFiles), Service: service})
-		expect(t, "create", g.call("use_passkey", map[string]any{"action": "create"}), "Ready")
-		said := g.call("use_passkey", map[string]any{"action": word})
-		expect(t, word, said, "no page has signed in")
-		expect(t, word, said, "The browser was closed")
-		if sent, _ := os.ReadFile(log); strings.Count(string(sent), `"browser_close"`) != 1 {
-			t.Errorf("%s: closed %d times", word, strings.Count(string(sent), `"browser_close"`))
+// A call ends the request there is, also one no page used. A browser that does not confirm that the key is gone is closed,
+// whether it says so or does not run the end at all.
+func TestACallEndsThePasskeyRequestThereIs(t *testing.T) {
+	for _, dialog := range []string{"", "open"} {
+		for action, want := range map[string]string{"worked": "no page has signed in", "refused": "no page has signed in", "sign_in": "try again", "create": "try again", "cancel": "try again"} {
+			t.Run(action+dialog, func(t *testing.T) {
+				base := t.TempDir()
+				log, dir := filepath.Join(base, "sent"), filepath.Join(base, "work")
+				t.Setenv(fakePlaywrightEnv, log)
+				t.Setenv(fakeOriginEnv, "http://localhost:3000")
+				t.Setenv(fakeDialogEnv, dialog)
+				service := ownService(shopAccount(t), os.Args[0], "mcp", "")
+				service.api = &heldAccounts{}
+				_ = os.MkdirAll(dir, 0o700)
+				g := openGuarded(t, context.Background(), QABrowserServer{Dir: dir, Files: filepath.Join(base, browserFiles), Service: service})
+				expect(t, "create", g.call(qaPasskeyTool, map[string]any{"action": "create"}), "Ready")
+				said := g.call(qaPasskeyTool, map[string]any{"action": action})
+				if dialog != "" {
+					want = "browser_handle_dialog"
+				}
+				expect(t, action, said, want)
+				expect(t, action, said, "The browser was closed")
+				if sent, _ := os.ReadFile(log); strings.Count(string(sent), `"browser_close"`) != 1 {
+					t.Errorf("closed %d times", strings.Count(string(sent), `"browser_close"`))
+				}
+				g.in.Close()
+				<-g.done
+			})
 		}
-		g.in.Close()
-		<-g.done
 	}
 }
 

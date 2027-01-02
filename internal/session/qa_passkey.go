@@ -37,6 +37,7 @@ var passkeyTool = map[string]any{
 		"- It is for one request: it ends at the first use, after about 2 minutes, at your next call of this tool, or when the tab closes.\n" +
 		"- After a sign-in, look at what the app did and call it with worked or refused. After refused, call sign_in again: it takes the next saved passkey, until one works or none is left. An app that lost its accounts, such as a development database that was reset, is right to refuse old ones. One made in this same session and then refused is worth reporting.\n" +
 		"- A new domain needs a new passkey: that is not an error of the app.\n" +
+		"- If the page has a dialog open, use browser_handle_dialog before you call this tool: otherwise the browser may be closed.\n" +
 		"- With no passkey and no other way in, say so and hand the check on with pass_task.",
 	"inputSchema": map[string]any{"type": "object", "required": []string{"action"}, "properties": map[string]any{
 		"action": map[string]any{"type": "string", "enum": []string{"sign_in", "create", "cancel", "worked", "refused"},
@@ -218,8 +219,8 @@ func (b *qaBrowser) usePasskey(ctx context.Context, args map[string]any) map[str
 	switch action {
 	case "worked", "refused":
 		// Also with nothing to note: a request the page did not use ends here as with any other call.
-		if _, ok := b.endPasskey(ctx); !ok {
-			return toolText("Nothing was noted: "+pageSilent, true)
+		if _, why := b.endPasskey(ctx); why != "" {
+			return toolText("Nothing was noted: "+why, true)
 		}
 		reply, err := b.service(ctx, QARequest{Op: qaPasskeyResult, Account: who, Accepted: action == "worked"})
 		if err != nil {
@@ -231,10 +232,10 @@ func (b *qaBrowser) usePasskey(ctx context.Context, args map[string]any) map[str
 		return toolText(nothing+"action is one of sign_in, create, cancel, worked and refused.", true)
 	}
 
-	found, ok := b.endPasskey(ctx)
+	found, why := b.endPasskey(ctx)
 	switch {
-	case !ok:
-		return toolText(nothing+pageSilent, true)
+	case why != "":
+		return toolText(nothing+why, true)
 	case len(found) == 0:
 		return toolText(nothing+"try again.", true)
 	}
@@ -268,7 +269,7 @@ func (b *qaBrowser) usePasskey(ctx context.Context, args map[string]any) map[str
 	b.passkey = &passkeyRequest{action: action, account: who, origins: origins, until: time.Now().Add(limit)}
 	var started struct{ Why string }
 	report := js("poimo" + rand.Text())
-	ok = b.passkeyCode(ctx, startPasskeys, map[string]string{"approved": js(shown), "key": key, "create": js(action == "create"),
+	ok := b.passkeyCode(ctx, startPasskeys, map[string]string{"approved": js(shown), "key": key, "create": js(action == "create"),
 		"report": report, "script": js(strings.ReplaceAll(passkeyReport, "{report}", report)),
 		"verified": js(action != "cancel"), "limit": js(limit.Milliseconds())}, &started)
 	switch {
@@ -297,24 +298,32 @@ func (b *qaBrowser) usePasskey(ctx context.Context, args map[string]any) map[str
 }
 
 // endPasskey ends the request there is, if any, notes what came of it and gives the origins of the page that is open, none
-// when the browser was closed. ok is false when the page did not answer, and then a request may still be there.
-func (b *qaBrowser) endPasskey(ctx context.Context) (origins []string, ok bool) {
+// when the browser was closed. why is what the agent is told when the page did not answer. A browser that did not run the
+// end, as with a dialog open, has confirmed nothing: it is closed if a request was there, which the page could use later.
+func (b *qaBrowser) endPasskey(ctx context.Context) (origins []string, why string) {
 	var page struct {
 		Origins []string
 		Clean   bool
 	}
-	if !b.passkeyCode(ctx, endPasskeys, nil, &page) {
-		return nil, false
-	}
 	had := b.passkey != nil
-	ok = b.passkeyNews(ctx)
+	if !b.passkeyCode(ctx, endPasskeys, nil, &page) {
+		if !had {
+			return nil, pageSilent
+		}
+		b.closeForPasskey(ctx)
+		return nil, "the page did not answer, so it is not known what came of the last request. Before you call " + qaPasskeyTool + ", use browser_handle_dialog if the page has a dialog open."
+	}
+	heard := b.passkeyNews(ctx)
 	if page.Clean {
-		return page.Origins, ok
+		if !heard {
+			return nil, pageSilent
+		}
+		return page.Origins, ""
 	}
 	if !had || b.passkey != nil { // or passkeyNews has closed it
 		b.closeForPasskey(ctx)
 	}
-	return nil, true
+	return nil, ""
 }
 
 // passkeyNews asks the browser what came of the request, saves it and leaves what the agent is told in b.news. It is false
