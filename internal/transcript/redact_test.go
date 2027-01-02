@@ -108,10 +108,10 @@ func TestRedactorPatterns(t *testing.T) {
 }
 
 // Stripe keys, credentials in a URL and values named *_key or *_key_base (what an ops session touches in an
-// environment, collie goal 357) are never shipped.
+// environment, collie goal 357) are never shipped, and what only looks like them stays readable.
 func TestRedactorOpsSecrets(t *testing.T) {
 	stripe := strings.Repeat("a1B2", 6)
-	cases := map[string]string{
+	mustHide := map[string]string{
 		"STRIPE sk_live_" + stripe + " end":                      "STRIPE [REDACTED] end",
 		"sk_test_" + stripe:                                      "[REDACTED]",
 		"restricted rk_live_" + stripe:                           "restricted [REDACTED]",
@@ -120,28 +120,118 @@ func TestRedactorOpsSecrets(t *testing.T) {
 		"postgres://app:s3cr3t-Pa55@db.internal:5432/app":        "postgres://[REDACTED]@db.internal:5432/app",
 		"git clone https://x-access-token:abc123@github.com/o/r": "git clone https://[REDACTED]@github.com/o/r",
 		`{"url":"redis://default:hunter22@cache:6379/0"}`:        `{"url":"redis://[REDACTED]@cache:6379/0"}`,
-		"SECRET_KEY_BASE=" + strings.Repeat("f0", 32) + " rails": "SECRET_KEY_BASE=[REDACTED] rails",
-		"STRIPE_SECRET_KEY: sk_wrong_shape_but_named":            "STRIPE_SECRET_KEY: [REDACTED]",
-		`export SIGNING_KEY="abcdefgh12345678"`:                  `export SIGNING_KEY="[REDACTED]"`,
-		`{"stripe_key":"opaque-value-1234","id":7}`:              `{"stripe_key":"[REDACTED]","id":7}`,
-		`{'secret_key_base': 'opaque-value-1234'}`:               `{'secret_key_base': '[REDACTED]'}`,
-		// Not credentials: a URL without a password, an email, a mention of a key's name, test-mode prose.
-		"https://github.com/collies-ai/collie-agent":           "https://github.com/collies-ai/collie-agent",
-		"ssh://git@github.com/o/r and git@github.com:o/r":      "ssh://git@github.com/o/r and git@github.com:o/r",
-		"mail someone@example.com about http://host:8080/path": "mail someone@example.com about http://host:8080/path",
-		"set STRIPE_SECRET_KEY in the environment":             "set STRIPE_SECRET_KEY in the environment",
-		"the sk_live_ prefix is a live key":                    "the sk_live_ prefix is a live key",
-		"if api_key == nil {":                                  "if api_key == nil {",
+		// A password with an @ or a /, wherever it is.
+		"postgres://app:s3cr3t@Pa55w0rd@db.internal:5432/app":     "postgres://[REDACTED]@db.internal:5432/app",
+		"postgres://app:@s3cr3t@db.internal/app":                  "postgres://[REDACTED]@db.internal/app",
+		"postgres://app:q7Zk/9fT+x/Lw==@db.internal:5432/app end": "postgres://[REDACTED]@db.internal:5432/app end",
+		"postgres://app:/q7Zk9fT@db.internal/app":                 "postgres://[REDACTED]@db.internal/app",
+		"postgres://app:42qZ/9fT@db.internal/app":                 "postgres://[REDACTED]@db.internal/app",
+		"postgres://app:q7?Zk#9fT@db.internal/app":                "postgres://[REDACTED]@db.internal/app",
+		"redis://:q7Zk/9fT@cache:6379/0":                          "redis://[REDACTED]@cache:6379/0",
+		// Digits only, and more of them than a port has.
+		"postgres://app:5432@db.internal/app":       "postgres://[REDACTED]@db.internal/app",
+		"postgres://app:1234@5678@db.internal/app":  "postgres://[REDACTED]@db.internal/app",
+		"postgres://app:12345678/9@db.internal/app": "postgres://[REDACTED]@db.internal/app",
+		// Where the password ends is unclear: too much is hidden, not too little.
+		"https://bot:q7Zk9fT@npm.internal/@scope/pkg": "https://[REDACTED]@scope/pkg",
+		// A URL with a password inside one without.
+		"http://localhost:3000/?db=postgres://app:q7Zk/9fT@db/app": "http://localhost:3000/?db=postgres://[REDACTED]@db/app",
+		"SECRET_KEY_BASE=" + strings.Repeat("f0", 32) + " rails":   "SECRET_KEY_BASE=[REDACTED] rails",
+		"STRIPE_SECRET_KEY: sk_wrong_shape_but_named":              "STRIPE_SECRET_KEY: [REDACTED]",
+		`export SIGNING_KEY="abcdefgh12345678"`:                    `export SIGNING_KEY="[REDACTED]"`,
+		`{"stripe_key":"opaque-value-1234","id":7}`:                `{"stripe_key":"[REDACTED]","id":7}`,
+		`{'secret_key_base': 'opaque-value-1234'}`:                 `{'secret_key_base': '[REDACTED]'}`,
+		// Not known to be ordinary, though it ends as one that is.
+		"COSMOS_PRIMARY_KEY=opaque-value-1234":  "COSMOS_PRIMARY_KEY=[REDACTED]",
+		"cosmos-primary_key: opaque-value-1234": "cosmos-primary_key: [REDACTED]",
+		// A credential under an ordinary name, by its shape or by a name of its own.
+		"cache_key: sk_live_" + stripe:               "cache_key: [REDACTED]",
+		"cache_key=STRIPE_KEY=opaque-value-1234 end": "cache_key=STRIPE_KEY=[REDACTED] end",
 	}
-	for in, want := range cases {
-		if got := NewRedactor().String(in); got != want {
-			t.Errorf("%q: got %q, want %q", in, got, want)
+	mustKeep := []string{
+		// A URL without a password, an email, a mention of a key's name, test-mode prose.
+		"https://github.com/collies-ai/collie-agent",
+		"ssh://git@github.com/o/r and git@github.com:o/r",
+		"mail someone@example.com about http://host:8080/path",
+		"GET http://localhost:3000/@scope/pkg",
+		"GET http://localhost:3000?to=someone@example.com",
+		"GET http://[::1]:3000/@scope/pkg and http://[fe80::1]/@scope/pkg",
+		"https://registry.npmjs.org/@scope/pkg",
+		"open http://localhost:3000/path and mail someone@example.com",
+		"open https://example.com/a:b and mail someone@example.com",
+		"set STRIPE_SECRET_KEY in the environment",
+		"the sk_live_ prefix is a live key",
+		"if api_key == nil {",
+		// Names ending in _key that are not a credential's.
+		"belongs_to :org, foreign_key: :organization_id",
+		`self.primary_key = "organization_uuid"`,
+		`{"sort_key":"created_at#organization","id":7}`,
+		`{\"cache_key\":\"builds/main/linux-amd64\"}`,
+		`{'primary_key': 'organization_uuid'}`,
+		"CACHE_KEY=builds/main/linux-amd64 make",
+	}
+	for in, want := range mustHide {
+		got := NewRedactor().String(in)
+		if got == want {
+			continue
+		}
+		before, after, _ := strings.Cut(want, Redacted)
+		if part := visiblePart(in[len(before):len(in)-len(after)], got, want); part != "" {
+			t.Errorf("%q: part of a credential stayed visible (%q): got %q, want %q", in, part, got, want)
+		} else {
+			t.Errorf("%q: an ordinary value was hidden with the credential: got %q, want %q", in, got, want)
+		}
+	}
+	for _, in := range mustKeep {
+		if got := NewRedactor().String(in); got != in {
+			t.Errorf("%q: an ordinary value was hidden: got %q", in, got)
 		}
 	}
 	// A structured field named like a key is not a credential by its name alone: only text is matched by *_key.
 	e := NewRedactor().Prepare(Event{"type": "tool_use", "input": map[string]any{"cache_key": "builds/main"}})
 	if got := e["input"].(map[string]any)["cache_key"]; got != "builds/main" {
-		t.Errorf("cache_key = %v", got)
+		t.Errorf("structured cache_key: an ordinary value was hidden: got %v", got)
+	}
+}
+
+// visiblePart is three characters of the credential that got shows and want does not, or "".
+func visiblePart(credential, got, want string) string {
+	for i := 0; i+3 <= len(credential); i++ {
+		if part := credential[i : i+3]; strings.Contains(got, part) && !strings.Contains(want, part) {
+			return part
+		}
+	}
+	return ""
+}
+
+// What a *_key name teaches the redactor for later events: a credential's value, never an ordinary one.
+func TestKeyNamesLearnOnlyCredentials(t *testing.T) {
+	for name, c := range map[string]struct{ first, later, wantFirst, wantLater string }{
+		"foreign_key": {"belongs_to :org, foreign_key: :organization_id", "where(:organization_id)",
+			"belongs_to :org, foreign_key: :organization_id", "where(:organization_id)"},
+		"cache_key in JSON": {`{"cache_key":"builds/main/linux-amd64"}`, "restored builds/main/linux-amd64",
+			`{"cache_key":"builds/main/linux-amd64"}`, "restored builds/main/linux-amd64"},
+		"SIGNING_KEY": {"SIGNING_KEY=abcdefgh12345678", "signed with abcdefgh12345678",
+			"SIGNING_KEY=[REDACTED]", "signed with [REDACTED]"},
+		"STRIPE_KEY inside cache_key": {"cache_key=STRIPE_KEY=abcdefgh12345678", "charged with abcdefgh12345678",
+			"cache_key=STRIPE_KEY=[REDACTED]", "charged with [REDACTED]"},
+	} {
+		r := NewRedactor()
+		first := r.Prepare(NewEvent(ToolResult, time.Time{}, map[string]any{"call_id": "1", "output": c.first}))["output"]
+		later := r.Prepare(NewEvent(ToolCall, time.Time{}, map[string]any{"call_id": "2", "input": map[string]any{"command": c.later}}))["input"].(map[string]any)["command"]
+		for _, e := range []struct {
+			event     string
+			got, want any
+		}{{"first", first, c.wantFirst}, {"later", later, c.wantLater}} {
+			if e.got == e.want {
+				continue
+			}
+			wrong := "an ordinary value was hidden"
+			if strings.Contains(e.got.(string), "abcdefgh12345678") {
+				wrong = "a credential stayed visible"
+			}
+			t.Errorf("%s, %s event: %s: got %q, want %q", name, e.event, wrong, e.got, e.want)
+		}
 	}
 }
 
